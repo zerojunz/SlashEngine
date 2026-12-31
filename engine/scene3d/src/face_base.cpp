@@ -7,6 +7,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,12 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace slash::scene3d {
 namespace {
@@ -46,8 +53,43 @@ std::atomic<std::uint64_t>& staging_counter() {
 std::string unique_suffix() {
     const std::uint64_t n = staging_counter().fetch_add(1, std::memory_order_relaxed);
     const std::size_t tid = std::hash<std::thread::id>{}(std::this_thread::get_id());
-    return std::to_string(tid) + "-" + std::to_string(n);
+    const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+#ifdef _WIN32
+    const auto pid = static_cast<std::uint64_t>(_getpid());
+#else
+    const auto pid = static_cast<std::uint64_t>(getpid());
+#endif
+    return std::to_string(pid) + "-" + std::to_string(now) + "-" + std::to_string(tid) + "-" +
+           std::to_string(n);
 }
+
+Result<fs::path> acquire_exclusive_dir(const fs::path& parent, std::string_view prefix) {
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        const fs::path candidate = parent / (std::string(prefix) + "-" + unique_suffix());
+        std::error_code ec;
+        if (fs::create_directory(candidate, ec)) {
+            return candidate;
+        }
+        if (ec && ec != std::errc::file_exists) {
+            return make_error(ErrorCode::PlatformFailure, "could not create staging directory " +
+                                                              candidate.string() + ": " +
+                                                              ec.message());
+        }
+    }
+    return make_error(ErrorCode::PlatformFailure,
+                      "could not exclusively acquire staging directory under " + parent.string());
+}
+
+constexpr std::array<std::string_view, 5> kExpectedHeadBones = {
+    "Neck", "Head", "Jaw", "LeftEye", "RightEye",
+};
+
+constexpr std::array<std::string_view, 4> kExpectedExtraExpressions = {
+    "cheekRaiserLeft",
+    "cheekRaiserRight",
+    "pupilDilateLeft",
+    "pupilDilateRight",
+};
 
 Result<std::string> no_reader(std::string_view /*path*/) {
     return make_error(ErrorCode::NotFound, "no external file");
@@ -199,13 +241,14 @@ Result<void> write_face_base(const FaceBase& base, std::string_view folder_path)
         }
     }
 
-    const std::string tag = unique_suffix();
-    const fs::path staging = parent / (".partial-" + folder.filename().string() + "-" + tag);
-    fs::create_directories(staging, ec);
-    if (ec) {
-        return make_error(ErrorCode::PlatformFailure,
-                          "could not create staging directory " + staging.string());
+    const fs::path stage_parent = parent.empty() ? fs::path(".") : parent;
+    const auto acquired =
+        acquire_exclusive_dir(stage_parent, ".partial-" + folder.filename().string());
+    if (!acquired) {
+        return acquired.error();
     }
+    const fs::path& staging = acquired.value();
+    const std::string tag = unique_suffix();
 
     const auto fail_cleanup = [&](Error err) -> Result<void> {
         std::error_code rm_ec;
@@ -237,7 +280,7 @@ Result<void> write_face_base(const FaceBase& base, std::string_view folder_path)
         return {};
     }
 
-    const fs::path backup = parent / (".backup-" + folder.filename().string() + "-" + tag);
+    const fs::path backup = stage_parent / (".backup-" + folder.filename().string() + "-" + tag);
     std::error_code mv_ec;
     fs::rename(folder, backup, mv_ec);
     if (mv_ec) {
@@ -327,6 +370,30 @@ Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_p
     if (loaded.value().meshes.empty() || loaded.value().meshes[0].surfaces.size() != 11) {
         return make_error(ErrorCode::InvalidArgument, "base.glb has invalid head surface layout");
     }
+    if (loaded.value().parts.empty() || loaded.value().parts[0].mesh != 0) {
+        return make_error(ErrorCode::InvalidArgument, "base.glb has no drawable head part");
+    }
+    if (!loaded.value().nodes.empty() &&
+        (loaded.value().parts[0].node_index < 0 ||
+         static_cast<std::size_t>(loaded.value().parts[0].node_index) >=
+             loaded.value().nodes.size())) {
+        return make_error(ErrorCode::InvalidArgument, "base.glb head part has invalid node_index");
+    }
+    if (!stand_in->as_bool()) {
+        if (loaded.value().parts[0].skin != 0 || loaded.value().skins.size() != 1 ||
+            loaded.value().skins[0].joints.size() != kExpectedHeadBones.size() ||
+            loaded.value().skins[0].inverse_binds.size() != kExpectedHeadBones.size()) {
+            return make_error(ErrorCode::InvalidArgument, "base.glb has invalid head skin layout");
+        }
+        for (std::size_t b = 0; b < kExpectedHeadBones.size(); ++b) {
+            const std::size_t ni = loaded.value().skins[0].joints[b];
+            if (ni >= loaded.value().nodes.size() ||
+                loaded.value().nodes[ni].name != kExpectedHeadBones[b]) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "base.glb head skin joint hierarchy is invalid");
+            }
+        }
+    }
 
     auto out = std::make_shared<FaceBase>();
     out->key = key->as_string();
@@ -340,6 +407,7 @@ Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_p
         return make_error(ErrorCode::InvalidArgument,
                           "base.glb mode count disagrees with metadata");
     }
+    bool saw_expression = false;
     for (std::size_t m = 0; m < mode_arr.size(); ++m) {
         const json::Value& item = mode_arr[m];
         if (!item.is_object()) {
@@ -352,6 +420,10 @@ Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_p
             !sigma_val->is_number() || kind_val == nullptr || !kind_val->is_string()) {
             return make_error(ErrorCode::InvalidArgument, "base.shapes.json mode missing fields");
         }
+        if (!std::isfinite(sigma_val->as_double()) || sigma_val->as_double() <= 0.0) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "base.shapes.json mode has nonpositive sigma");
+        }
         if (mesh.blend_shapes[m] != name_val->as_string()) {
             return make_error(ErrorCode::InvalidArgument,
                               "base.glb mode name disagrees with metadata");
@@ -360,6 +432,12 @@ Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_p
         if (kind != "identity" && kind != "expression") {
             return make_error(ErrorCode::InvalidArgument,
                               "base.shapes.json has unknown mode kind: " + kind);
+        }
+        if (kind == "expression") {
+            saw_expression = true;
+        } else if (saw_expression) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "base.shapes.json identity mode appears after expression mode");
         }
 
         FaceMode mode;
@@ -385,6 +463,24 @@ Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_p
             out->identity.push_back(std::move(mode));
         } else {
             out->expressions.push_back(std::move(mode));
+        }
+    }
+
+    const auto& arkit_names = world::face_expression_names();
+    if (out->expressions.size() != arkit_names.size() + kExpectedExtraExpressions.size()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "base.shapes.json has wrong expression count");
+    }
+    for (std::size_t i = 0; i < arkit_names.size(); ++i) {
+        if (out->expressions[i].name != arkit_names[i]) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "base.shapes.json expression name mismatch");
+        }
+    }
+    for (std::size_t i = 0; i < kExpectedExtraExpressions.size(); ++i) {
+        if (out->expressions[arkit_names.size() + i].name != kExpectedExtraExpressions[i]) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "base.shapes.json extra expression name mismatch");
         }
     }
 

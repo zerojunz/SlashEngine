@@ -9,6 +9,7 @@
 #include "slash/exporter/data.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
+#include "slash/render/image.hpp"
 #include "slash/scene3d/face_base.hpp"
 #include "slash/scene3d/face_join.hpp"
 #include "slash/world/component_registry.hpp"
@@ -384,7 +385,37 @@ TEST_CASE("face data: base cache builds, rebuilds on missing base.glb, rejects s
         REQUIRE(ok_portrait.value.find("out") != nullptr);
         const fs::path png_path = project / ok_portrait.value.find("out")->as_string();
         REQUIRE(fs::is_regular_file(png_path));
-        CHECK(fs::file_size(png_path) > 200);
+        const auto png_bytes = slash::platform::read_file(png_path.string());
+        REQUIRE(png_bytes.ok());
+        const auto decoded = slash::render::decode_image(png_bytes.value());
+        REQUIRE(decoded.ok());
+        CHECK(decoded.value().width == 256);
+        CHECK(decoded.value().height == 256);
+        int fg_pixels = 0;
+        const auto& px = decoded.value().pixels;
+        const std::uint8_t bg_r = px[0];
+        const std::uint8_t bg_g = px[1];
+        const std::uint8_t bg_b = px[2];
+        for (std::size_t i = 0; i + 3 < px.size(); i += 4) {
+            if (std::abs(static_cast<int>(px[i + 0]) - static_cast<int>(bg_r)) > 12 ||
+                std::abs(static_cast<int>(px[i + 1]) - static_cast<int>(bg_g)) > 12 ||
+                std::abs(static_cast<int>(px[i + 2]) - static_cast<int>(bg_b)) > 12) {
+                ++fg_pixels;
+            }
+        }
+        CHECK(fg_pixels > 5000);
+
+        slash::json::Value p2 = slash::json::Object{};
+        p2["face"] = "faces/hero.face.json";
+        p2["out"] = "portraits/hero-reloaded.png";
+        const auto reloaded_portrait = with_net.call("face.portrait", p2);
+        REQUIRE_MESSAGE(reloaded_portrait.ok, reloaded_portrait.message);
+        const auto png2_bytes =
+            slash::platform::read_file((project / "portraits/hero-reloaded.png").string());
+        REQUIRE(png2_bytes.ok());
+        const auto decoded2 = slash::render::decode_image(png2_bytes.value());
+        REQUIRE(decoded2.ok());
+        CHECK(decoded2.value().pixels == decoded.value().pixels);
     }
 
     const std::string key = slash::exporter::face_base_key();

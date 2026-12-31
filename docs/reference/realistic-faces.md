@@ -21,10 +21,11 @@ slash-cli data list
 slash-cli data install face
 ```
 
-Each download is unpacked into a unique `.partial-<name>-*` staging folder,
-verified against both its archive SHA-256 and its unpacked license file SHA-256,
-marked with `.slash-installed`, and renamed into place. A cut-off or mismatched
-download is removed and never used.
+Each download is unpacked into an exclusively acquired `.partial-<name>-*`
+staging folder, verified against both its archive SHA-256 and its unpacked
+license file SHA-256, marked with `.slash-installed`, and published via
+rollback-safe rename so an existing install is preserved if replacement fails.
+A cut-off or mismatched download is removed and never used.
 
 The same actions are exposed as commands: `data.list` and `data.install`
 (`{"packages": ["face"]}` or individual package names, `force: true` to
@@ -44,31 +45,38 @@ When the pinned datasets are installed, `scene3d::read_ict`, `scene3d::read_mhr`
 bust from Momentum Human Rig (`lod1.fbx`), align ICT FaceKit Light's face mesh
 to Momentum's head with landmark-initialized Horn similarity refined over 20
 closest-point rounds, cut the skull around ICT's outer face border, bridge the
-two loops with a multi-ring strip, smooth the band with 10 Laplacian steps, and
-pack non-overlapping UVs across ICT's seam-preserving chart, the bridge strip,
-and Momentum's existing UV charts (`xatlas::AddUvMesh`, 4096 resolution, 8-texel
-padding, no rotation).
+two loops with a multi-ring strip, smooth the band with 10 guarded relaxation
+steps, and pack non-overlapping UVs across ICT's seam-preserving chart, the
+bridge strip, and Momentum's existing UV charts (`xatlas::AddUvMesh`, 4096
+resolution, 8-texel padding, no rotation).
 
 - **Parts (11 surfaces in order):** `skin`, `eye_left`, `eye_right`, `teeth_upper`, `teeth_lower`,
   `gums`, `tongue`, `mouth`, `tear_film`, `eye_occlusion`, and `lash_strip`, preserving ICT's
-  interior part topology and per-vertex correspondence. Mouth-interior surfaces (`mouth`, `gums`,
-  `tongue`) carry closed-mouth ray-traced ambient occlusion in vertex colors
-  (`vertex_color_use_as_albedo = true`).
+  interior part topology and per-vertex correspondence. The joined `skin` surface is watertight
+  across the ICT-to-Momentum bridge and retains four intentional anatomical boundary loops: left
+  eye opening, right eye opening, mouth opening, and the bottom neck collar. Mouth-interior
+  surfaces (`mouth`, `gums`, `tongue`) carry closed-mouth ray-traced ambient occlusion in vertex
+  colors (`vertex_color_use_as_albedo = true`).
 - **Modes:** 100 ICT identity modes (`ict_000..ict_099`) harmonically extended across the band via
-  deterministic Jacobi-preconditioned conjugate gradients (`slash::conjugate_gradient`), 20
-  Momentum head identity modes (`mhr_head_00..mhr_head_19`) transferred by closest surface point
-  (`SurfaceTree`) and band-blended by normalized distance, and 56 live expressions across all parts
-  (the 52 ARKit shapes plus `cheekRaiserLeft`, `cheekRaiserRight`, `pupilDilateLeft`, and
-  `pupilDilateRight`, summing ICT's split `browInnerUp_L/R` and `cheekPuff_L/R`).
+  deterministic Jacobi-preconditioned conjugate gradients (`slash::conjugate_gradient`) with
+  inverse-edge-length weights, 20 Momentum head identity modes (`mhr_head_00..mhr_head_19`)
+  transferred by closest surface point (`SurfaceTree`) and band-blended by normalized distance, and
+  56 live expressions across all parts (the 52 ARKit shapes plus `cheekRaiserLeft`,
+  `cheekRaiserRight`, `pupilDilateLeft`, and `pupilDilateRight`, summing ICT's split
+  `browInnerUp_L/R` and `cheekPuff_L/R`).
 - **Weights & landmarks:** Skin weights walk Momentum's joint hierarchy onto the five humanoid
   head bones (`Neck`, `Head`, `Jaw`, `LeftEye`, `RightEye`) with anatomical pivots and inverse
-  bind matrices, renormalized to 1.0; lower teeth, lower gums, and tongue weight to `Jaw`.
-  `landmarks` holds the 76 standard landmarks (68 Multi-PIE + 8 head-anchored ear/skull landmarks).
-- **Cache folder and key:** Cached via unique staging directories and rollback-safe publication
-  under `$SLASH_DATA_DIR/heads/<key>/` (default `~/.slash/data/heads/<key>/`) as `base.glb`
-  (sparse morph targets), `base.shapes.json` (versioned by `kStandardHeadVersion`), and
-  `regions.json`. `<key>` is the first 16 hex digits of the SHA-256 of canonical JSON
-  `{"code":kStandardHeadVersion,"lod":1,"packages":[[name,sha256]...]}`. `slash-cli` and
+  bind matrices, renormalized to 1.0; lower teeth, lower gums, and tongue weight to `Jaw`. The
+  mesh is instanced on a dedicated `head` node bound to that skin. `landmarks` holds the 76
+  standard landmarks (68 Multi-PIE + 8 head-anchored ear/skull landmarks).
+- **Cache folder and key:** Cached via exclusively acquired per-process staging directories and
+  rollback-safe publication under `$SLASH_DATA_DIR/heads/<key>/` (default
+  `~/.slash/data/heads/<key>/`) as `base.glb` (sparse morph targets), `base.shapes.json`
+  (versioned by `kStandardHeadVersion`), and `regions.json` (populated in the standard head layers
+  milestone). `<key>` is the first 16 hex digits of the SHA-256 of canonical JSON
+  `{"code":kStandardHeadVersion,"lod":1,"packages":[[name,sha256]...]}`. Cache reads validate the
+  complete structural contract (drawable mesh node, five-bone skin hierarchy, mode order, positive
+  finite sigmas, and exact expression names) and rebuild invalid caches. `slash-cli` and
   `slash-mcp` install `exporter::installed_face_base_source()`; commands call
   `command::ensure_face_base(session)`, which invokes `data.install` once on first use when the
   session allows `network` and `build`.

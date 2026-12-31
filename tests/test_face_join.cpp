@@ -403,6 +403,42 @@ void check_face_base_bit_exact(const scene3d::FaceBase& a, const scene3d::FaceBa
     CHECK(a.stand_in == b.stand_in);
     CHECK(a.landmarks == b.landmarks);
     CHECK(a.regions == b.regions);
+    REQUIRE(a.rest.parts.size() == b.rest.parts.size());
+    for (std::size_t i = 0; i < a.rest.parts.size(); ++i) {
+        CHECK(a.rest.parts[i].node == b.rest.parts[i].node);
+        CHECK(a.rest.parts[i].mesh == b.rest.parts[i].mesh);
+        CHECK(a.rest.parts[i].skin == b.rest.parts[i].skin);
+        CHECK(a.rest.parts[i].node_index == b.rest.parts[i].node_index);
+    }
+    REQUIRE(a.rest.nodes.size() == b.rest.nodes.size());
+    for (std::size_t i = 0; i < a.rest.nodes.size(); ++i) {
+        CHECK(a.rest.nodes[i].name == b.rest.nodes[i].name);
+        CHECK(a.rest.nodes[i].parent == b.rest.nodes[i].parent);
+        CHECK(to_float(a.rest.nodes[i].position.x) == to_float(b.rest.nodes[i].position.x));
+        CHECK(to_float(a.rest.nodes[i].position.y) == to_float(b.rest.nodes[i].position.y));
+        CHECK(to_float(a.rest.nodes[i].position.z) == to_float(b.rest.nodes[i].position.z));
+    }
+    REQUIRE(a.rest.skins.size() == b.rest.skins.size());
+    for (std::size_t i = 0; i < a.rest.skins.size(); ++i) {
+        CHECK(a.rest.skins[i].joints == b.rest.skins[i].joints);
+        REQUIRE(a.rest.skins[i].inverse_binds.size() == b.rest.skins[i].inverse_binds.size());
+        for (std::size_t j = 0; j < a.rest.skins[i].inverse_binds.size(); ++j) {
+            CHECK(to_float(a.rest.skins[i].inverse_binds[j].origin.x) ==
+                  to_float(b.rest.skins[i].inverse_binds[j].origin.x));
+            CHECK(to_float(a.rest.skins[i].inverse_binds[j].origin.y) ==
+                  to_float(b.rest.skins[i].inverse_binds[j].origin.y));
+            CHECK(to_float(a.rest.skins[i].inverse_binds[j].origin.z) ==
+                  to_float(b.rest.skins[i].inverse_binds[j].origin.z));
+        }
+    }
+    REQUIRE(a.rest.materials.size() == b.rest.materials.size());
+    for (std::size_t i = 0; i < a.rest.materials.size(); ++i) {
+        CHECK(a.rest.materials[i].name == b.rest.materials[i].name);
+        CHECK(a.rest.materials[i].standard.roughness ==
+              doctest::Approx(b.rest.materials[i].standard.roughness).epsilon(1e-5));
+        CHECK(a.rest.materials[i].standard.transparency ==
+              b.rest.materials[i].standard.transparency);
+    }
     REQUIRE(a.rest.meshes.size() == b.rest.meshes.size());
     REQUIRE(a.rest.meshes[0].surfaces.size() == b.rest.meshes[0].surfaces.size());
     for (std::size_t s = 0; s < a.rest.meshes[0].surfaces.size(); ++s) {
@@ -418,6 +454,8 @@ void check_face_base_bit_exact(const scene3d::FaceBase& a, const scene3d::FaceBa
                               sizeof(sa.vertices[i].normal)) == 0);
             CHECK(std::memcmp(sa.vertices[i].uv.data(), sb.vertices[i].uv.data(),
                               sizeof(sa.vertices[i].uv)) == 0);
+            CHECK(std::memcmp(sa.vertices[i].tangent.data(), sb.vertices[i].tangent.data(),
+                              sizeof(sa.vertices[i].tangent)) == 0);
             CHECK(sa.vertices[i].rgba == sb.vertices[i].rgba);
             CHECK(sa.weights[i].joints == sb.weights[i].joints);
             CHECK(std::memcmp(sa.weights[i].weights.data(), sb.weights[i].weights.data(),

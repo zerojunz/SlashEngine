@@ -478,22 +478,126 @@ bool point_in_poly_xy(double px, double py, const std::vector<std::pair<double, 
     return inside;
 }
 
-double dist_to_poly_xy(double px, double py, const std::vector<std::pair<double, double>>& poly) {
-    double best = std::numeric_limits<double>::infinity();
-    const std::size_t n = poly.size();
-    for (std::size_t i = 0; i < n; ++i) {
-        const auto [ax, ay] = poly[i];
-        const auto [bx, by] = poly[(i + 1) % n];
-        const double dx = bx - ax;
-        const double dy = by - ay;
-        const double len2 = (dx * dx) + (dy * dy);
-        double t = len2 > 1e-18 ? (((px - ax) * dx) + ((py - ay) * dy)) / len2 : 0.0;
-        t = std::clamp(t, 0.0, 1.0);
-        const double cx = ax + (dx * t) - px;
-        const double cy = ay + (dy * t) - py;
-        best = std::min(best, std::sqrt((cx * cx) + (cy * cy)));
+double tri_min_angle_d(Vec3d a, Vec3d b, Vec3d c) {
+    const auto ang = [](Vec3d u, Vec3d v) {
+        const double lu = len_d(u);
+        const double lv = len_d(v);
+        if (lu <= 1e-12 || lv <= 1e-12) {
+            return 0.0;
+        }
+        const double cos_a = std::clamp(dot_d(u, v) / (lu * lv), -1.0, 1.0);
+        const double sin_a = std::sqrt(std::max(0.0, 1.0 - (cos_a * cos_a)));
+        return static_cast<double>(
+                   slash::atan2(static_cast<float>(sin_a), static_cast<float>(cos_a))) *
+               (180.0 / std::numbers::pi);
+    };
+    return std::min({ang(b - a, c - a), ang(a - b, c - b), ang(a - c, b - c)});
+}
+
+struct BandTriUv {
+    std::array<double, 3> s{};
+    std::array<double, 3> t{};
+};
+
+void zip_loops_dp(const std::vector<std::uint32_t>& loop_a,
+                  const std::vector<std::uint32_t>& loop_b, const std::vector<double>& arc_a,
+                  const std::vector<double>& arc_b, double t0, double t1,
+                  const std::vector<Vec3d>& pts, Vec3d center,
+                  std::vector<std::array<std::uint32_t, 3>>& out_tris,
+                  std::vector<BandTriUv>& out_uvs) {
+    const std::size_t na = loop_a.size();
+    const std::size_t nb = loop_b.size();
+    if (na == 0 || nb == 0) {
+        return;
     }
-    return best;
+    const std::size_t cols = nb + 1;
+    std::vector<double> dp((na + 1) * cols, -1.0);
+    std::vector<double> dp_len((na + 1) * cols, std::numeric_limits<double>::infinity());
+    std::vector<std::uint8_t> choice((na + 1) * cols, 0);
+
+    dp[0] = 180.0;
+    dp_len[0] = 0.0;
+
+    const auto tri_score = [&](std::uint32_t p0, std::uint32_t p1, std::uint32_t p2) {
+        const Vec3d& a = pts[p0];
+        const Vec3d& b = pts[p1];
+        const Vec3d& c = pts[p2];
+        const Vec3d fn = cross_d(b - a, c - a);
+        const Vec3d mid = (a + b + c) * (1.0 / 3.0);
+        const double ang = tri_min_angle_d(a, b, c);
+        if (dot_d(fn, mid - center) <= 0.0) {
+            return ang * 0.01;
+        }
+        return ang;
+    };
+
+    for (std::size_t i = 0; i <= na; ++i) {
+        for (std::size_t j = 0; j <= nb; ++j) {
+            const std::size_t idx = (i * cols) + j;
+            if (dp[idx] < 0.0) {
+                continue;
+            }
+            const std::uint32_t ui = loop_a[i % na];
+            const std::uint32_t vj = loop_b[j % nb];
+            if (i < na) {
+                const std::uint32_t ui1 = loop_a[(i + 1) % na];
+                const double cand = std::min(dp[idx], tri_score(ui1, ui, vj));
+                const double cand_len = dp_len[idx] + len_d(pts[ui1] - pts[vj]);
+                const std::size_t nxt = ((i + 1) * cols) + j;
+                if (cand > dp[nxt] + 1e-9 ||
+                    (std::abs(cand - dp[nxt]) <= 1e-9 && cand_len < dp_len[nxt])) {
+                    dp[nxt] = cand;
+                    dp_len[nxt] = cand_len;
+                    choice[nxt] = 1;
+                }
+            }
+            if (j < nb) {
+                const std::uint32_t vj1 = loop_b[(j + 1) % nb];
+                const double cand = std::min(dp[idx], tri_score(ui, vj, vj1));
+                const double cand_len = dp_len[idx] + len_d(pts[ui] - pts[vj1]);
+                const std::size_t nxt = (i * cols) + (j + 1);
+                if (cand > dp[nxt] + 1e-9 ||
+                    (std::abs(cand - dp[nxt]) <= 1e-9 && cand_len < dp_len[nxt])) {
+                    dp[nxt] = cand;
+                    dp_len[nxt] = cand_len;
+                    choice[nxt] = 2;
+                }
+            }
+        }
+    }
+
+    std::vector<std::uint8_t> steps;
+    steps.reserve(na + nb);
+    std::size_t ci = na;
+    std::size_t cj = nb;
+    while (ci > 0 || cj > 0) {
+        const std::uint8_t ch = choice[(ci * cols) + cj];
+        if (ch == 1 || cj == 0) {
+            steps.push_back(1);
+            --ci;
+        } else {
+            steps.push_back(2);
+            --cj;
+        }
+    }
+    std::ranges::reverse(steps);
+    std::size_t i = 0;
+    std::size_t j = 0;
+    for (const std::uint8_t step : steps) {
+        const std::uint32_t ui = loop_a[i % na];
+        const std::uint32_t ui1 = loop_a[(i + 1) % na];
+        const std::uint32_t vj = loop_b[j % nb];
+        const std::uint32_t vj1 = loop_b[(j + 1) % nb];
+        if (step == 1) {
+            out_tris.push_back({ui1, ui, vj});
+            out_uvs.push_back({{arc_a[i + 1], arc_a[i], arc_b[j]}, {t0, t0, t1}});
+            ++i;
+        } else {
+            out_tris.push_back({ui, vj, vj1});
+            out_uvs.push_back({{arc_a[i], arc_b[j], arc_b[j + 1]}, {t0, t1, t1}});
+            ++j;
+        }
+    }
 }
 
 std::vector<double> cumulative_arc(const std::vector<std::uint32_t>& loop,
@@ -776,7 +880,8 @@ std::vector<Vec3d> compute_node_world_positions(const Model& model) {
     return out;
 }
 
-std::vector<Vec3d> harmonic_extend(const std::vector<std::array<std::uint32_t, 3>>& triangles,
+std::vector<Vec3d> harmonic_extend(const std::vector<Vec3d>& pts,
+                                   const std::vector<std::array<std::uint32_t, 3>>& triangles,
                                    std::size_t n_verts, const std::vector<bool>& pinned,
                                    const std::vector<Vec3d>& values, int iterations,
                                    jobs::Pool* pool) {
@@ -821,17 +926,19 @@ std::vector<Vec3d> harmonic_extend(const std::vector<std::array<std::uint32_t, 3
         const std::uint32_t v = free_verts[r];
         mat.row_start[r] = static_cast<int>(mat.columns.size());
         std::vector<std::pair<int, double>> row_entries;
-        const auto deg = static_cast<double>(adj[v].size());
-        row_entries.emplace_back(static_cast<int>(r), deg > 0.0 ? deg : 1.0);
+        double diag = 0.0;
         for (const std::uint32_t nb : adj[v]) {
+            const double w = 1.0 / std::max(1e-4, len_d(pts[v] - pts[nb]));
+            diag += w;
             if (free_id[nb] >= 0) {
-                row_entries.emplace_back(free_id[nb], -1.0);
+                row_entries.emplace_back(free_id[nb], -w);
             } else {
-                rhs[0][r] += values[nb].x;
-                rhs[1][r] += values[nb].y;
-                rhs[2][r] += values[nb].z;
+                rhs[0][r] += w * values[nb].x;
+                rhs[1][r] += w * values[nb].y;
+                rhs[2][r] += w * values[nb].z;
             }
         }
+        row_entries.emplace_back(static_cast<int>(r), diag > 0.0 ? diag : 1.0);
         std::ranges::sort(row_entries,
                           [](const auto& a, const auto& b) { return a.first < b.first; });
         for (const auto& [col, val] : row_entries) {
@@ -1719,7 +1826,20 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
             len_d(aligned_ict[ict_loop[(i + 1) % ict_loop.size()]] - aligned_ict[ict_loop[i]]);
     }
     mean_ict_edge /= static_cast<double>(ict_loop.size());
-    const double cut_margin = std::max(0.008, mean_ict_edge * 1.5);
+    const double cut_margin = std::max(0.022, mean_ict_edge * 3.5);
+
+    std::vector<Vec3> ict_pts_r(aligned_ict.size());
+    for (std::size_t i = 0; i < aligned_ict.size(); ++i) {
+        ict_pts_r[i] = from_d(aligned_ict[i]);
+    }
+    std::vector<std::uint32_t> ict_idx_flat;
+    ict_idx_flat.reserve(ict_tris.size() * 3);
+    for (const auto& t : ict_tris) {
+        ict_idx_flat.push_back(t[0]);
+        ict_idx_flat.push_back(t[1]);
+        ict_idx_flat.push_back(t[2]);
+    }
+    const SurfaceTree ict_tree(ict_pts_r, ict_idx_flat);
 
     std::set<std::uint32_t> mhr_collar_verts;
     {
@@ -1751,9 +1871,10 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
             (mhr_welded.positions[t[0]] + mhr_welded.positions[t[1]] + mhr_welded.positions[t[2]]) *
             (1.0 / 3.0);
         const bool front = c.z > mhr_center.z;
-        const bool in_face = !touches_collar && front &&
-                             (point_in_poly_xy(c.x, c.y, ict_poly) ||
-                              dist_to_poly_xy(c.x, c.y, ict_poly) < cut_margin);
+        const auto hit = ict_tree.closest(from_d(c), cut_margin);
+        const bool near_ict_3d = hit.has_value();
+        const bool in_face =
+            !touches_collar && (near_ict_3d || (front && point_in_poly_xy(c.x, c.y, ict_poly)));
         if (!in_face) {
             kept_mhr_tris.push_back(t);
             kept_mhr_orig_corners.push_back(mhr_welded.orig_corners[ti]);
@@ -1772,6 +1893,13 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
                 add(t[0], t[1]);
                 add(t[1], t[2]);
                 add(t[2], t[0]);
+            }
+            std::unordered_map<std::uint32_t, int> bdeg;
+            for (const auto& [edge, cnt] : ec) {
+                if (cnt == 1) {
+                    bdeg[edge.first] += 1;
+                    bdeg[edge.second] += 1;
+                }
             }
             std::vector<std::array<std::uint32_t, 3>> next_tris;
             std::vector<std::array<std::uint32_t, 3>> next_orig;
@@ -1792,7 +1920,8 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
                 boundary_edges += is_b(t[0], t[1]) ? 1 : 0;
                 boundary_edges += is_b(t[1], t[2]) ? 1 : 0;
                 boundary_edges += is_b(t[2], t[0]) ? 1 : 0;
-                if (boundary_edges >= 2) {
+                const bool pinch = bdeg[t[0]] > 2 || bdeg[t[1]] > 2 || bdeg[t[2]] > 2;
+                if (boundary_edges >= 2 || (pinch && boundary_edges >= 1)) {
                     changed = true;
                     continue;
                 }
@@ -1836,22 +1965,59 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
     if (mhr_loop.size() < 3) {
         mhr_loop = mhr_loops[0];
     }
-    if (signed_area_xy(mhr_loop, mhr_welded.positions) < 0.0) {
-        std::ranges::reverse(mhr_loop);
-    }
 
-    std::size_t best_mhr_start = 0;
-    double best_start_dist = std::numeric_limits<double>::infinity();
-    const Vec3d& ict0 = aligned_ict[ict_loop[0]];
-    for (std::size_t j = 0; j < mhr_loop.size(); ++j) {
-        const double d = len_d(mhr_welded.positions[mhr_loop[j]] - ict0);
-        if (d < best_start_dist) {
-            best_start_dist = d;
-            best_mhr_start = j;
+    const auto sample_pts_loop = [](const std::vector<std::uint32_t>& loop,
+                                    const std::vector<double>& arc, const std::vector<Vec3d>& pts,
+                                    double s) -> Vec3d {
+        const std::size_t n = loop.size();
+        if (n == 0) {
+            return Vec3d{};
+        }
+        const double sc = std::clamp(s, 0.0, 1.0);
+        for (std::size_t k = 0; k < n; ++k) {
+            if (sc <= arc[k + 1] || k + 1 == n) {
+                const double span = arc[k + 1] - arc[k];
+                const double u = span > 1e-12 ? std::clamp((sc - arc[k]) / span, 0.0, 1.0) : 0.0;
+                const Vec3d& a = pts[loop[k]];
+                const Vec3d& b = pts[loop[(k + 1) % n]];
+                return (a * (1.0 - u)) + (b * u);
+            }
+        }
+        return pts[loop[0]];
+    };
+
+    const std::vector<double> ict_arc_pre = cumulative_arc(ict_loop, aligned_ict);
+    std::array<Vec3d, 32> ict_samples{};
+    for (std::size_t k = 0; k < ict_samples.size(); ++k) {
+        ict_samples[k] =
+            sample_pts_loop(ict_loop, ict_arc_pre, aligned_ict, static_cast<double>(k) / 32.0);
+    }
+    std::vector<std::uint32_t> best_mhr_loop = mhr_loop;
+    double best_match_cost = std::numeric_limits<double>::infinity();
+    for (int flip = 0; flip < 2; ++flip) {
+        std::vector<std::uint32_t> cand = mhr_loop;
+        if (flip == 1) {
+            std::ranges::reverse(cand);
+        }
+        const std::size_t cn = cand.size();
+        for (std::size_t shift = 0; shift < cn; ++shift) {
+            std::vector<std::uint32_t> rot = cand;
+            std::rotate(rot.begin(), rot.begin() + static_cast<std::ptrdiff_t>(shift), rot.end());
+            const std::vector<double> rot_arc = cumulative_arc(rot, mhr_welded.positions);
+            double cost = 0.0;
+            for (std::size_t k = 0; k < ict_samples.size(); ++k) {
+                const Vec3d mp = sample_pts_loop(rot, rot_arc, mhr_welded.positions,
+                                                 static_cast<double>(k) / 32.0);
+                const Vec3d diff = ict_samples[k] - mp;
+                cost += dot_d(diff, diff);
+            }
+            if (cost < best_match_cost) {
+                best_match_cost = cost;
+                best_mhr_loop = std::move(rot);
+            }
         }
     }
-    std::rotate(mhr_loop.begin(), mhr_loop.begin() + static_cast<std::ptrdiff_t>(best_mhr_start),
-                mhr_loop.end());
+    mhr_loop = std::move(best_mhr_loop);
 
     Joined out;
     out.ict_rotation = total_sim.q;
@@ -1880,6 +2046,12 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
     for (std::size_t j = 0; j < mhr_loop.size(); ++j) {
         joined_mhr_loop[j] = static_cast<std::uint32_t>(mhr_to_joined[mhr_loop[j]]);
     }
+    std::set<std::uint32_t> joined_collar_verts;
+    for (const std::uint32_t cv : mhr_collar_verts) {
+        if (cv < mhr_to_joined.size() && mhr_to_joined[cv] >= 0) {
+            joined_collar_verts.insert(static_cast<std::uint32_t>(mhr_to_joined[cv]));
+        }
+    }
 
     std::vector<Vec3d> joined_pts_d(out.positions.size());
     for (std::size_t i = 0; i < out.positions.size(); ++i) {
@@ -1902,53 +2074,6 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
     const std::vector<double> ict_arc = cumulative_arc(joined_ict_loop, joined_pts_d);
     const std::vector<double> mhr_arc = cumulative_arc(joined_mhr_loop, joined_pts_d);
 
-    const auto sample_loop = [&](const std::vector<std::uint32_t>& loop,
-                                 const std::vector<double>& arc, double s) -> Vec3d {
-        const std::size_t n = loop.size();
-        if (n == 0) {
-            return Vec3d{};
-        }
-        const double sc = std::clamp(s, 0.0, 1.0);
-        for (std::size_t k = 0; k < n; ++k) {
-            if (sc <= arc[k + 1] || k + 1 == n) {
-                const double span = arc[k + 1] - arc[k];
-                const double u = span > 1e-12 ? std::clamp((sc - arc[k]) / span, 0.0, 1.0) : 0.0;
-                const Vec3d& a = joined_pts_d[loop[k]];
-                const Vec3d& b = joined_pts_d[loop[(k + 1) % n]];
-                return (a * (1.0 - u)) + (b * u);
-            }
-        }
-        return joined_pts_d[loop[0]];
-    };
-
-    const auto loop_angle = [&](Vec3d p) {
-        return static_cast<double>(slash::atan2(static_cast<float>(p.y - ict_loop_center.y),
-                                                static_cast<float>(p.x - ict_loop_center.x)));
-    };
-    const auto sample_by_angle = [&](const std::vector<std::uint32_t>& loop,
-                                     double theta) -> Vec3d {
-        const std::size_t n = loop.size();
-        if (n == 0) {
-            return Vec3d{};
-        }
-        std::size_t best_k = 0;
-        double best_diff = 1e9;
-        for (std::size_t k = 0; k < n; ++k) {
-            double d = std::abs(loop_angle(joined_pts_d[loop[k]]) - theta);
-            if (d > std::numbers::pi) {
-                d = (2.0 * std::numbers::pi) - d;
-            }
-            if (d < best_diff) {
-                best_diff = d;
-                best_k = k;
-            }
-        }
-        const std::size_t prev_k = (best_k + n - 1) % n;
-        const std::size_t next_k = (best_k + 1) % n;
-        return (joined_pts_d[loop[prev_k]] * 0.25) + (joined_pts_d[loop[best_k]] * 0.5) +
-               (joined_pts_d[loop[next_k]] * 0.25);
-    };
-
     const std::size_t ni = joined_ict_loop.size();
     const std::size_t nj = joined_mhr_loop.size();
 
@@ -1957,19 +2082,14 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
     ring_loops.push_back(joined_ict_loop);
     ring_arcs.push_back(ict_arc);
 
-    std::vector<std::size_t> ring_sizes;
-    {
-        std::size_t cur = ni;
-        while (cur > nj * 2 && cur >= 16) {
-            cur = (cur + 1) / 2;
-            ring_sizes.push_back(cur);
-        }
-        if (ring_sizes.empty()) {
-            ring_sizes.push_back(std::max<std::size_t>(6, (ni + nj) / 2));
-        }
-    }
+    const std::vector<std::size_t> ring_sizes = {
+        std::max<std::size_t>(6, ((3 * ni) + nj) / 4),
+        std::max<std::size_t>(6, (ni + nj) / 2),
+        std::max<std::size_t>(6, (ni + (3 * nj)) / 4),
+    };
     const int rings = static_cast<int>(ring_sizes.size()) + 1;
 
+    std::vector<std::uint32_t> bridge_interior_verts;
     for (std::size_t r = 0; r < ring_sizes.size(); ++r) {
         const double frac = static_cast<double>(r + 1) / static_cast<double>(rings);
         const std::size_t count_r = ring_sizes[r];
@@ -1977,13 +2097,17 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
         ring.reserve(count_r);
         for (std::size_t k = 0; k < count_r; ++k) {
             const double s = static_cast<double>(k) / static_cast<double>(count_r);
-            const Vec3d p0 = sample_loop(joined_ict_loop, ict_arc, s);
-            const Vec3d p1 = sample_by_angle(joined_mhr_loop, loop_angle(p0));
-            const Vec3d mid = (p0 * (1.0 - frac)) + (p1 * frac);
+            const Vec3d p0 = sample_pts_loop(joined_ict_loop, ict_arc, joined_pts_d, s);
+            const Vec3d p1 = sample_pts_loop(joined_mhr_loop, mhr_arc, joined_pts_d, s);
+            Vec3d mid = (p0 * (1.0 - frac)) + (p1 * frac);
+            if (const auto hit = mhr_tree.closest(from_d(mid)); hit) {
+                mid = (mid * 0.5) + (to_d(hit->point) * 0.5);
+            }
             const auto vidx = static_cast<std::uint32_t>(out.positions.size());
             out.positions.push_back(from_d(mid));
             joined_pts_d.push_back(mid);
             out.band.push_back(vidx);
+            bridge_interior_verts.push_back(vidx);
             ring.push_back(vidx);
         }
         ring_arcs.push_back(cumulative_arc(ring, joined_pts_d));
@@ -1993,55 +2117,18 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
     ring_arcs.push_back(mhr_arc);
 
     const std::size_t band_tri_begin = out.triangles.size();
-    struct BandTriUv {
-        std::array<double, 3> s{};
-        std::array<double, 3> t{};
-    };
     std::vector<BandTriUv> band_uv_data;
 
     const auto ring_count = static_cast<std::size_t>(rings);
     for (std::size_t r = 0; r < ring_count; ++r) {
-        const auto& loop_a = ring_loops[r];
-        const auto& loop_b = ring_loops[r + 1];
-        const auto& arc_a = ring_arcs[r];
-        const auto& arc_b = ring_arcs[r + 1];
         const double t0 = static_cast<double>(r) / static_cast<double>(rings);
         const double t1 = static_cast<double>(r + 1) / static_cast<double>(rings);
-        const std::size_t na = loop_a.size();
-        const std::size_t nb = loop_b.size();
-        if (na == 0 || nb == 0) {
-            continue;
-        }
-
-        std::size_t i = 0;
-        std::size_t j = 0;
-        while (i < na || j < nb) {
-            const std::uint32_t ui = loop_a[i % na];
-            const std::uint32_t ui1 = loop_a[(i + 1) % na];
-            const std::uint32_t vj = loop_b[j % nb];
-            const std::uint32_t vj1 = loop_b[(j + 1) % nb];
-            bool advance_i = false;
-            if (j == nb) {
-                advance_i = true;
-            } else if (i == na) {
-                advance_i = false;
-            } else {
-                advance_i = len_d(joined_pts_d[ui1] - joined_pts_d[vj]) <=
-                            len_d(joined_pts_d[ui] - joined_pts_d[vj1]);
-            }
-            if (advance_i) {
-                out.triangles.push_back({ui1, ui, vj});
-                band_uv_data.push_back({{arc_a[i + 1], arc_a[i], arc_b[j]}, {t0, t0, t1}});
-                ++i;
-            } else {
-                out.triangles.push_back({ui, vj, vj1});
-                band_uv_data.push_back({{arc_a[i], arc_b[j], arc_b[j + 1]}, {t0, t1, t1}});
-                ++j;
-            }
-        }
+        zip_loops_dp(ring_loops[r], ring_loops[r + 1], ring_arcs[r], ring_arcs[r + 1], t0, t1,
+                     joined_pts_d, mhr_center, out.triangles, band_uv_data);
     }
 
     std::set<std::uint32_t> fixed_border(joined_ict_loop.begin(), joined_ict_loop.end());
+    fixed_border.insert(joined_collar_verts.begin(), joined_collar_verts.end());
 
     std::vector<bool> is_band(out.positions.size(), false);
     for (const std::uint32_t v : out.band) {
@@ -2054,27 +2141,36 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
         }
     }
     for (const std::uint32_t v : out.from_mhr) {
-        if (is_band[v]) {
+        if (is_band[v] || joined_collar_verts.contains(v)) {
             continue;
         }
         double min_d = std::numeric_limits<double>::infinity();
         for (const std::uint32_t b : joined_mhr_loop) {
             min_d = std::min(min_d, len_d(joined_pts_d[v] - joined_pts_d[b]));
         }
-        if (min_d <= 0.020) {
+        if (min_d <= 0.075) {
             is_band[v] = true;
             out.band.push_back(v);
         }
     }
 
     std::vector<std::vector<std::uint32_t>> adj(out.positions.size());
-    for (const auto& t : out.triangles) {
+    std::vector<std::vector<std::size_t>> v_tris(out.positions.size());
+    for (std::size_t ti = 0; ti < out.triangles.size(); ++ti) {
+        const auto& t = out.triangles[ti];
         adj[t[0]].push_back(t[1]);
         adj[t[0]].push_back(t[2]);
         adj[t[1]].push_back(t[0]);
         adj[t[1]].push_back(t[2]);
         adj[t[2]].push_back(t[0]);
         adj[t[2]].push_back(t[1]);
+        v_tris[t[0]].push_back(ti);
+        v_tris[t[1]].push_back(ti);
+        v_tris[t[2]].push_back(ti);
+    }
+    for (auto& nbrs : adj) {
+        std::ranges::sort(nbrs);
+        nbrs.erase(std::unique(nbrs.begin(), nbrs.end()), nbrs.end());
     }
     std::vector<std::uint32_t> outer_band_border;
     for (const std::uint32_t v : out.band) {
@@ -2086,8 +2182,25 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
             }
         }
     }
-    for (int step = 0; step < 10; ++step) {
-        std::vector<Vec3d> next = joined_pts_d;
+    const auto min_inc_angle = [&](std::uint32_t v, Vec3d pos_v) {
+        double worst = 180.0;
+        for (const std::size_t ti : v_tris[v]) {
+            const auto& t = out.triangles[ti];
+            const Vec3d p0 = t[0] == v ? pos_v : joined_pts_d[t[0]];
+            const Vec3d p1 = t[1] == v ? pos_v : joined_pts_d[t[1]];
+            const Vec3d p2 = t[2] == v ? pos_v : joined_pts_d[t[2]];
+            const Vec3d fn = cross_d(p1 - p0, p2 - p0);
+            const Vec3d mid = (p0 + p1 + p2) * (1.0 / 3.0);
+            if (dot_d(fn, mid - mhr_center) <= 0.0) {
+                return -1.0;
+            }
+            worst = std::min(worst, tri_min_angle_d(p0, p1, p2));
+        }
+        return worst;
+    };
+    const std::set<std::uint32_t> bridge_set(bridge_interior_verts.begin(),
+                                             bridge_interior_verts.end());
+    for (int step = 0; step < 25; ++step) {
         for (const std::uint32_t v : out.band) {
             if (fixed_border.contains(v) || adj[v].empty()) {
                 continue;
@@ -2097,9 +2210,23 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
                 avg = avg + joined_pts_d[nb];
             }
             avg = avg * (1.0 / static_cast<double>(adj[v].size()));
-            next[v] = (joined_pts_d[v] * 0.5) + (avg * 0.5);
+            const double cur_ang = min_inc_angle(v, joined_pts_d[v]);
+            Vec3d target = avg;
+            if (step < 8 && bridge_set.contains(v)) {
+                if (const auto hit = mhr_tree.closest(from_d(target)); hit) {
+                    target = (target * 0.75) + (to_d(hit->point) * 0.25);
+                }
+            }
+            for (const double alpha : {0.5, 0.25, 0.125}) {
+                const Vec3d cand = (joined_pts_d[v] * (1.0 - alpha)) + (target * alpha);
+                const double cand_ang = min_inc_angle(v, cand);
+                if (cand_ang >= std::min(cur_ang, 18.0) &&
+                    (cand_ang > cur_ang || (cur_ang >= 18.0 && step < 15))) {
+                    joined_pts_d[v] = cand;
+                    break;
+                }
+            }
         }
-        joined_pts_d = std::move(next);
     }
     for (std::size_t v = 0; v < out.positions.size(); ++v) {
         out.positions[v] = from_d(joined_pts_d[v]);
@@ -2759,11 +2886,6 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
     bake_mouth_interior_ao(mesh);
 
     base.rest.meshes.push_back(std::move(mesh));
-    ModelPart part;
-    part.node = "head";
-    part.mesh = 0;
-    part.skin = 0;
-    base.rest.parts.push_back(std::move(part));
 
     base.landmarks.reserve(76);
     for (std::size_t i = 0; i < 68; ++i) {
@@ -2865,6 +2987,19 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
         node.position = from_d_canonical(local_pos);
         base.rest.nodes.push_back(std::move(node));
     }
+    ModelNode head_mesh_node;
+    head_mesh_node.name = "head";
+    head_mesh_node.parent = -1;
+    const auto head_node_index = static_cast<int>(base.rest.nodes.size());
+    base.rest.nodes.push_back(std::move(head_mesh_node));
+
+    ModelPart part;
+    part.node = "head";
+    part.mesh = 0;
+    part.skin = 0;
+    part.node_index = head_node_index;
+    base.rest.parts.push_back(std::move(part));
+
     ModelSkin skin_def;
     skin_def.name = "head_skin";
     skin_def.joints = {0, 1, 2, 3, 4};
@@ -2938,8 +3073,8 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
                 seed[joined.from_ict[i]] = full_d[f_begin + i];
             }
         }
-        const std::vector<Vec3d> ext =
-            harmonic_extend(joined.triangles, joined.positions.size(), ict_pinned, seed, 400, pool);
+        const std::vector<Vec3d> ext = harmonic_extend(
+            joined_pts_d, joined.triangles, joined.positions.size(), ict_pinned, seed, 400, pool);
         char buf[32];
         std::snprintf(buf, sizeof(buf), "ict_%03zu", m);
         base.identity.push_back(pack_full_mode(buf, ext, &full_d));
@@ -2986,8 +3121,9 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
             for (std::size_t i = 0; i < joined.positions.size(); ++i) {
                 direct[i] = sample_mhr(joined.positions[i]);
             }
-            const std::vector<Vec3d> smooth_band = harmonic_extend(
-                joined.triangles, joined.positions.size(), ict_pinned, direct, 400, pool);
+            const std::vector<Vec3d> smooth_band =
+                harmonic_extend(joined_pts_d, joined.triangles, joined.positions.size(), ict_pinned,
+                                direct, 400, pool);
             for (std::size_t i = 0; i < joined.positions.size(); ++i) {
                 const auto it = band_t_map.find(static_cast<std::uint32_t>(i));
                 if (it != band_t_map.end()) {
@@ -3033,8 +3169,9 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
                     seed[joined.from_ict[i]] = it->second[f_begin + i];
                 }
             }
-            const std::vector<Vec3d> ext = harmonic_extend(
-                joined.triangles, joined.positions.size(), ict_pinned, seed, 400, pool);
+            const std::vector<Vec3d> ext =
+                harmonic_extend(joined_pts_d, joined.triangles, joined.positions.size(), ict_pinned,
+                                seed, 400, pool);
             base.expressions.push_back(pack_full_mode(key, ext, &it->second));
         } else if (ename == "tongueOut") {
             FaceMode mode;

@@ -6,12 +6,19 @@
 #include "slash/platform/process.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <fstream>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace slash::exporter::detail {
 
@@ -207,22 +214,41 @@ Result<fs::path> install_data(const DataPackage& package, const fs::path& dir,
         package.download.folder.empty() ? package.download.name : package.download.folder;
     const fs::path target = fs::absolute(dir / folder_name, ec);
     static std::atomic<std::uint64_t> data_stage_counter{0};
-    const std::uint64_t stage_id = data_stage_counter.fetch_add(1, std::memory_order_relaxed);
-    const std::size_t tid = std::hash<std::thread::id>{}(std::this_thread::get_id());
-    const fs::path partial =
-        fs::absolute(dir / (".partial-" + package.download.name + "-" + std::to_string(tid) + "-" +
-                            std::to_string(stage_id)),
-                     ec);
+    const auto make_tag = [&]() {
+        const std::uint64_t stage_id = data_stage_counter.fetch_add(1, std::memory_order_relaxed);
+        const std::size_t tid = std::hash<std::thread::id>{}(std::this_thread::get_id());
+        const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+#ifdef _WIN32
+        const auto pid = static_cast<std::uint64_t>(_getpid());
+#else
+        const auto pid = static_cast<std::uint64_t>(getpid());
+#endif
+        return std::to_string(pid) + "-" + std::to_string(now) + "-" + std::to_string(tid) + "-" +
+               std::to_string(stage_id);
+    };
+    fs::path partial;
+    bool acquired = false;
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        partial = fs::absolute(dir / (".partial-" + package.download.name + "-" + make_tag()), ec);
+        std::error_code mk_ec;
+        if (fs::create_directory(partial, mk_ec)) {
+            acquired = true;
+            break;
+        }
+        if (mk_ec && mk_ec != std::errc::file_exists) {
+            return make_error(ErrorCode::PlatformFailure, "could not create staging directory " +
+                                                              partial.string() + ": " +
+                                                              mk_ec.message());
+        }
+    }
+    if (!acquired) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not exclusively acquire staging directory in " + dir.string());
+    }
     const auto clean_up = [&] {
         std::error_code ignored;
         fs::remove_all(partial, ignored);
     };
-    clean_up();
-    fs::create_directories(partial, ec);
-    if (ec) {
-        return make_error(ErrorCode::PlatformFailure, "could not create staging directory " +
-                                                          partial.string() + ": " + ec.message());
-    }
 
     Toolchain staged = package.download;
     staged.folder.clear();
@@ -261,17 +287,41 @@ Result<fs::path> install_data(const DataPackage& package, const fs::path& dir,
         return written.error();
     }
 
-    fs::remove_all(target, ec);
-    ec.clear();
-    if (auto moved = platform::rename_file(root.string(), target.string()); !moved) {
-        fs::rename(root, target, ec);
-        if (ec) {
-            clean_up();
-            return make_error(ErrorCode::PlatformFailure,
-                              "could not move " + package.download.name + " into " +
-                                  target.string() + ": " + ec.message());
-        }
+    std::error_code direct_ec;
+    fs::rename(root, target, direct_ec);
+    if (!direct_ec) {
+        clean_up();
+        return target;
     }
+    if (auto winner = installed_data(package, dir)) {
+        clean_up();
+        return *winner;
+    }
+    const fs::path backup =
+        fs::absolute(dir / (".backup-" + package.download.name + "-" + make_tag()), ec);
+    std::error_code mv_ec;
+    fs::rename(target, backup, mv_ec);
+    if (mv_ec) {
+        if (auto winner = installed_data(package, dir)) {
+            clean_up();
+            return *winner;
+        }
+        clean_up();
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not replace " + target.string() + ": " + mv_ec.message());
+    }
+    std::error_code pub_ec;
+    fs::rename(root, target, pub_ec);
+    if (pub_ec) {
+        std::error_code restore_ec;
+        fs::rename(backup, target, restore_ec);
+        clean_up();
+        return make_error(ErrorCode::PlatformFailure, "could not move " + package.download.name +
+                                                          " into " + target.string() + ": " +
+                                                          pub_ec.message());
+    }
+    std::error_code rm_ec;
+    fs::remove_all(backup, rm_ec);
     clean_up();
     return target;
 }
