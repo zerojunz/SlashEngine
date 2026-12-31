@@ -35,7 +35,8 @@ void set_data_dir_for_test(std::filesystem::path dir);
 
 [[nodiscard]] Result<std::filesystem::path> install_data(const DataPackage& package,
                                                          const std::filesystem::path& dir,
-                                                         const std::filesystem::path& log = {});
+                                                         const std::filesystem::path& log = {},
+                                                         bool force = false);
 
 [[nodiscard]] std::string face_base_key();
 [[nodiscard]] std::string face_base_key(const std::vector<DataPackage>& packages);

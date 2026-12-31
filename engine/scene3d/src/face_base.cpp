@@ -383,7 +383,8 @@ Result<void> write_face_base(const FaceBase& base, std::string_view folder_path)
         return {};
     }
 
-    if (!fs::exists(folder, ec)) {
+    std::error_code exists_ec;
+    if (!fs::exists(folder, exists_ec)) {
         return fail_cleanup(
             make_error(ErrorCode::PlatformFailure, "could not publish face base into " +
                                                        folder.string() + ": " + ec.message()));

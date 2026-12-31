@@ -24,8 +24,10 @@ slash-cli data install face
 Each download is unpacked into an exclusively acquired `.partial-<name>-*`
 staging folder, verified against both its archive SHA-256 and its unpacked
 license file SHA-256, marked with `.slash-installed`, and published under a
-per-target file lock so an existing valid install is preserved untouched and any
-replacement or rollback failure is reported explicitly. A cut-off or mismatched
+per-target file lock — including `force: true` reinstalls, which stage and
+verify the replacement before swapping it under the lock — so an existing valid
+install is preserved untouched if verification or replacement fails, and any
+backup restoration failure is reported explicitly. A cut-off or mismatched
 download is removed and never used.
 
 The same actions are exposed as commands: `data.list` and `data.install`
@@ -64,7 +66,10 @@ resolution, 8-texel padding, no rotation).
   transferred by closest surface point (`SurfaceTree`) and band-blended by normalized distance, and
   56 live expressions across all parts (the 52 ARKit shapes plus `cheekRaiserLeft`,
   `cheekRaiserRight`, `pupilDilateLeft`, and `pupilDilateRight`, summing ICT's split
-  `browInnerUp_L/R` and `cheekPuff_L/R`).
+  `browInnerUp_L/R` and `cheekPuff_L/R`). Across all 120 identity modes at ±3σ, the joined bridge
+  and Momentum skull/band have zero inverted triangles and stay below 1.5× edge stretch; ICT's
+  interior face offsets are preserved verbatim from upstream `ict-facekit-light` (whose raw linear
+  PCA basis can self-fold a small number of tight nostril/eyelid crease triangles at extreme ±3σ).
 - **Weights & landmarks:** Skin weights walk Momentum's joint hierarchy onto the five humanoid
   head bones (`Neck`, `Head`, `Jaw`, `LeftEye`, `RightEye`) with anatomical pivots and inverse
   bind matrices, renormalized to 1.0; lower teeth, lower gums, and tongue weight to `Jaw`. The

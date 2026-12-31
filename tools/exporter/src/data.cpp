@@ -293,10 +293,12 @@ std::optional<fs::path> installed_data(const DataPackage& package, const fs::pat
     return folder;
 }
 
-Result<fs::path> install_data(const DataPackage& package, const fs::path& dir,
-                              const fs::path& log) {
-    if (auto existing = installed_data(package, dir)) {
-        return *existing;
+Result<fs::path> install_data(const DataPackage& package, const fs::path& dir, const fs::path& log,
+                              bool force) {
+    if (!force) {
+        if (auto existing = installed_data(package, dir)) {
+            return *existing;
+        }
     }
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -386,9 +388,11 @@ Result<fs::path> install_data(const DataPackage& package, const fs::path& dir,
         clean_up();
         return lk.error();
     }
-    if (auto winner = installed_data(package, dir)) {
-        clean_up();
-        return *winner;
+    if (!force) {
+        if (auto winner = installed_data(package, dir)) {
+            clean_up();
+            return *winner;
+        }
     }
 
     std::error_code direct_ec;
@@ -397,7 +401,8 @@ Result<fs::path> install_data(const DataPackage& package, const fs::path& dir,
         clean_up();
         return target;
     }
-    if (!fs::exists(target, ec)) {
+    std::error_code exists_ec;
+    if (!fs::exists(target, exists_ec)) {
         clean_up();
         return make_error(ErrorCode::PlatformFailure, "could not move " + package.download.name +
                                                           " into " + target.string() + ": " +

@@ -138,13 +138,7 @@ Reply data_install(command::Session& /*session*/, const json::Value& params) {
             already.emplace_back(pkg->download.name);
             continue;
         }
-        if (force) {
-            std::error_code ec;
-            const std::string folder_name =
-                pkg->download.folder.empty() ? pkg->download.name : pkg->download.folder;
-            std::filesystem::remove_all(dir / folder_name, ec);
-        }
-        auto done = install_data(*pkg, dir);
+        auto done = install_data(*pkg, dir, {}, force);
         if (!done) {
             return Reply::failure(done.error());
         }

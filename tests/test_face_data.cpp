@@ -105,6 +105,18 @@ TEST_CASE("face data: install unpacks, checks both hashes and marks the folder")
     auto second = slash::exporter::install_data(pkg, install_root);
     REQUIRE(second.ok());
     CHECK(second.value() == *found);
+
+    auto broken_force = pkg;
+    broken_force.download.sha256[0] = broken_force.download.sha256[0] == 'a' ? 'b' : 'a';
+    auto failed_force = slash::exporter::install_data(broken_force, install_root, {}, true);
+    CHECK_FALSE(failed_force.ok());
+    auto preserved = slash::exporter::installed_data(pkg, install_root);
+    REQUIRE(preserved.has_value());
+    CHECK(fs::is_regular_file(*preserved / "mesh.txt"));
+
+    auto ok_force = slash::exporter::install_data(pkg, install_root, {}, true);
+    REQUIRE(ok_force.ok());
+    CHECK(slash::exporter::installed_data(pkg, install_root).has_value());
 }
 
 TEST_CASE("face data: a wrong archive hash or licence hash installs nothing") {
