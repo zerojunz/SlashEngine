@@ -1816,8 +1816,9 @@ misspelled expression is `-32602` at `/expressions/<name>`, with the one meant. 
 
 Inspects a `.face.json` or `.character.json`'s `face`. For a `"standard"` head, builds the head
 on the active face base and returns `head: "standard"`, `measures` (each slider's current `value`,
-`unit` and `range: [mean - 3σ, mean + 3σ]`, plus `unavailable: true` if its region has no active
-mode on the base), `drags` (`landmark`, `target_mm`, `remaining_mm`), non-zero `identity` weights,
+`unit`, statistical `range: [mean - 3σ, mean + 3σ]`, and verified decoupled non-inverting
+`safe_range: [mean - safe_limit, mean + safe_limit]`, plus `unavailable: true` if its region has
+no active mode on the base), `drags` (`landmark`, `target_mm`, `remaining_mm`), non-zero `identity` weights,
 out-of-range `warnings` (`pointer`, `message`, optional `sigmas`), `out_of_space_mm` (the sculpt
 layer's 95th-percentile residual orthogonal to the identity modes), and optionally all 76 standard
 `landmarks` in millimetres when `landmarks: true`. Without `sliders`, `measures` lists the sliders

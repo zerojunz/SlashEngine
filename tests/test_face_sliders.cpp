@@ -225,5 +225,42 @@ TEST_CASE("face sliders: deterministic across thread counts and cache round trip
                 .ok());
     CHECK_FALSE(scene3d::read_face_base(dir.string()).ok());
 
+    REQUIRE(scene3d::write_face_base(*base, dir.string()).ok());
+    auto reg_doc3 = slash::json::parse(raw_reg.value());
+    REQUIRE(reg_doc3.ok());
+    reg_doc3.value().as_array()[0]["axis"].as_array()[0] = 1e300;
+    REQUIRE(slash::platform::write_file((dir / "regions.json").string(),
+                                        slash::json::write(reg_doc3.value()))
+                .ok());
+    CHECK_FALSE(scene3d::read_face_base(dir.string()).ok());
+
+    REQUIRE(scene3d::write_face_base(*base, dir.string()).ok());
+    auto reg_doc4 = slash::json::parse(raw_reg.value());
+    REQUIRE(reg_doc4.ok());
+    for (auto& item : reg_doc4.value().as_array()) {
+        if (item["sigma"].as_double() > 0.0) {
+            item["safe_limit"] = (3.0 * item["sigma"].as_double()) + 1.0;
+            break;
+        }
+    }
+    REQUIRE(slash::platform::write_file((dir / "regions.json").string(),
+                                        slash::json::write(reg_doc4.value()))
+                .ok());
+    CHECK_FALSE(scene3d::read_face_base(dir.string()).ok());
+
+    REQUIRE(scene3d::write_face_base(*base, dir.string()).ok());
+    auto reg_doc5 = slash::json::parse(raw_reg.value());
+    REQUIRE(reg_doc5.ok());
+    for (auto& item : reg_doc5.value().as_array()) {
+        if (item["sigma"].as_double() > 0.0) {
+            item["safe_limit"] = 0.0;
+            break;
+        }
+    }
+    REQUIRE(slash::platform::write_file((dir / "regions.json").string(),
+                                        slash::json::write(reg_doc5.value()))
+                .ok());
+    CHECK_FALSE(scene3d::read_face_base(dir.string()).ok());
+
     fs::remove_all(dir, ec);
 }

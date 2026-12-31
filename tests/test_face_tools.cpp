@@ -287,8 +287,10 @@ TEST_CASE("face tools: face.inspect reports standard head measures, drags, warni
     REQUIRE(mw_idx.has_value());
     REQUIRE(cp_idx.has_value());
     const double mw_sigma = base->region_sliders[*mw_idx].sigma;
+    const double mw_safe = base->region_sliders[*mw_idx].safe_limit;
     const double cp_sigma = base->region_sliders[*cp_idx].sigma;
     REQUIRE(mw_sigma > 0.0);
+    REQUIRE(mw_safe > 0.0);
     REQUIRE(cp_sigma > 0.0);
 
     const std::string std_face =
@@ -314,6 +316,8 @@ TEST_CASE("face tools: face.inspect reports standard head measures, drags, warni
           doctest::Approx(mean[*mw_idx] - (3.0 * mw_sigma)));
     CHECK(mw["range"].as_array()[1].as_double() ==
           doctest::Approx(mean[*mw_idx] + (3.0 * mw_sigma)));
+    CHECK(mw["safe_range"].as_array()[0].as_double() == doctest::Approx(mean[*mw_idx] - mw_safe));
+    CHECK(mw["safe_range"].as_array()[1].as_double() == doctest::Approx(mean[*mw_idx] + mw_safe));
     REQUIRE(inspected["drags"].as_array().size() == 1);
     CHECK(inspected["drags"].as_array()[0]["remaining_mm"].as_double() < 0.1);
     CHECK(inspected["out_of_space_mm"].as_double() == doctest::Approx(0.0));

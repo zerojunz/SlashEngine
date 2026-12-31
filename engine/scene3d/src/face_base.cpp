@@ -739,7 +739,8 @@ Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_p
         }
         for (std::size_t k = 0; k < 3; ++k) {
             const json::Value& av = saxis->as_array()[k];
-            if (!av.is_number() || !std::isfinite(av.as_double())) {
+            if (!av.is_number() || !std::isfinite(av.as_double()) ||
+                !std::isfinite(static_cast<float>(av.as_double()))) {
                 return make_error(ErrorCode::InvalidArgument, "regions.json invalid measure axis");
             }
         }
@@ -748,7 +749,7 @@ Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_p
                            static_cast<real_t>(saxis->as_array()[2].as_double())};
         rs.sigma = ssigma->as_double();
         rs.safe_limit = ssafe->as_double();
-        if ((rs.sigma > 0.0) != (rs.safe_limit > 0.0)) {
+        if ((rs.sigma > 0.0) != (rs.safe_limit > 0.0) || rs.safe_limit > (3.0 * rs.sigma) + 1e-9) {
             return make_error(ErrorCode::InvalidArgument,
                               "regions.json inconsistent sigma and safe_limit");
         }

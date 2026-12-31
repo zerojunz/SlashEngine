@@ -138,8 +138,10 @@ warnings and optional 76 standard landmarks.
 
 **Control aliases:** All 46 procedural control names (`head.width`, `eyes.size`, `nose.length`,
 `mouth.width`, `jaw.angle`, `brow.tilt`, `definition`, etc.) are accepted inside `regions` in
-their `-1..1` units, mapped to `±3σ` of the corresponding slider(s) on both sides when paired
-(`brow.tilt` raises the outer brow ends while keeping the brow-height difference).
+their `-1..1` units, mapped to `±safe_limit` (the verified both-sign decoupled and float32
+non-inverting operating range, capped at `±3σ`) of the corresponding slider(s) on both sides when
+paired (`brow.tilt` raises the outer brow ends while keeping the brow-height difference).
+`face.inspect` reports both statistical `range` (`±3σ`) and `safe_range` (`±safe_limit`).
 
 ## Rendering
 

@@ -257,6 +257,12 @@ TEST_CASE("standard head: identity, regions, drags, sculpt and asymmetry layers 
         const std::uint32_t br4 = base->landmarks[landmark_idx("brow_r_4")];
         CHECK(bt.value().rest[bl4].y > base_pos[bl4].y);
         CHECK(bt.value().rest[br4].y > base_pos[br4].y);
+        const auto bhl = world::face_slider_index("brow_ridge_height_l");
+        const auto bhr = world::face_slider_index("brow_ridge_height_r");
+        REQUIRE(bhl.has_value());
+        REQUIRE(bhr.has_value());
+        CHECK((bt.value().measures[*bhl] - bt.value().measures[*bhr]) ==
+              doctest::Approx(mean[*bhl] - mean[*bhr]).epsilon(0.05));
     }
 
     {

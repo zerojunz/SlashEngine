@@ -447,7 +447,10 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
                 for (const std::string_view tname : targets) {
                     if (const auto tidx = world::face_slider_index(tname);
                         tidx && *tidx < local_sliders.size() && local_sliders[*tidx].sigma > 0.0) {
-                        slider_vals[*tidx] += v * 3.0 * local_sliders[*tidx].sigma;
+                        const double span = local_sliders[*tidx].safe_limit > 0.0
+                                                ? local_sliders[*tidx].safe_limit
+                                                : (3.0 * local_sliders[*tidx].sigma);
+                        slider_vals[*tidx] += v * span;
                     }
                 }
             }

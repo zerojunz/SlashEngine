@@ -738,6 +738,36 @@ TEST_CASE("face: blend mixes regions and identity by weight") {
         reader(files));
     CHECK_FALSE(bad_from.ok());
     CHECK(bad_from.error().message.find("/controls") != std::string::npos);
+
+    const std::map<std::string, std::string_view> baked_files{
+        {"std.face.json", R"({"format": 1, "head": "standard"})"},
+        {"proc.face.json", R"({"format": 1, "controls": {"nose.length": 0.3}})"},
+    };
+    const auto baked_extends = world::parse_face(
+        parse(R"({"format": 1, "extends": "std.face.json", "baked": "characters/hero.head.glb"})"),
+        reader(baked_files));
+    REQUIRE_MESSAGE(baked_extends.ok(), baked_extends.error().message);
+    CHECK(baked_extends.value().head == "standard");
+    CHECK(baked_extends.value().baked == "characters/hero.head.glb");
+
+    const auto baked_from = world::parse_character(
+        parse(
+            R"({"format": 1, "face": {"from": "std.face.json", "baked": "characters/hero.head.glb"}})"),
+        reader(baked_files));
+    REQUIRE_MESSAGE(baked_from.ok(), baked_from.error().message);
+    CHECK(baked_from.value().face.head == "standard");
+    CHECK(baked_from.value().face.baked == "characters/hero.head.glb");
+
+    const auto bad_baked_proc_parent = world::parse_face(
+        parse(R"({"format": 1, "extends": "proc.face.json", "baked": "characters/hero.head.glb"})"),
+        reader(baked_files));
+    CHECK_FALSE(bad_baked_proc_parent.ok());
+    CHECK(bad_baked_proc_parent.error().message.find("/baked") != std::string::npos);
+
+    const auto bad_baked_standalone =
+        world::validate_face(parse(R"({"format": 1, "baked": "characters/hero.head.glb"})"));
+    REQUIRE_FALSE(bad_baked_standalone.empty());
+    CHECK(bad_baked_standalone.front().path == "/baked");
 }
 
 TEST_CASE("face: there are 147 sliders and every control has an alias") {

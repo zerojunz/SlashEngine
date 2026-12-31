@@ -2398,6 +2398,8 @@ std::vector<json::ValidationError> validate_face_semantics(const json::Value& do
     const json::Value* head = doc.find("head");
     const bool is_standard =
         head != nullptr && head->is_string() && head->as_string() == "standard";
+    const bool inherits_head =
+        head == nullptr && (doc.find("extends") != nullptr || doc.find("from") != nullptr);
     if (is_standard) {
         for (const std::string_view field : kProceduralOnlyFields) {
             if (doc.find(field) != nullptr) {
@@ -2409,7 +2411,7 @@ std::vector<json::ValidationError> validate_face_semantics(const json::Value& do
                 errors.push_back({ptr("/" + std::string(field)), std::move(msg)});
             }
         }
-    } else {
+    } else if (!inherits_head) {
         if (doc.find("baked") != nullptr) {
             errors.push_back({ptr("/baked"), "baked is only valid when head is \"standard\""});
         }

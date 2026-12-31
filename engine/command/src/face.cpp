@@ -1961,10 +1961,13 @@ Reply face_inspect(Session& session, const json::Value& params) {
         entry["value"] = built.value().measures[idx];
         entry["unit"] = std::string(slider_defs[idx].unit);
         const double sig = idx < base_sliders.size() ? base_sliders[idx].sigma : 0.0;
+        const double safe = idx < base_sliders.size() ? base_sliders[idx].safe_limit : 0.0;
         if (sig > 0.0) {
             entry["range"] = json::Array{mean[idx] - (3.0 * sig), mean[idx] + (3.0 * sig)};
+            entry["safe_range"] = json::Array{mean[idx] - safe, mean[idx] + safe};
         } else {
             entry["range"] = json::Array{mean[idx], mean[idx]};
+            entry["safe_range"] = json::Array{mean[idx], mean[idx]};
             entry["unavailable"] = true;
         }
         measures[std::string(slider_defs[idx].name)] = std::move(entry);

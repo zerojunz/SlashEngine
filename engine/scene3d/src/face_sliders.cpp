@@ -1263,12 +1263,10 @@ std::vector<RegionSlider> build_region_sliders(const FaceBase& base, jobs::Pool*
         for (const double lam : {1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2}) {
             std::vector<double> cand_dir;
             double cand_limit = 0.0;
-            if (try_lambda(lam, cand_dir, cand_limit) && cand_limit > best_safe_limit) {
+            if (try_lambda(lam, cand_dir, cand_limit)) {
                 best_safe_limit = cand_limit;
                 best_dir = std::move(cand_dir);
-                if (best_safe_limit >= 3.0 * sigma_raw * 0.999) {
-                    break;
-                }
+                break;
             }
         }
         out[idx].direction = std::move(best_dir);
