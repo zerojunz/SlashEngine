@@ -290,9 +290,9 @@ Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_p
             if (m < surface.blend_shapes.size()) {
                 const auto& pos = surface.blend_shapes[m].positions;
                 for (std::size_t i = 0; i < pos.size(); ++i) {
-                    const double dx = static_cast<double>(pos[i][0]);
-                    const double dy = static_cast<double>(pos[i][1]);
-                    const double dz = static_cast<double>(pos[i][2]);
+                    const auto dx = static_cast<double>(pos[i][0]);
+                    const auto dy = static_cast<double>(pos[i][1]);
+                    const auto dz = static_cast<double>(pos[i][2]);
                     if ((dx * dx) + (dy * dy) + (dz * dz) > 1e-14) {
                         mode.vertices.push_back(static_cast<std::uint32_t>(offset + i));
                         mode.offsets.push_back(Vec3{static_cast<real_t>(pos[i][0]),
