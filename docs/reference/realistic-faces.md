@@ -181,6 +181,39 @@ face-data licence files. If real face data is missing and `SLASH_FACE_DATA=stand
 export fails at the `validate` step naming `slash-cli data install face`. `slash-cli project
 validate` checks standard faces against the stand-in when real face data is absent (as in CI).
 
+## Fitting
+
+`face.fit` turns an arbitrary 3D head scan (`.glb`, `.gltf`, `.obj`, `.fbx`) into an editable
+standard face (`faces/<slug>.face.json`), its out-of-space morph target (`faces/<slug>.sculpt.glb`),
+and four base-UV maps (`.albedo.png`, `.normal.png`, `.roughness.png` and 16-bit
+`.displacement.png`):
+
+1. **Cleanup (`prepare_scan`):** Flattens parts through their rest transforms, removes disconnected
+   floating pieces smaller than 5% of the largest component, and computes smooth area-weighted
+   normals.
+2. **Alignment (`align_scan`):** Fits a Horn similarity transform (`fit_similarity`) directly from
+   `>= 5` named scan-space landmarks when supplied; otherwise runs a 24-orientation PCA search
+   initialized from the bounding-box diagonal ratio (aligning centimetre and Z-up scans without
+   manual pre-scaling), scoring 10 rounds of trimmed closest-point similarity (worst 10% dropped)
+   and refining the best candidates through 30 rounds with point-to-plane polish, then projects the
+   base landmarks onto the scan.
+3. **Shape-space fit (`fit_shape`):** Solves `rounds.shape` (default 8) rounds of point-to-plane
+   linear least squares over identity weights (σ units) and a small similarity update (`10×`
+   given-landmark weight, `0.05 |w|²` prior, 10 mm / 60° correspondence filter, monotonic
+   backtracking).
+4. **Refinement (`refine_fit`):** Solves `rounds.refine` (default 6) rounds of cotangent-Laplacian
+   regularized skin offsets (`λ` from 10 down to 0.3, 200 CG iterations per axis). Interior parts
+   stay rigid with zero offset; skin vertices farther than 5 mm from the scan (such as scalp holes)
+   are marked `unfitted`, keep zero offset, and are excluded from fit-distance statistics.
+5. **Appearance & detail transfer (`bake_face_maps`):** Optionally delights the scan albedo via
+   `delight_textures`, subdivides and displaces the scan (`displace_scan`, using an explicit
+   `displacement_scale_mm` or `estimate_displacement_scale` from the normal map), rasterizes base
+   UV triangles with fixed-point barycentrics, ray-casts `±4 mm` into the displaced scan for
+   MikkTSpace tangent-space normals and 16-bit signed displacement (`encode_gray16_png`), transfers
+   albedo and converts specular to roughness (`0.62 - 0.3 × specular`), and dilates seams by 8
+   texels. Supported sizes are powers of two up to 8192×8192 and produce identical bytes on any
+   thread count.
+
 ## Rendering
 
 *(Added in the skin, eye, mouth and groom rendering milestones.)*

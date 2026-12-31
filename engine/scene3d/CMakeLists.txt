@@ -45,6 +45,8 @@ add_library(slash_scene3d
     src/streaming.cpp
     src/delight.cpp
     src/face_base.cpp
+    src/face_bake.cpp
+    src/face_fit.cpp
     src/face_join.cpp
     src/face_sliders.cpp
     src/standard_head.cpp

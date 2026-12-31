@@ -527,3 +527,197 @@ TEST_CASE(
         CHECK(checked["errors"].as_array()[0]["file"].as_string() == "faces/broken.face.json");
     }
 }
+
+TEST_CASE("face.fit writes six files, meets accuracy, supports undo and dry_run, and validates "
+          "landmarks") {
+    const auto base = slash::scene3d::stand_in_base();
+    const auto& lm_names = slash::world::standard_landmark_names();
+
+    slash::scene3d::StandInScanOptions opts1;
+    opts1.weights = {1.2F, -0.8F, 0.6F, 0.0F, 1.5F, -0.4F};
+    opts1.rotation_radians = {static_cast<slash::real_t>(0.12), static_cast<slash::real_t>(-0.08),
+                              static_cast<slash::real_t>(0.04)};
+    opts1.translation_mm = {static_cast<slash::real_t>(2.0), static_cast<slash::real_t>(-1.5),
+                            static_cast<slash::real_t>(3.0)};
+    opts1.scale = 1.03F;
+    opts1.noise_mm = 0.03F;
+    opts1.keep_triangles = 0.9F;
+    opts1.seed = 11;
+    const slash::scene3d::StandInScan scan1 = slash::scene3d::stand_in_scan(opts1);
+    const slash::scene3d::ModelReader no_files =
+        [](std::string_view /*p*/) -> slash::Result<std::string> {
+        return slash::make_error(slash::ErrorCode::NotFound, "none");
+    };
+    auto glb1 = slash::scene3d::write_glb(scan1.scan, "scans/ada.glb", no_files);
+    REQUIRE(glb1.ok());
+
+    slash::scene3d::StandInScanOptions opts2;
+    opts2.weights = {-0.7F, 1.1F, -0.3F, 0.5F, -0.6F, 0.9F};
+    opts2.noise_mm = 0.03F;
+    opts2.keep_triangles = 0.9F;
+    opts2.seed = 19;
+    const slash::scene3d::StandInScan scan2 = slash::scene3d::stand_in_scan(opts2);
+    auto glb2 = slash::scene3d::write_glb(scan2.scan, "scans/ada2.glb", no_files);
+    REQUIRE(glb2.ok());
+
+    Project project("face_fit_proj",
+                    {{"scans/ada.glb", glb1.value()}, {"scans/ada2.glb", glb2.value()}});
+
+    json::Value lm1 = json::Object{};
+    for (const std::size_t idx : {std::size_t{8}, std::size_t{30}, std::size_t{36}, std::size_t{45},
+                                  std::size_t{48}, std::size_t{54}}) {
+        const slash::Vec3 p = scan1.landmark_points[idx];
+        lm1[std::string(lm_names[idx])] = json::Array{
+            static_cast<double>(p.x), static_cast<double>(p.y), static_cast<double>(p.z)};
+    }
+
+    {
+        json::Value bad_params = json::Object{};
+        bad_params["scan"] = "scans/ada.glb";
+        bad_params["name"] = "BadLm";
+        bad_params["size"] = 64;
+        bad_params["landmarks"] = json::Object{{"nose_tipp", json::Array{0.0, 0.0, 0.1}}};
+        command::Reply bad = project.call("face.fit", json::write(bad_params));
+        CHECK_FALSE(bad.ok);
+        CHECK(bad.message.find("nose_") != std::string::npos);
+    }
+
+    {
+        json::Value dry_params = json::Object{};
+        dry_params["scan"] = "scans/ada.glb";
+        dry_params["name"] = "DryRun";
+        dry_params["size"] = 64;
+        dry_params["delight"] = false;
+        dry_params["landmarks"] = lm1;
+        dry_params["dry_run"] = true;
+        json::Value dry = project.ok("face.fit", json::write(dry_params));
+        CHECK(dry["dry_run"].as_bool());
+        const json::Value& dry_files = dry["result"]["files"];
+        CHECK(dry_files.as_array().size() == 6U);
+        for (const json::Value& f : dry_files.as_array()) {
+            REQUIRE(f.is_object());
+            CHECK(f.find("bytes")->as_int() > 0);
+            CHECK(f.find("hash")->as_string().size() == 12U);
+            CHECK_FALSE(std::filesystem::exists(std::filesystem::path(project.root) /
+                                                f.find("path")->as_string()));
+        }
+    }
+
+    json::Value fit_params = json::Object{};
+    fit_params["scan"] = "scans/ada.glb";
+    fit_params["name"] = "Ada";
+    fit_params["size"] = 128;
+    fit_params["delight"] = false;
+    fit_params["landmarks"] = lm1;
+    json::Value fitted = project.ok("face.fit", json::write(fit_params));
+    CHECK(fitted["face"].as_string() == "faces/ada.face.json");
+    REQUIRE(fitted["files"].as_array().size() == 6U);
+    for (const json::Value& f : fitted["files"].as_array()) {
+        REQUIRE(f.is_object());
+        const std::string& rel = f.find("path")->as_string();
+        CHECK(f.find("bytes")->as_int() > 0);
+        CHECK(f.find("hash")->as_string().size() == 12U);
+        CHECK(std::filesystem::exists(std::filesystem::path(project.root) / rel));
+    }
+    const json::Value& rep = fitted["report"];
+    CHECK(rep.find("mean_mm")->as_double() < 0.15);
+    CHECK(rep.find("within_1mm")->as_double() > 0.99);
+
+    json::Value inspected = project.ok("face.inspect", R"({"face": "faces/ada.face.json"})");
+    const json::Value& id_obj = inspected["identity"];
+    for (std::size_t m = 0; m < opts1.weights.size(); ++m) {
+        const std::string& mname = base->identity[m].name;
+        const json::Value* entry = id_obj.find(mname);
+        const double got = entry != nullptr ? entry->as_double() : 0.0;
+        CHECK(std::abs(got - static_cast<double>(opts1.weights[m])) < 0.05);
+    }
+
+    const std::filesystem::path root_path(project.root);
+    auto first_face = slash::platform::read_file((root_path / "faces/ada.face.json").string());
+    auto first_sculpt = slash::platform::read_file((root_path / "faces/ada.sculpt.glb").string());
+    REQUIRE(first_face.ok());
+    REQUIRE(first_sculpt.ok());
+
+    json::Value fit2_params = json::Object{};
+    fit2_params["scan"] = "scans/ada2.glb";
+    fit2_params["name"] = "Ada";
+    fit2_params["size"] = 128;
+    fit2_params["delight"] = false;
+    json::Value fitted2 = project.ok("face.fit", json::write(fit2_params));
+    CHECK(fitted2["face"].as_string() == "faces/ada.face.json");
+    auto second_face = slash::platform::read_file((root_path / "faces/ada.face.json").string());
+    REQUIRE(second_face.ok());
+    CHECK(second_face.value() != first_face.value());
+
+    (void)project.ok("undo", "{}");
+    auto restored_face = slash::platform::read_file((root_path / "faces/ada.face.json").string());
+    auto restored_sculpt =
+        slash::platform::read_file((root_path / "faces/ada.sculpt.glb").string());
+    REQUIRE(restored_face.ok());
+    REQUIRE(restored_sculpt.ok());
+    CHECK(restored_face.value() == first_face.value());
+    CHECK(restored_sculpt.value() == first_sculpt.value());
+
+    {
+        slash::render::Image albedo_img;
+        albedo_img.width = 32;
+        albedo_img.height = 32;
+        albedo_img.srgb = true;
+        albedo_img.pixels.resize(32U * 32U * 4U);
+        slash::render::Image nrm_img;
+        nrm_img.width = 32;
+        nrm_img.height = 32;
+        nrm_img.pixels.resize(32U * 32U * 4U);
+        slash::render::Gray16 disp_img;
+        disp_img.width = 32;
+        disp_img.height = 32;
+        disp_img.values.resize(32U * 32U, 32768U);
+        for (std::uint32_t y = 0; y < 32U; ++y) {
+            for (std::uint32_t x = 0; x < 32U; ++x) {
+                const std::size_t off = ((y * 32U) + x) * 4U;
+                const auto shade = static_cast<std::uint8_t>(120U + (x * 3U));
+                albedo_img.pixels[off + 0] = shade;
+                albedo_img.pixels[off + 1] = static_cast<std::uint8_t>(shade * 8U / 10U);
+                albedo_img.pixels[off + 2] = static_cast<std::uint8_t>(shade * 7U / 10U);
+                albedo_img.pixels[off + 3] = 255U;
+                nrm_img.pixels[off + 0] = 128U;
+                nrm_img.pixels[off + 1] = 128U;
+                nrm_img.pixels[off + 2] = 255U;
+                nrm_img.pixels[off + 3] = 255U;
+            }
+        }
+        auto a_png = slash::render::encode_png(albedo_img);
+        auto n_png = slash::render::encode_png(nrm_img);
+        auto d_png = slash::render::encode_gray16_png(disp_img);
+        REQUIRE(a_png.ok());
+        REQUIRE(n_png.ok());
+        REQUIRE(d_png.ok());
+        REQUIRE(
+            slash::platform::write_file((root_path / "scans/a.png").string(), a_png.value()).ok());
+        REQUIRE(
+            slash::platform::write_file((root_path / "scans/n.png").string(), n_png.value()).ok());
+        REQUIRE(
+            slash::platform::write_file((root_path / "scans/d.png").string(), d_png.value()).ok());
+
+        json::Value map_params = json::Object{};
+        map_params["scan"] = "scans/ada.glb";
+        map_params["name"] = "AdaMapped";
+        map_params["size"] = 64;
+        map_params["delight"] = true;
+        map_params["landmarks"] = lm1;
+        map_params["maps"] = json::Object{
+            {"albedo", "scans/a.png"},
+            {"normal", "scans/n.png"},
+            {"displacement", "scans/d.png"},
+            {"displacement_scale_mm", "from_normal_map"},
+        };
+        json::Value mapped = project.ok("face.fit", json::write(map_params));
+        REQUIRE(mapped["files"].as_array().size() == 6U);
+        auto baked_disp =
+            slash::platform::read_file((root_path / "faces/adamapped.displacement.png").string());
+        REQUIRE(baked_disp.ok());
+        auto g16 = slash::render::decode_gray16(baked_disp.value());
+        REQUIRE_MESSAGE(g16.ok(), g16.error().message);
+        CHECK(g16.value().width == 64U);
+    }
+}

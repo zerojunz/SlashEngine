@@ -10,3 +10,5 @@ inspect: {"drags":[{"landmark":"nose_base_2","remaining_mm":0.000587933570716344
 warning: /regions/chin_projection chin_projection is 5.00 sigma from the mean (range +/-3 sigma)
 character: placed=hero check_errors=0 head=0.200x0.215x0.242 neck=0.020
 bust_bones: Neck, Head, Jaw, LeftEye, RightEye
+fit: files=6 mean_mm=0.003 p95_mm=0.008 within_1mm=1.000 unfitted=0
+fit_inspect: mode_00=0.999 mode_01=-0.499 mode_02=0.401
