@@ -1604,39 +1604,51 @@ Reply face_portrait(Session& session, const json::Value& params) {
     }
     std::string recipe_path = path;
     std::string recipe_text = text.value();
-    std::shared_ptr<const scene3d::FaceBase> standard_base;
+    auto input_doc = json::parse(text.value());
+    if (!input_doc) {
+        return param_error(code::kInvalidParams, "/face", input_doc.error().message);
+    }
+    world::CharacterFace resolved_face;
     if (face_file) {
-        auto doc = json::parse(text.value());
-        if (!doc) {
-            return param_error(code::kInvalidParams, "/face", doc.error().message);
-        }
-        bool is_standard = false;
-        if (const json::Value* head_field = doc.value().find("head");
-            head_field != nullptr && head_field->is_string() &&
-            head_field->as_string() == "standard") {
-            is_standard = true;
-            auto ensured = ensure_face_base(session);
-            if (!ensured) {
-                return Reply::failure(code::kPlatformFailure, ensured.error().message);
-            }
-            standard_base = std::move(ensured).value();
-        }
-        if (const auto problems = world::validate_face(doc.value()); !problems.empty()) {
+        if (const auto problems = world::validate_face(input_doc.value()); !problems.empty()) {
             return param_error(code::kInvalidParams, "/face",
                                quoted(path) + problems.front().path + ": " +
                                    problems.front().message);
         }
-        if (!is_standard) {
-            json::Value recipe;
-            recipe["format"] = 1;
-            recipe["name"] = "Portrait";
-            recipe["face"]["from"] = path;
-            recipe["hair"]["style"] = "none";
-            recipe["clothing"] = json::Array{
-                json::Object{{"kind", "shirt"}, {"color", json::Array{0.3, 0.32, 0.36}}}};
-            recipe_text = json::write(recipe);
-            recipe_path = ".slash/portrait/" + slug(path) + std::string(world::kCharacterSuffix);
+        auto parsed = world::parse_face(input_doc.value(), read);
+        if (!parsed) {
+            return param_error(code::kInvalidParams, "/face", parsed.error().message);
         }
+        resolved_face = std::move(parsed).value();
+    } else {
+        if (const auto problems = world::validate_character(input_doc.value()); !problems.empty()) {
+            return param_error(code::kInvalidParams, "/face",
+                               quoted(path) + problems.front().path + ": " +
+                                   problems.front().message);
+        }
+        auto parsed = world::parse_character(input_doc.value(), read);
+        if (!parsed) {
+            return param_error(code::kInvalidParams, "/face", parsed.error().message);
+        }
+        resolved_face = std::move(parsed.value().face);
+    }
+    std::shared_ptr<const scene3d::FaceBase> standard_base;
+    if (resolved_face.head == "standard") {
+        auto ensured = ensure_face_base(session);
+        if (!ensured) {
+            return Reply::failure(code::kPlatformFailure, ensured.error().message);
+        }
+        standard_base = std::move(ensured).value();
+    } else if (face_file) {
+        json::Value recipe;
+        recipe["format"] = 1;
+        recipe["name"] = "Portrait";
+        recipe["face"]["from"] = path;
+        recipe["hair"]["style"] = "none";
+        recipe["clothing"] =
+            json::Array{json::Object{{"kind", "shirt"}, {"color", json::Array{0.3, 0.32, 0.36}}}};
+        recipe_text = json::write(recipe);
+        recipe_path = ".slash/portrait/" + slug(path) + std::string(world::kCharacterSuffix);
     }
     std::vector<std::pair<std::string, float>> expressions;
     if (const json::Value* given = params.find("expressions"); given != nullptr) {
@@ -1683,19 +1695,10 @@ Reply face_portrait(Session& session, const json::Value& params) {
             return param_error(code::kInvalidParams, "/view",
                                "cutout view is not supported for standard heads yet");
         }
-        auto parsed_doc = json::parse(recipe_text);
-        if (!parsed_doc) {
-            return param_error(code::kInvalidParams, "/face", parsed_doc.error().message);
-        }
-        auto parsed_face = world::parse_face(parsed_doc.value(), read);
-        if (!parsed_face) {
-            return param_error(code::kInvalidParams, "/face", parsed_face.error().message);
-        }
         const scene3d::ModelReader model_read = [&](std::string_view p) -> Result<std::string> {
             return read(p);
         };
-        auto built_head =
-            scene3d::build_standard_head(*standard_base, parsed_face.value(), model_read);
+        auto built_head = scene3d::build_standard_head(*standard_base, resolved_face, model_read);
         if (!built_head) {
             return param_error(code::kInvalidParams, "/face", built_head.error().message);
         }

@@ -236,7 +236,7 @@ constexpr std::array<SliderAliasEntry, 46> kSliderAliases = {{
     {"forehead.slope", "forehead_slope", {"forehead_slope"}, 1},
     {"brow.height", "brow_ridge_height_l", {"brow_ridge_height_l", "brow_ridge_height_r"}, 2},
     {"brow.ridge", "brow_ridge_projection", {"brow_ridge_projection"}, 1},
-    {"brow.tilt", "canthal_tilt_l", {"canthal_tilt_l", "canthal_tilt_r"}, 2},
+    {"brow.tilt", "brow_ridge_height_l", {"brow_ridge_height_l", "brow_ridge_height_r"}, 2},
     {"eyes.size",
      "eye_width_l",
      {"eye_width_l", "eye_width_r", "eye_opening_l", "eye_opening_r"},
@@ -673,6 +673,12 @@ Result<CharacterFace> parse_resolved(const json::Value& source, const FileReader
         return resolved.error();
     }
     const json::Value& doc = resolved.value();
+    if (const auto resolved_errors = validate_face_semantics(doc); !resolved_errors.empty()) {
+        return make_error(
+            ErrorCode::InvalidArgument,
+            (resolved_errors.front().path.empty() ? "root" : resolved_errors.front().path) + ": " +
+                resolved_errors.front().message);
+    }
     CharacterFace face;
     face.warnings = std::move(warnings);
     read(doc, "head", face.head);

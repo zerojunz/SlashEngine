@@ -335,3 +335,44 @@ TEST_CASE("face tools: face.inspect reports standard head measures, drags, warni
     CHECK(proc["head"].as_string() == "procedural");
     CHECK(proc["controls"]["nose.length"].as_double() == doctest::Approx(0.5));
 }
+
+TEST_CASE(
+    "face tools: face.portrait resolves inherited standard heads and character standard faces") {
+    Project project(
+        "face_portrait_inherited_std_project",
+        {{"faces/std_parent.face.json", R"({"format": 1, "head": "standard"})"},
+         {"faces/std_child.face.json",
+          R"({"format": 1, "extends": "faces/std_parent.face.json", "regions": {"mouth_width": 4}})"},
+         {"characters/std_hero.character.json",
+          R"({"format": 1, "name": "StdHero", "face": {"from": "faces/std_parent.face.json", "regions": {"mouth_width": 2}}})"}});
+
+    auto read_img = [&](std::string_view rel) {
+        auto bytes = slash::platform::read_file(project.root + "/" + std::string(rel));
+        REQUIRE(bytes.ok());
+        auto img = slash::render::decode_image(bytes.value());
+        REQUIRE(img.ok());
+        return std::move(img).value();
+    };
+    auto drawn_count = [](const slash::render::Image& img) {
+        int count = 0;
+        for (std::size_t i = 0; i + 3 < img.pixels.size(); i += 4) {
+            if (img.pixels[i] != img.pixels[0] || img.pixels[i + 1] != img.pixels[1] ||
+                img.pixels[i + 2] != img.pixels[2]) {
+                ++count;
+            }
+        }
+        return count;
+    };
+
+    json::Value child_p = project.ok(
+        "face.portrait",
+        R"({"face": "faces/std_child.face.json", "out": "child.png", "size": [64, 64]})");
+    CHECK(child_p["head"].as_string() == "standard");
+    CHECK(drawn_count(read_img("child.png")) > 64 * 64 / 6);
+
+    json::Value char_p = project.ok(
+        "face.portrait",
+        R"({"face": "characters/std_hero.character.json", "out": "char.png", "size": [64, 64]})");
+    CHECK(char_p["head"].as_string() == "standard");
+    CHECK(drawn_count(read_img("char.png")) > 64 * 64 / 6);
+}

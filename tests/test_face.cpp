@@ -718,6 +718,26 @@ TEST_CASE("face: blend mixes regions and identity by weight") {
     CHECK(extended.drags[0].landmark == "nose_base_2");
     CHECK(extended.drags[0].offset_mm.x == doctest::Approx(1.0));
     CHECK(extended.drags[1].landmark == "jaw_08");
+
+    const auto bad_extends = world::parse_face(
+        parse(R"({"format": 1, "extends": "a.face.json", "controls": {"nose.length": 0.4}})"),
+        reader(files));
+    CHECK_FALSE(bad_extends.ok());
+    CHECK(bad_extends.error().message.find("/controls") != std::string::npos);
+
+    const auto bad_carves = world::parse_face(
+        parse(
+            R"({"format": 1, "extends": "a.face.json", "carves": [{"kind": "dent", "at": "cheek_left"}]})"),
+        reader(files));
+    CHECK_FALSE(bad_carves.ok());
+    CHECK(bad_carves.error().message.find("/carves") != std::string::npos);
+
+    const auto bad_from = world::parse_character(
+        parse(
+            R"({"format": 1, "face": {"from": "a.face.json", "controls": {"nose.length": 0.4}}})"),
+        reader(files));
+    CHECK_FALSE(bad_from.ok());
+    CHECK(bad_from.error().message.find("/controls") != std::string::npos);
 }
 
 TEST_CASE("face: there are 147 sliders and every control has an alias") {

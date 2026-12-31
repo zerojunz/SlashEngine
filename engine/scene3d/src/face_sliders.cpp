@@ -60,6 +60,12 @@ double len_d(Vec3d a) {
     return std::sqrt(dot_d(a, a));
 }
 
+Vec3d round_f32(Vec3d a) {
+    return {static_cast<double>(static_cast<float>(a.x)),
+            static_cast<double>(static_cast<float>(a.y)),
+            static_cast<double>(static_cast<float>(a.z))};
+}
+
 std::uint32_t lm_idx(std::string_view name) {
     const auto& names = world::standard_landmark_names();
     for (std::size_t i = 0; i < names.size(); ++i) {
@@ -1052,7 +1058,7 @@ std::vector<RegionSlider> build_region_sliders(const FaceBase& base, jobs::Pool*
             p1 = p1 + (lm_mode_delta[m][l1] * (f1 * s));
             p2 = p2 + (lm_mode_delta[m][l2] * (f2 * s));
         }
-        return eval_measure_points(meas, p0, p1, p2, lm_rest[l0]);
+        return eval_measure_points(meas, round_f32(p0), round_f32(p1), round_f32(p2), lm_rest[l0]);
     };
 
     const auto solve_one = [&](std::size_t idx) {
@@ -1118,7 +1124,7 @@ std::vector<RegionSlider> build_region_sliders(const FaceBase& base, jobs::Pool*
         const std::vector<double> zero_w(n_modes, 0.0);
         const double base_self = eval_slider_displaced(measures[idx], mask, zero_w);
         const auto try_lambda = [&](double lambda_rel, std::vector<double>& out_dir,
-                                    double& out_sigma) -> bool {
+                                    double& out_safe_limit) -> bool {
             DenseMatrix a;
             a.rows = static_cast<int>(n_modes);
             a.cols = static_cast<int>(n_modes);
@@ -1154,37 +1160,39 @@ std::vector<RegionSlider> build_region_sliders(const FaceBase& base, jobs::Pool*
             if (dir_norm <= 1e-9 || !std::isfinite(dir_norm)) {
                 return false;
             }
-            double sigma_cond = std::min(sigma_raw, 1.0 / dir_norm);
-            if (sigma_cond < 0.05) {
+            double limit = 3.0 * sigma_raw;
+            if (limit < 0.05) {
                 return false;
             }
-            const auto check_landmarks = [&](double sig) -> bool {
-                std::vector<double> w3(n_modes, 0.0);
-                for (std::size_t m = 0; m < n_modes; ++m) {
-                    w3[m] = dir[m] * (3.0 * sig);
-                }
-                const double target3 = 3.0 * sig;
-                const double moved3 = eval_slider_displaced(measures[idx], mask, w3) - base_self;
-                const double tol3 = std::max(0.045, 0.025 * target3);
-                if (std::abs(moved3 - target3) > tol3) {
-                    return false;
-                }
-                for (const std::size_t j : fam) {
-                    if (j == idx) {
-                        continue;
+            const auto check_landmarks = [&](double lim) -> bool {
+                std::vector<double> w(n_modes, 0.0);
+                const double tol = std::max(0.045, 0.025 * lim);
+                for (const double sgn : {1.0, -1.0}) {
+                    const double target = sgn * lim;
+                    for (std::size_t m = 0; m < n_modes; ++m) {
+                        w[m] = dir[m] * target;
                     }
-                    const double base_j = eval_slider_displaced(measures[j], mask, zero_w);
-                    const double moved_j = eval_slider_displaced(measures[j], mask, w3) - base_j;
-                    if (std::abs(moved_j) > 0.18) {
+                    const double moved = eval_slider_displaced(measures[idx], mask, w) - base_self;
+                    if (std::abs(moved - target) > tol) {
                         return false;
+                    }
+                    for (const std::size_t j : fam) {
+                        if (j == idx) {
+                            continue;
+                        }
+                        const double base_j = eval_slider_displaced(measures[j], mask, zero_w);
+                        const double moved_j = eval_slider_displaced(measures[j], mask, w) - base_j;
+                        if (std::abs(moved_j) > 0.18) {
+                            return false;
+                        }
                     }
                 }
                 return true;
             };
-            if (!check_landmarks(sigma_cond)) {
-                double hi = sigma_cond;
+            if (!check_landmarks(limit)) {
+                double hi = limit;
                 double lo = 0.0;
-                for (int it = 0; it < 12; ++it) {
+                for (int it = 0; it < 16; ++it) {
                     const double mid = 0.5 * (lo + hi);
                     if (check_landmarks(mid)) {
                         lo = mid;
@@ -1195,7 +1203,7 @@ std::vector<RegionSlider> build_region_sliders(const FaceBase& base, jobs::Pool*
                 if (lo < 0.05) {
                     return false;
                 }
-                sigma_cond = lo;
+                limit = lo;
             }
             std::vector<Vec3d> unit_disp(skin_vcount, Vec3d{});
             for (std::size_t m = 0; m < n_modes; ++m) {
@@ -1213,25 +1221,26 @@ std::vector<RegionSlider> build_region_sliders(const FaceBase& base, jobs::Pool*
                     }
                 }
             }
-            const auto check_tris = [&](double sig) -> bool {
-                for (const double ext : {5.0 * sig, -5.0 * sig}) {
+            const auto check_tris = [&](double lim) -> bool {
+                for (const double ext : {lim, -lim}) {
                     for (const std::size_t ti : affected_tris) {
                         const auto& t = skin_tris[ti];
-                        const Vec3d pa = to_d(rest[t[0]]) + (unit_disp[t[0]] * ext);
-                        const Vec3d pb = to_d(rest[t[1]]) + (unit_disp[t[1]] * ext);
-                        const Vec3d pc = to_d(rest[t[2]]) + (unit_disp[t[2]] * ext);
+                        const Vec3d pa = round_f32(to_d(rest[t[0]]) + (unit_disp[t[0]] * ext));
+                        const Vec3d pb = round_f32(to_d(rest[t[1]]) + (unit_disp[t[1]] * ext));
+                        const Vec3d pc = round_f32(to_d(rest[t[2]]) + (unit_disp[t[2]] * ext));
                         const Vec3d dn = cross_d(pb - pa, pc - pa);
-                        if (dot_d(skin_rest_normals[ti], dn) <= 0.0) {
+                        const double rn2 = dot_d(skin_rest_normals[ti], skin_rest_normals[ti]);
+                        if (dot_d(skin_rest_normals[ti], dn) <= 1e-6 * rn2) {
                             return false;
                         }
                     }
                 }
                 return true;
             };
-            if (!check_tris(sigma_cond)) {
-                double hi = sigma_cond;
+            if (!check_tris(limit)) {
+                double hi = limit;
                 double lo = 0.0;
-                for (int it = 0; it < 12; ++it) {
+                for (int it = 0; it < 16; ++it) {
                     const double mid = 0.5 * (lo + hi);
                     if (check_tris(mid)) {
                         lo = mid;
@@ -1242,26 +1251,29 @@ std::vector<RegionSlider> build_region_sliders(const FaceBase& base, jobs::Pool*
                 if (lo < 0.05 || !check_landmarks(lo)) {
                     return false;
                 }
-                sigma_cond = lo;
+                limit = lo;
             }
             out_dir = std::move(dir);
-            out_sigma = sigma_cond;
+            out_safe_limit = limit;
             return true;
         };
 
         std::vector<double> best_dir;
-        double best_sigma = 0.0;
+        double best_safe_limit = 0.0;
         for (const double lam : {1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2}) {
             std::vector<double> cand_dir;
-            double cand_sigma = 0.0;
-            if (try_lambda(lam, cand_dir, cand_sigma)) {
-                best_sigma = cand_sigma;
+            double cand_limit = 0.0;
+            if (try_lambda(lam, cand_dir, cand_limit) && cand_limit > best_safe_limit) {
+                best_safe_limit = cand_limit;
                 best_dir = std::move(cand_dir);
-                break;
+                if (best_safe_limit >= 3.0 * sigma_raw * 0.999) {
+                    break;
+                }
             }
         }
         out[idx].direction = std::move(best_dir);
-        out[idx].sigma = best_sigma;
+        out[idx].safe_limit = best_safe_limit;
+        out[idx].sigma = best_safe_limit > 0.0 ? sigma_raw : 0.0;
     };
 
     if (pool != nullptr) {

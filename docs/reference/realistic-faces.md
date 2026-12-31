@@ -103,13 +103,19 @@ then attaches the 56 live expression shapes:
 2. **`regions`:** 147 anatomical sliders across 11 families in real units (`mm` or `deg`), computed
    once per head base by `scene3d::build_region_sliders` and cached in `regions.json`. Each slider
    solves for the minimum-norm mode direction that moves its measurement by 1 unit while holding
-   sibling measurements in its family still (within 0.2 units at ±3σ), masked to its region with a
-   15 mm cosine falloff. Sliders whose region has no active mode on the base (such as ears on the
-   stand-in) have `sigma = 0` and report `unavailable: true`.
+   sibling measurements in its family still (within 0.2 units over its verified `±safe_limit`
+   operating bound), masked to its region with a 15 mm cosine falloff. `sigma` stores the
+   statistical Jacobian norm `sqrt(Σ (∂m/∂w_i)²)` in the slider's unit; `safe_limit` stores the
+   verified both-sign decoupled and float32 non-inverting bound separately. Sliders whose region
+   has no active mode on the base (such as ears on the stand-in) have `sigma = 0` and report
+   `unavailable: true`.
 3. **`drags`:** Landmark targets `{"landmark", "offset_mm": [x, y, z]}` solved by regularized
-   least squares (`+ 0.01 |w|²`) in shape-mode space; unreachable drags report `remaining_mm`.
-4. **`sculpt`:** A `.glb` holding one morph target on the base vertex count. Its 95th-percentile
-   residual orthogonal to the identity modes is reported as `out_of_space_mm`.
+   least squares (`+ 0.01 |w|²`) in shape-mode space and clamped to keep skin triangles
+   non-inverted in float32; unreachable drags report `remaining_mm`.
+4. **`sculpt`:** A `.glb` holding one morph target per surface on the base vertex count. Its
+   95th-percentile residual orthogonal to the identity modes is reported as `out_of_space_mm`.
+5. **`asymmetry`:** Deterministic splitmix64 `±0.5σ` offsets on paired left/right sliders applied
+   after `drags` and `sculpt`.
 
 Every slider and identity mode has a nominal range of **±3σ** (`[mean - 3σ, mean + 3σ]`). Pushing
 past ±3σ still builds and emits one warning per offending control naming its JSON Pointer and
@@ -131,8 +137,9 @@ warnings and optional 76 standard landmarks.
 | `head` | 9 | `head_width`, `head_length`, `head_height`, `crown_height`, `occiput_projection`, `face_height`, `face_width`, `midface_length`, `lower_face_height` |
 
 **Control aliases:** All 46 procedural control names (`head.width`, `eyes.size`, `nose.length`,
-`mouth.width`, `jaw.angle`, `definition`, etc.) are accepted inside `regions` in their `-1..1`
-units, mapped to `±3σ` of the corresponding slider(s) on both sides when paired.
+`mouth.width`, `jaw.angle`, `brow.tilt`, `definition`, etc.) are accepted inside `regions` in
+their `-1..1` units, mapped to `±3σ` of the corresponding slider(s) on both sides when paired
+(`brow.tilt` raises the outer brow ends while keeping the brow-height difference).
 
 ## Rendering
 

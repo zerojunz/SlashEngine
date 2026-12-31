@@ -175,6 +175,30 @@ TEST_CASE("standard head: identity, regions, drags, sculpt and asymmetry layers 
         const auto bad_built = scene3d::build_standard_head(*base, bad_face, bad_reader);
         CHECK_FALSE(bad_built.ok());
         CHECK(bad_built.error().message.find("/sculpt") != std::string::npos);
+
+        scene3d::Model two_target_model = sculpt_model;
+        two_target_model.meshes[0].blend_shapes.emplace_back("second");
+        two_target_model.meshes[0].blend_weights.push_back(0.0F);
+        for (auto& surf : two_target_model.meshes[0].surfaces) {
+            scene3d::SurfaceBlendShape extra;
+            extra.positions.assign(surf.vertices.size(), {0.0F, 0.0F, 0.0F});
+            surf.blend_shapes.push_back(std::move(extra));
+        }
+        const auto two_glb =
+            scene3d::write_glb(two_target_model, "faces/two.sculpt.glb", no_files());
+        REQUIRE(two_glb.ok());
+        const scene3d::ModelReader two_reader =
+            [&](std::string_view p) -> slash::Result<std::string> {
+            if (p == "faces/two.sculpt.glb") {
+                return two_glb.value();
+            }
+            return slash::make_error(slash::ErrorCode::NotFound, "missing");
+        };
+        const world::CharacterFace two_face = parse_face_json(
+            R"({"format": 1, "head": "standard", "sculpt": "faces/two.sculpt.glb"})");
+        const auto two_built = scene3d::build_standard_head(*base, two_face, two_reader);
+        CHECK_FALSE(two_built.ok());
+        CHECK(two_built.error().message.find("/sculpt") != std::string::npos);
     }
 
     {
@@ -205,6 +229,37 @@ TEST_CASE("standard head: identity, regions, drags, sculpt and asymmetry layers 
     }
 
     {
+        const world::CharacterFace drag_only = parse_face_json(
+            R"({"format": 1, "head": "standard", "drags": [{"landmark": "eye_l_0", "offset_mm": [0, 0, 1]}]})");
+        const world::CharacterFace drag_and_asym = parse_face_json(
+            R"({"format": 1, "head": "standard", "drags": [{"landmark": "eye_l_0", "offset_mm": [0, 0, 1]}], "asymmetry": 0.8, "seed": 5})");
+        const auto d_only = scene3d::build_standard_head(*base, drag_only, no_files());
+        const auto d_asym = scene3d::build_standard_head(*base, drag_and_asym, no_files());
+        REQUIRE(d_only.ok());
+        REQUIRE(d_asym.ok());
+        CHECK(d_only.value().weights == d_asym.value().weights);
+        CHECK(d_only.value().drags[0].remaining_mm ==
+              doctest::Approx(d_asym.value().drags[0].remaining_mm));
+    }
+
+    {
+        const world::CharacterFace brow_tilt =
+            parse_face_json(R"({"format": 1, "head": "standard", "regions": {"brow.tilt": 0.5}})");
+        const world::CharacterFace eyes_tilt =
+            parse_face_json(R"({"format": 1, "head": "standard", "regions": {"eyes.tilt": 0.5}})");
+        const auto bt = scene3d::build_standard_head(*base, brow_tilt, no_files());
+        const auto et = scene3d::build_standard_head(*base, eyes_tilt, no_files());
+        REQUIRE(bt.ok());
+        REQUIRE(et.ok());
+        CHECK(std::memcmp(bt.value().rest.data(), et.value().rest.data(),
+                          bt.value().rest.size() * sizeof(Vec3)) != 0);
+        const std::uint32_t bl4 = base->landmarks[landmark_idx("brow_l_4")];
+        const std::uint32_t br4 = base->landmarks[landmark_idx("brow_r_4")];
+        CHECK(bt.value().rest[bl4].y > base_pos[bl4].y);
+        CHECK(bt.value().rest[br4].y > base_pos[br4].y);
+    }
+
+    {
         const world::CharacterFace face = parse_face_json(
             R"({"format": 1, "head": "standard", "shape_space": "faces/studio.shapes.json"})");
         const auto built = scene3d::build_standard_head(*base, face, no_files());
@@ -216,6 +271,16 @@ TEST_CASE("standard head: identity, regions, drags, sculpt and asymmetry layers 
 TEST_CASE("standard head: Review Focus 4 extreme sliders and conflicting drags") {
     const auto base = scene3d::stand_in_base();
     const std::vector<Vec3> base_pos = scene3d::base_rest_positions(*base);
+    const auto model_skin_pos = [](const scene3d::Model& m) {
+        std::vector<Vec3> pos;
+        const auto& verts = m.meshes[0].surfaces[0].vertices;
+        pos.reserve(verts.size());
+        for (const auto& v : verts) {
+            pos.push_back({static_cast<real_t>(v.position[0]), static_cast<real_t>(v.position[1]),
+                           static_cast<real_t>(v.position[2])});
+        }
+        return pos;
+    };
 
     for (const double sign : {5.0, -5.0}) {
         for (const scene3d::RegionSlider& slider : base->region_sliders) {
@@ -230,8 +295,9 @@ TEST_CASE("standard head: Review Focus 4 extreme sliders and conflicting drags")
             REQUIRE_MESSAGE(built.value().warnings.size() == 1, slider.name);
             CHECK(built.value().warnings[0].pointer == "/regions/" + slider.name);
             CHECK(built.value().warnings[0].sigmas == doctest::Approx(5.0).epsilon(0.05));
-            CHECK_MESSAGE(count_skin_inversions(*base, base_pos, built.value().rest) == 0,
-                          slider.name << " inverted triangles at " << sign << " sigma");
+            CHECK_MESSAGE(
+                count_skin_inversions(*base, base_pos, model_skin_pos(built.value().model)) == 0,
+                slider.name << " inverted float32 skin triangles at " << sign << " sigma");
         }
     }
 
@@ -243,13 +309,18 @@ TEST_CASE("standard head: Review Focus 4 extreme sliders and conflicting drags")
         REQUIRE(built.value().drags.size() == 2);
         CHECK(built.value().drags[0].remaining_mm == doctest::Approx(10.0).epsilon(0.05));
         CHECK(built.value().drags[1].remaining_mm == doctest::Approx(10.0).epsilon(0.05));
+        CHECK(count_skin_inversions(*base, base_pos, model_skin_pos(built.value().model)) == 0);
     }
 
-    {
-        const world::CharacterFace face = parse_face_json(
-            R"({"format": 1, "head": "standard", "drags": [{"landmark": "nose_base_2", "offset_mm": [0, 0, 50]}]})");
+    for (const double z_mm : {50.0, -50.0}) {
+        world::CharacterFace face;
+        face.head = "standard";
+        face.drags.push_back({.landmark = "nose_base_2",
+                              .offset_mm = {static_cast<real_t>(0.0), static_cast<real_t>(0.0),
+                                            static_cast<real_t>(z_mm)}});
         const auto built = scene3d::build_standard_head(*base, face, no_files());
         REQUIRE_MESSAGE(built.ok(), built.error().message);
         CHECK_FALSE(built.value().warnings.empty());
+        CHECK(count_skin_inversions(*base, base_pos, model_skin_pos(built.value().model)) == 0);
     }
 }

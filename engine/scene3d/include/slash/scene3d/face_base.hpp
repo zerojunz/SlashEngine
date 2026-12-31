@@ -15,7 +15,7 @@
 
 namespace slash::scene3d {
 
-inline constexpr int kStandardHeadVersion = 3;
+inline constexpr int kStandardHeadVersion = 4;
 inline constexpr std::string_view kFaceDataMissing =
     "face data is not installed; run slash-cli data install face";
 
@@ -57,6 +57,7 @@ struct RegionSlider {
     std::vector<float> falloff;
     std::vector<double> direction;
     double sigma = 0.0;
+    double safe_limit = 0.0;
 };
 
 struct FaceBase {

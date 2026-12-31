@@ -520,6 +520,7 @@ void check_face_base_bit_exact(const scene3d::FaceBase& a, const scene3d::FaceBa
         CHECK(ra.measure.kind == rb.measure.kind);
         CHECK(ra.measure.landmarks == rb.measure.landmarks);
         CHECK(std::memcmp(&ra.sigma, &rb.sigma, sizeof(double)) == 0);
+        CHECK(std::memcmp(&ra.safe_limit, &rb.safe_limit, sizeof(double)) == 0);
         REQUIRE(ra.direction.size() == rb.direction.size());
         for (std::size_t j = 0; j < ra.direction.size(); ++j) {
             CHECK(std::memcmp(&ra.direction[j], &rb.direction[j], sizeof(double)) == 0);

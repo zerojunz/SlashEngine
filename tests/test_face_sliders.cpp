@@ -1,4 +1,6 @@
 #include "slash/core/jobs.hpp"
+#include "slash/core/json.hpp"
+#include "slash/platform/file.hpp"
 #include "slash/scene3d/face_base.hpp"
 #include "slash/scene3d/face_sliders.hpp"
 #include "slash/world/face.hpp"
@@ -81,31 +83,39 @@ TEST_CASE("face sliders: stand-in sliders decouple within families and leave out
         }
         ++available_count;
 
-        const double amount = 3.0 * slider.sigma;
-        const std::vector<Vec3> moved = apply_slider(*base, slider, amount);
-        const std::vector<double> after = scene3d::measure_face(*base, moved);
-        const double delta = after[i] - mean[i];
-        const double tol = std::max(0.05, 0.03 * amount);
-        CHECK_MESSAGE(std::abs(delta - amount) <= tol,
-                      slider.name << " delta=" << delta << " target=" << amount);
+        const double amount = std::min(3.0 * slider.sigma, slider.safe_limit);
+        REQUIRE(slider.safe_limit > 0.0);
+        REQUIRE(slider.safe_limit <= (3.0 * slider.sigma) + 1e-9);
+        for (const double sgn : {1.0, -1.0}) {
+            const double target = sgn * amount;
+            const std::vector<Vec3> moved = apply_slider(*base, slider, target);
+            const std::vector<double> after = scene3d::measure_face(*base, moved);
+            const double delta = after[i] - mean[i];
+            const double tol = std::max(0.05, 0.03 * amount);
+            CHECK_MESSAGE(std::abs(delta - target) <= tol,
+                          slider.name << " delta=" << delta << " target=" << target);
 
-        for (std::size_t j = 0; j < base->region_sliders.size(); ++j) {
-            if (j != i && base->region_sliders[j].family == slider.family) {
-                CHECK_MESSAGE(std::abs(after[j] - mean[j]) <= 0.2,
-                              slider.name << " leaked into " << base->region_sliders[j].name
-                                          << " by " << (after[j] - mean[j]));
+            for (std::size_t j = 0; j < base->region_sliders.size(); ++j) {
+                if (j != i && base->region_sliders[j].family == slider.family) {
+                    CHECK_MESSAGE(std::abs(after[j] - mean[j]) <= 0.2,
+                                  slider.name << " at " << target << " leaked into "
+                                              << base->region_sliders[j].name << " by "
+                                              << (after[j] - mean[j]));
+                }
             }
-        }
 
-        std::vector<bool> in_region(rest.size(), false);
-        for (const std::uint32_t v : slider.vertices) {
-            in_region[v] = true;
-        }
-        for (std::size_t v = 0; v < rest.size(); ++v) {
-            if (!in_region[v]) {
-                CHECK(moved[v].x == rest[v].x);
-                CHECK(moved[v].y == rest[v].y);
-                CHECK(moved[v].z == rest[v].z);
+            if (sgn > 0.0) {
+                std::vector<bool> in_region(rest.size(), false);
+                for (const std::uint32_t v : slider.vertices) {
+                    in_region[v] = true;
+                }
+                for (std::size_t v = 0; v < rest.size(); ++v) {
+                    if (!in_region[v]) {
+                        CHECK(moved[v].x == rest[v].x);
+                        CHECK(moved[v].y == rest[v].y);
+                        CHECK(moved[v].z == rest[v].z);
+                    }
+                }
             }
         }
 
@@ -147,6 +157,7 @@ TEST_CASE("face sliders: deterministic across thread counts and cache round trip
     for (std::size_t i = 0; i < s0.size(); ++i) {
         CHECK(s0[i].name == s4[i].name);
         CHECK(std::memcmp(&s0[i].sigma, &s4[i].sigma, sizeof(double)) == 0);
+        CHECK(std::memcmp(&s0[i].safe_limit, &s4[i].safe_limit, sizeof(double)) == 0);
         REQUIRE(s0[i].direction.size() == s4[i].direction.size());
         if (!s0[i].direction.empty()) {
             CHECK(std::memcmp(s0[i].direction.data(), s4[i].direction.data(),
@@ -172,6 +183,7 @@ TEST_CASE("face sliders: deterministic across thread counts and cache round trip
         const auto& b = reloaded.value()->region_sliders[i];
         CHECK(a.name == b.name);
         CHECK(std::memcmp(&a.sigma, &b.sigma, sizeof(double)) == 0);
+        CHECK(std::memcmp(&a.safe_limit, &b.safe_limit, sizeof(double)) == 0);
         REQUIRE(a.direction.size() == b.direction.size());
         if (!a.direction.empty()) {
             CHECK(std::memcmp(a.direction.data(), b.direction.data(),
@@ -184,5 +196,34 @@ TEST_CASE("face sliders: deterministic across thread counts and cache round trip
                               a.falloff.size() * sizeof(float)) == 0);
         }
     }
+
+    REQUIRE(slash::platform::write_file((dir / "regions.json").string(), "[]").ok());
+    CHECK_FALSE(scene3d::read_face_base(dir.string()).ok());
+
+    REQUIRE(scene3d::write_face_base(*base, dir.string()).ok());
+    const auto raw_reg = slash::platform::read_file((dir / "regions.json").string());
+    REQUIRE(raw_reg.ok());
+    auto reg_doc = slash::json::parse(raw_reg.value());
+    REQUIRE(reg_doc.ok());
+    reg_doc.value().as_array()[0]["axis"].as_array()[0] = "bad";
+    REQUIRE(slash::platform::write_file((dir / "regions.json").string(),
+                                        slash::json::write(reg_doc.value()))
+                .ok());
+    CHECK_FALSE(scene3d::read_face_base(dir.string()).ok());
+
+    REQUIRE(scene3d::write_face_base(*base, dir.string()).ok());
+    auto reg_doc2 = slash::json::parse(raw_reg.value());
+    REQUIRE(reg_doc2.ok());
+    for (auto& item : reg_doc2.value().as_array()) {
+        if (!item["falloff"].as_array().empty()) {
+            item["falloff"].as_array()[0] = 1.5;
+            break;
+        }
+    }
+    REQUIRE(slash::platform::write_file((dir / "regions.json").string(),
+                                        slash::json::write(reg_doc2.value()))
+                .ok());
+    CHECK_FALSE(scene3d::read_face_base(dir.string()).ok());
+
     fs::remove_all(dir, ec);
 }
