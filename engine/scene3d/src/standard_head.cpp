@@ -3,6 +3,7 @@
 #include "slash/core/linear.hpp"
 #include "slash/core/math.hpp"
 #include "slash/core/text.hpp"
+#include "slash/platform/process.hpp"
 #include "slash/scene3d/face_sliders.hpp"
 
 #include <algorithm>
@@ -898,7 +899,8 @@ Result<StandardHead> resolve_standard_head(const world::CharacterFace& face,
         }
         return out;
     }
-    auto base = face_base(false);
+    const bool force_stand_in = platform::environment_variable("SLASH_FACE_DATA") == "stand_in";
+    auto base = face_base(force_stand_in);
     if (!base) {
         return base.error();
     }
