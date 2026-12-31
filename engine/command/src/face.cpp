@@ -101,8 +101,10 @@ const std::vector<Vec3>& ray_directions() {
 }
 
 struct Measures {
+    bool standard = false;
     std::vector<real_t> depth;
     std::vector<real_t> profile;
+    std::vector<double> region_sigmas;
 };
 
 struct Angles {
@@ -111,6 +113,92 @@ struct Angles {
     float lat_low = 0.0F;
     float lat_high = 0.0F;
 };
+
+std::vector<real_t> surface_depths_mesh(const scene3d::ModelSurface& skin, Vec3 center,
+                                        Vec3 radii) {
+    std::vector<Vec3> places;
+    places.reserve(skin.vertices.size());
+    for (const render::Vertex3D& v : skin.vertices) {
+        places.push_back({(static_cast<real_t>(v.position[0]) - center.x) / radii.x,
+                          (static_cast<real_t>(v.position[1]) - center.y) / radii.y,
+                          (static_cast<real_t>(v.position[2]) - center.z) / radii.z});
+    }
+    struct Triangle {
+        std::array<std::uint32_t, 3> corners;
+        Angles span;
+    };
+    std::vector<Triangle> triangles;
+    for (std::size_t t = 0; (t * 3) + 2 < skin.indices.size(); ++t) {
+        Triangle triangle{
+            .corners = {skin.indices[t * 3], skin.indices[(t * 3) + 1], skin.indices[(t * 3) + 2]},
+            .span = {.lon_low = 10.0F, .lon_high = -10.0F, .lat_low = 10.0F, .lat_high = -10.0F}};
+        bool front = true;
+        for (const std::uint32_t corner : triangle.corners) {
+            if (corner >= places.size()) {
+                front = false;
+                break;
+            }
+            const Vec3f p = to_float(places[corner]);
+            if (p.z < -0.2F) {
+                front = false;
+                break;
+            }
+            const float lon = slash::atan2(p.x, p.z);
+            const float lat = slash::atan2(p.y, std::sqrt((p.x * p.x) + (p.z * p.z)));
+            triangle.span.lon_low = std::min(triangle.span.lon_low, lon);
+            triangle.span.lon_high = std::max(triangle.span.lon_high, lon);
+            triangle.span.lat_low = std::min(triangle.span.lat_low, lat);
+            triangle.span.lat_high = std::max(triangle.span.lat_high, lat);
+        }
+        if (front) {
+            triangles.push_back(triangle);
+        }
+    }
+    constexpr float kMargin = 0.02F;
+    std::vector<real_t> out;
+    out.reserve(ray_directions().size());
+    for (std::size_t r = 0; r < ray_directions().size(); ++r) {
+        const Vec3 d = ray_directions()[r];
+        const float lon = static_cast<float>(r % kLongitudes) / static_cast<float>(kLongitudes - 1);
+        const std::size_t row = r / kLongitudes;
+        const float lat = static_cast<float>(row) / static_cast<float>(kLatitudes - 1);
+        const float ray_lon = ((kLongitudeLow + (kLongitudeSpan * lon)) * kPi) / 180.0F;
+        const float ray_lat = ((kLatitudeLow + (kLatitudeSpan * lat)) * kPi) / 180.0F;
+        real_t nearest = -1.0F;
+        for (const Triangle& triangle : triangles) {
+            if (ray_lon < triangle.span.lon_low - kMargin ||
+                ray_lon > triangle.span.lon_high + kMargin ||
+                ray_lat < triangle.span.lat_low - kMargin ||
+                ray_lat > triangle.span.lat_high + kMargin) {
+                continue;
+            }
+            const Vec3 a = places[triangle.corners[0]];
+            const Vec3 e1 = places[triangle.corners[1]] - a;
+            const Vec3 e2 = places[triangle.corners[2]] - a;
+            const Vec3 p = cross(d, e2);
+            const real_t det = dot(e1, p);
+            if (std::abs(det) < 1e-9F) {
+                continue;
+            }
+            const Vec3 s{-a.x, -a.y, -a.z};
+            const real_t u = dot(s, p) / det;
+            if (u < 0.0F || u > 1.0F) {
+                continue;
+            }
+            const Vec3 q = cross(s, e1);
+            const real_t v = dot(d, q) / det;
+            if (v < 0.0F || u + v > 1.0F) {
+                continue;
+            }
+            const real_t t = dot(e2, q) / det;
+            if (t > 0.0F && (nearest < 0.0F || t < nearest)) {
+                nearest = t;
+            }
+        }
+        out.push_back(nearest);
+    }
+    return out;
+}
 
 std::vector<real_t> surface_depths(const world::SculptedHead& sculpt, Vec3 radii) {
     std::vector<Vec3> places;
@@ -214,7 +302,66 @@ std::vector<real_t> profile_front(const world::FaceProfile& profile, Vec3 radii)
     return out;
 }
 
-Measures measure(const world::CharacterFace& face) {
+Measures measure_standard_head(const scene3d::FaceBase& base, const scene3d::StandardHead& built) {
+    Measures out;
+    out.standard = true;
+    out.region_sigmas.assign(base.region_sliders.size(), 0.0);
+    for (std::size_t i = 0; i < base.region_sliders.size() && i < built.measures.size(); ++i) {
+        if (base.region_sliders[i].sigma > 0.0) {
+            out.region_sigmas[i] = built.measures[i] / base.region_sliders[i].sigma;
+        }
+    }
+    const world::StandardHeadInfo info = scene3d::standard_head_info(built);
+    const Vec3 radii{std::max<real_t>(info.width * 0.5F, 0.05F),
+                     std::max<real_t>(info.height * 0.5F, 0.05F),
+                     std::max<real_t>(info.depth * 0.5F, 0.05F)};
+    if (!built.model.meshes.empty() && !built.model.meshes[0].surfaces.empty()) {
+        const scene3d::ModelSurface& skin = built.model.meshes[0].surfaces[0];
+        float min_x = 1e9F;
+        float max_x = -1e9F;
+        float max_y = -1e9F;
+        float min_z = 1e9F;
+        float max_z = -1e9F;
+        for (const render::Vertex3D& v : skin.vertices) {
+            min_x = std::min(min_x, v.position[0]);
+            max_x = std::max(max_x, v.position[0]);
+            max_y = std::max(max_y, v.position[1]);
+            min_z = std::min(min_z, v.position[2]);
+            max_z = std::max(max_z, v.position[2]);
+        }
+        const Vec3 center{static_cast<real_t>(0.5F * (min_x + max_x)),
+                          static_cast<real_t>(max_y - (info.height * 0.5F)),
+                          static_cast<real_t>(0.5F * (min_z + max_z))};
+        out.depth = surface_depths_mesh(skin, center, radii);
+    }
+    if (info.profile.points.size() >= 3) {
+        out.profile = profile_front(info.profile, radii);
+    }
+    return out;
+}
+
+Result<Measures> measure(Session& session, const world::CharacterFace& face,
+                         const world::FileReader& read) {
+    if (face.head == "standard") {
+        const scene3d::ModelReader model_read =
+            read ? scene3d::ModelReader([&read](std::string_view p) { return read(p); })
+                 : scene3d::ModelReader{};
+        auto ensured = ensure_face_base(session);
+        if (!ensured) {
+            return ensured.error();
+        }
+        auto built = face.baked.empty()
+                         ? scene3d::build_standard_head(*ensured.value(), face, model_read)
+                         : scene3d::resolve_standard_head(face, model_read);
+        if (!built) {
+            return built.error();
+        }
+        if (built.value().measures.empty() &&
+            built.value().rest.size() == ensured.value()->vertex_count()) {
+            built.value().measures = scene3d::measure_face(*ensured.value(), built.value().rest);
+        }
+        return measure_standard_head(*ensured.value(), built.value());
+    }
     const world::HeadShape head;
     Measures out;
     out.depth = surface_depths(world::sculpt_head(face, head), head.radii);
@@ -250,6 +397,14 @@ real_t most_apart(const std::vector<real_t>& a, const std::vector<real_t>& b) {
 }
 
 Apart apart(const Measures& a, const Measures& b) {
+    if (a.standard && b.standard && !a.region_sigmas.empty() &&
+        a.region_sigmas.size() == b.region_sigmas.size()) {
+        double max_sig = 0.0;
+        for (std::size_t i = 0; i < a.region_sigmas.size(); ++i) {
+            max_sig = std::max(max_sig, std::abs(a.region_sigmas[i] - b.region_sigmas[i]));
+        }
+        return {.shape = static_cast<real_t>(max_sig), .profile = most_apart(a.profile, b.profile)};
+    }
     return {.shape = most_apart(a.depth, b.depth), .profile = most_apart(a.profile, b.profile)};
 }
 
@@ -431,7 +586,8 @@ void named_faces(const json::Value& face, std::set<std::string, std::less<>>& na
 
 bool designed(const json::Value& face) {
     return std::ranges::any_of(
-        std::array<std::string_view, 5>{"from", "controls", "carves", "blend", "style"},
+        std::array<std::string_view, 11>{"from", "controls", "carves", "blend", "style", "head",
+                                         "identity", "regions", "drags", "sculpt", "baked"},
         [&](std::string_view key) { return field(face, key) != nullptr; });
 }
 
@@ -500,11 +656,15 @@ Cast read_cast(Session& session, const std::vector<std::string>& files) {
             }
             face = std::move(recipe.value().face);
         }
+        auto measured = measure(session, face, read);
+        if (!measured) {
+            out.problems.push_back(failure(item.path, item.pointer, measured.error().message));
+            continue;
+        }
         Face entry{.path = std::move(item.path),
                    .pointer = std::move(item.pointer),
                    .face = std::move(face),
-                   .measures = {}};
-        entry.measures = measure(entry.face);
+                   .measures = std::move(measured).value()};
         out.faces.push_back(std::move(entry));
     }
     return out;
@@ -520,13 +680,15 @@ void check_rules(const Face& face, const Rules& rules, std::vector<json::Value>&
         errors.push_back(failure(face.path, face.pointer + "/style",
                                  "is " + f.style + "; " + rules.id + " asks " + allowed));
     }
-    for (const auto& [name, range] : rules.controls) {
-        const float value = f.control(name);
-        if (value < range.first - 1e-4F || value > range.second + 1e-4F) {
-            errors.push_back(failure(face.path, face.pointer + "/controls/" + name,
-                                     "is " + number_text(value) + "; " + rules.id + " keeps it " +
-                                         number_text(range.first) + " to " +
-                                         number_text(range.second)));
+    if (f.head != "standard") {
+        for (const auto& [name, range] : rules.controls) {
+            const float value = f.control(name);
+            if (value < range.first - 1e-4F || value > range.second + 1e-4F) {
+                errors.push_back(failure(face.path, face.pointer + "/controls/" + name,
+                                         "is " + number_text(value) + "; " + rules.id +
+                                             " keeps it " + number_text(range.first) + " to " +
+                                             number_text(range.second)));
+            }
         }
     }
     if (rules.max_marks && static_cast<std::int64_t>(f.marks.size()) > *rules.max_marks) {
@@ -645,11 +807,17 @@ Reply face_check(Session& session, const json::Value& params) {
                 pairs.push_back(std::move(pair));
             }
             if (measured.shape < asks.shape) {
+                const bool both_std = faces[a].measures.standard && faces[b].measures.standard;
                 errors.push_back(failure(
                     faces[a].path, faces[a].pointer,
-                    "its face is too like " + faces[b].path + "'s: " + number_text(measured.shape) +
-                        "% apart, and " + asks.by + " asks " + number_text(asks.shape) +
-                        "%; change its sculpt controls or carves"));
+                    both_std ? "its face is too like " + faces[b].path +
+                                   "'s: " + number_text(measured.shape) + " sigma apart, and " +
+                                   asks.by + " asks " + number_text(asks.shape) +
+                                   "; change its regions or identity"
+                             : "its face is too like " + faces[b].path +
+                                   "'s: " + number_text(measured.shape) + "% apart, and " +
+                                   asks.by + " asks " + number_text(asks.shape) +
+                                   "%; change its sculpt controls or carves"));
             }
             if (asks.profile > 0.0F && measured.profile < asks.profile) {
                 errors.push_back(
@@ -686,6 +854,13 @@ struct Random {
     }
     float unit() { return static_cast<float>(next() >> 40U) / 16777216.0F; }
     float between(float low, float high) { return low + ((high - low) * unit()); }
+    float gaussian() {
+        const float u1 = std::max(1e-6F, unit());
+        const float u2 = unit();
+        const float r = std::sqrt(-2.0F * slash::ln(u1));
+        const Vec2f cs = cos_sin(2.0F * kPi * u2);
+        return r * cs.x;
+    }
     std::size_t pick(std::size_t count) {
         return static_cast<std::size_t>(next() % static_cast<std::uint64_t>(count));
     }
@@ -1235,6 +1410,41 @@ Wish read_brief(std::string_view brief) {
     return wish;
 }
 
+std::map<std::string, float, std::less<>> standard_brief_sigmas(std::string_view brief,
+                                                                const Wish& wish) {
+    std::map<std::string, float, std::less<>> out;
+    const std::vector<std::string> words = brief_words(brief);
+    const auto add = [&](std::string_view slider, float sigmas) {
+        auto [it, inserted] = out.emplace(std::string(slider), sigmas);
+        if (!inserted) {
+            it->second = std::clamp(it->second + sigmas, -2.5F, 2.5F);
+        }
+    };
+    for (std::size_t i = 0; i < words.size(); ++i) {
+        for (const StandardSliderLean& entry : kStandardBriefTable) {
+            if (entry.phrase == words[i]) {
+                add(entry.slider, entry.sigmas);
+            }
+        }
+        if (i + 1 < words.size()) {
+            const std::string pair = words[i] + " " + words[i + 1];
+            for (const StandardSliderLean& entry : kStandardBriefTable) {
+                if (entry.phrase == pair) {
+                    add(entry.slider, entry.sigmas);
+                }
+            }
+        }
+    }
+    for (const auto& [control, value] : wish.controls) {
+        for (const std::string_view target : world::face_slider_alias_targets(control)) {
+            if (!out.contains(std::string(target))) {
+                add(target, std::clamp(value * 2.0F, -2.5F, 2.5F));
+            }
+        }
+    }
+    return out;
+}
+
 namespace {
 
 world::FaceMark mark_for(std::string_view kind, Random& random) {
@@ -1342,21 +1552,109 @@ world::CharacterFace candidate(const Wish& wish, const std::vector<const Rules*>
     return face;
 }
 
+world::CharacterFace
+standard_candidate(const scene3d::FaceBase& base, const Wish& wish,
+                   const std::map<std::string, float, std::less<>>& brief_sigmas,
+                   const std::string& style, Random& random,
+                   const std::map<std::string, float, std::less<>>& fixed) {
+    world::CharacterFace face;
+    face.head = "standard";
+    face.style = style;
+    for (const scene3d::FaceMode& mode : base.identity) {
+        const float w = std::clamp(random.gaussian(), -2.0F, 2.0F);
+        const auto r = static_cast<float>(rounded(w, 100.0));
+        if (r != 0.0F) {
+            face.identity.emplace_back(mode.name, r);
+        }
+    }
+    std::map<std::string, float, std::less<>> target_sigmas = brief_sigmas;
+    for (const auto& [control, value] : fixed) {
+        for (const std::string_view target : world::face_slider_alias_targets(control)) {
+            target_sigmas[std::string(target)] = std::clamp(value * 2.0F, -2.5F, 2.5F);
+        }
+    }
+    for (const auto& [slider_name, sig] : target_sigmas) {
+        const auto idx = world::face_slider_index(slider_name);
+        if (!idx || *idx >= base.region_sliders.size()) {
+            continue;
+        }
+        const double slider_sigma = base.region_sliders[*idx].sigma;
+        if (slider_sigma <= 0.0) {
+            continue;
+        }
+        const float jittered = sig + random.between(-0.15F, 0.15F);
+        const auto val =
+            static_cast<float>(rounded(static_cast<double>(jittered) * slider_sigma, 10000.0));
+        if (val != 0.0F) {
+            face.regions.emplace_back(slider_name, val);
+        }
+    }
+    if (wish.wrinkles) {
+        face.skin.wrinkles = *wish.wrinkles;
+    }
+    if (wish.blotches) {
+        face.skin.blotches = *wish.blotches;
+    }
+    if (wish.beard) {
+        face.beard = *wish.beard;
+    }
+    if (wish.brows) {
+        face.brows.shape = *wish.brows;
+    } else {
+        static constexpr std::array<std::string_view, 4> kShapes{"soft", "straight", "arched",
+                                                                 "angled"};
+        face.brows.shape = std::string(kShapes.at(random.pick(kShapes.size())));
+    }
+    face.brows.thickness = static_cast<float>(rounded(random.between(0.3F, 0.8F), 100.0));
+    face.asymmetry = wish.asymmetry.value_or(
+        style == "realistic" ? static_cast<float>(rounded(random.between(0.0F, 0.3F), 100.0))
+                             : 0.0F);
+    face.seed = static_cast<std::uint32_t>(random.next() & 0xFFFFU);
+    for (const std::string& kind : wish.marks) {
+        face.marks.push_back(mark_for(kind, random));
+    }
+    return face;
+}
+
 json::Value face_json(const world::CharacterFace& face, std::string_view name) {
     json::Value out;
     out["format"] = 1;
     out["name"] = name;
+    if (face.head == "standard") {
+        out["head"] = "standard";
+    }
     if (face.style != "realistic") {
         out["style"] = face.style;
     }
-    json::Value controls = json::Object{};
-    for (std::size_t i = 0; i < face.controls.size(); ++i) {
-        if (face.controls[i] != 0.0F) {
-            controls[world::face_controls()[i].name] = rounded(face.controls[i], 100.0);
+    if (face.head == "standard") {
+        json::Value identity = json::Object{};
+        for (const auto& [mode, weight] : face.identity) {
+            if (weight != 0.0F) {
+                identity[mode] = rounded(weight, 100.0);
+            }
         }
-    }
-    if (!controls.as_object().empty()) {
-        out["controls"] = std::move(controls);
+        if (!identity.as_object().empty()) {
+            out["identity"] = std::move(identity);
+        }
+        json::Value regions = json::Object{};
+        for (const auto& [slider, value] : face.regions) {
+            if (value != 0.0F) {
+                regions[slider] = rounded(value, 1000.0);
+            }
+        }
+        if (!regions.as_object().empty()) {
+            out["regions"] = std::move(regions);
+        }
+    } else {
+        json::Value controls = json::Object{};
+        for (std::size_t i = 0; i < face.controls.size(); ++i) {
+            if (face.controls[i] != 0.0F) {
+                controls[world::face_controls()[i].name] = rounded(face.controls[i], 100.0);
+            }
+        }
+        if (!controls.as_object().empty()) {
+            out["controls"] = std::move(controls);
+        }
     }
     json::Value& brows = out["brows"];
     brows["shape"] = face.brows.shape;
@@ -1511,6 +1809,20 @@ Reply face_generate(Session& session, const json::Value& params) {
     }
     const Cast cast = read_cast(session, files_but_out);
     const Asked asks = asked(covering);
+    const std::string head_kind = params.find("head") != nullptr ? params.find("head")->as_string()
+                                                                 : std::string("procedural");
+    const bool use_standard = head_kind == "standard";
+    std::shared_ptr<const scene3d::FaceBase> base;
+    std::map<std::string, float, std::less<>> brief_sigmas;
+    if (use_standard) {
+        auto ensured = ensure_face_base(session);
+        if (!ensured) {
+            return Reply::failure(ensured.error());
+        }
+        base = std::move(ensured).value();
+        brief_sigmas = standard_brief_sigmas(brief, allowed);
+    }
+    const world::FileReader read = reader_of(session);
     const std::uint64_t seed = params.find("seed") != nullptr
                                    ? static_cast<std::uint64_t>(params.find("seed")->as_int())
                                    : 0U;
@@ -1523,21 +1835,27 @@ Reply face_generate(Session& session, const json::Value& params) {
     std::size_t best_nearest = 0;
     Apart best_apart;
     for (std::int64_t k = 0; k < count; ++k) {
-        world::CharacterFace face = candidate(allowed, covering, style, random, fixed);
-        const Measures measures = measure(face);
+        world::CharacterFace face =
+            use_standard ? standard_candidate(*base, allowed, brief_sigmas, style, random, fixed)
+                         : candidate(allowed, covering, style, random, fixed);
+        auto measured = measure(session, face, read);
+        if (!measured) {
+            return Reply::failure(measured.error());
+        }
+        const Measures& measures = measured.value();
         real_t score = cast.faces.empty() ? 0.0F : 1e9F;
         std::size_t nearest = 0;
         Apart nearest_apart;
         for (std::size_t o = 0; o < cast.faces.size(); ++o) {
-            const Apart measured = apart(measures, cast.faces[o].measures);
-            real_t s = measured.shape / asks.shape;
+            const Apart gap = apart(measures, cast.faces[o].measures);
+            real_t s = gap.shape / asks.shape;
             if (asks.profile > 0.0F) {
-                s = std::min(s, measured.profile / asks.profile);
+                s = std::min(s, gap.profile / asks.profile);
             }
             if (s < score) {
                 score = s;
                 nearest = o;
-                nearest_apart = measured;
+                nearest_apart = gap;
             }
         }
         if (score > best_score && (best_score < 1.0F || !have_best)) {
@@ -1564,6 +1882,9 @@ Reply face_generate(Session& session, const json::Value& params) {
     }
     json::Value result;
     result["out"] = out;
+    if (best.head == "standard") {
+        result["head"] = best.head;
+    }
     result["style"] = best.style;
     if (!wish.understood.empty()) {
         result["understood"] = text_list(wish.understood);
@@ -2117,6 +2438,8 @@ void register_face_commands(Registry& registry) {
                                 {}),
         .handler = face_check,
     });
+    json::Value head_param = property("string", "Head kind: procedural (default) or standard.");
+    head_param["enum"] = json::Array{"procedural", "standard"};
     json::Value style = property("string", "How it is sculpted. Default the brief's, else the "
                                            "face_rules' first, else realistic.");
     style["enum"] = json::Array{"realistic", "stylized", "toon", "painterly", "low_poly"};
@@ -2139,6 +2462,7 @@ void register_face_commands(Registry& registry) {
         .capabilities = {Read, Edit, Filesystem},
         .effect = Effect::Edit,
         .params = params_schema({{"name", text_property("Whose face.")},
+                                 {"head", std::move(head_param)},
                                  {"brief", property("string", "What it looks like, in words.")},
                                  {"out", text_property("The file to write. Default "
                                                        "faces/<name>.face.json.")},

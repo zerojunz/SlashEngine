@@ -5,6 +5,7 @@
 #include "slash/core/result.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -33,6 +34,52 @@ struct Wish {
         }
     }
 };
+
+struct StandardSliderLean {
+    std::string_view phrase;
+    std::string_view slider;
+    float sigmas;
+};
+
+inline constexpr std::array<StandardSliderLean, 34> kStandardBriefTable{{
+    {"hooked", "dorsum_hump", 2.0F},
+    {"aquiline", "dorsum_hump", 1.8F},
+    {"aquiline", "nose_bridge_height", 1.2F},
+    {"roman", "dorsum_hump", 1.5F},
+    {"roman", "nose_bridge_height", 1.5F},
+    {"full lips", "upper_lip_fullness", 1.5F},
+    {"full lips", "lower_lip_fullness", 1.5F},
+    {"plump lips", "upper_lip_fullness", 1.5F},
+    {"plump lips", "lower_lip_fullness", 1.5F},
+    {"thin lips", "upper_lip_fullness", -1.5F},
+    {"thin lips", "lower_lip_fullness", -1.5F},
+    {"button", "tip_rotation", 1.5F},
+    {"button", "nose_length", -1.0F},
+    {"upturned", "tip_rotation", 1.5F},
+    {"snub", "tip_rotation", 1.5F},
+    {"snub", "nose_length", -1.0F},
+    {"bulbous", "tip_bulb", 1.5F},
+    {"bulbous", "tip_width", 1.2F},
+    {"hooded", "lid_hood_l", 1.5F},
+    {"hooded", "lid_hood_r", 1.5F},
+    {"deep-set", "eye_depth_l", -1.5F},
+    {"deep-set", "eye_depth_r", -1.5F},
+    {"wide-set", "eye_spacing", 1.5F},
+    {"close-set", "eye_spacing", -1.5F},
+    {"cleft", "chin_cleft", 1.8F},
+    {"high-cheekboned", "cheekbone_height_l", 1.5F},
+    {"high-cheekboned", "cheekbone_height_r", 1.5F},
+    {"square-jawed", "jaw_width", 1.5F},
+    {"square-jawed", "jaw_angle_l", 1.5F},
+    {"square-jawed", "jaw_angle_r", 1.5F},
+    {"hollow cheeks", "cheek_hollow_l", 1.5F},
+    {"hollow cheeks", "cheek_hollow_r", 1.5F},
+    {"high forehead", "forehead_height", 1.5F},
+    {"heavy brow", "brow_ridge_projection", 1.5F},
+}};
+
+[[nodiscard]] std::map<std::string, float, std::less<>>
+standard_brief_sigmas(std::string_view brief, const Wish& wish);
 
 [[nodiscard]] std::vector<std::string> brief_words(std::string_view brief);
 

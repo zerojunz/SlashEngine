@@ -146,6 +146,41 @@ within their own family over `±safe_limit`; composite and cross-family aliases 
 without a cross-family decoupling guarantee, while keeping skin triangles non-inverted in float32.
 `face.inspect` reports both statistical `range` (`±3σ`) and verified `safe_range` (`±safe_limit`).
 
+## On characters
+
+Any `.character.json` whose `face` resolves to `"head": "standard"` (inline, via `from`, or via
+`extends`) replaces the procedural head and neck above `CharacterMeasures::shoulder` with the
+standard bust. `world::character_measures` queries the installed `StandardHeadSource` (installed by
+`scene3d::install_standard_head_source()` in `canvas::install()`) for `height`, `width`, `depth`,
+`neck_radius`, `neck_length`, side `FaceProfile` and `front_outline`.
+
+The bust is placed with its collarbone ring at `CharacterMeasures::shoulder` without scaling so its
+head width matches `standard_head_info` to 1e-6 m. The character skeleton places `Neck` at the
+collar, `Head` at the midpoint of `tragus_l`/`tragus_r` lowered 25 mm, `Jaw` at the tragus
+midpoint, and `LeftEye`/`RightEye` at the eyeball surface centroids. All 11 surfaces, materials,
+textures and 56 live expression blend shapes carry onto the character mesh, and the body's top
+collar ring is stitched to the bust's collar ring (`join_rings`) with shared 50/50 seam weights so
+the gap stays under 0.1 mm at rest and under a 30° `Head` yaw turn across slight (1.1 m) through
+heavy (2.1 m) bodies. `BoneLookAt3D` (`character.place`'s `look_at`), `Flesh3D` (`flesh: true`),
+`ragdoll.generate` (`fit`), `character.check` and 2D `character_cutout` all work on standard-head
+characters. Characters on `"head": "procedural"` remain byte-identical.
+
+## In exports
+
+Exports bake every `.character.json` and `.face.json` that uses a `"standard"` head into a
+self-contained `<stem>.head.glb` (`scene3d::baked_head_path`, e.g. `characters/mira.character.json`
+-> `characters/mira.head.glb`) carrying the baked rest mesh, 5-bone head rig, 56 blend shapes and
+material maps, and rewrite the staged recipe with `"baked": "<stem>.head.glb"`. At runtime a baked
+recipe loads its `.head.glb` directly through `ModelReader` without touching the face-base cache or
+logging `face_data_missing`.
+
+Whenever an exported project includes at least one standard head, staging copies the licence files
+for `ict-facekit-light` and `momentum-human-rig` into `licenses/<package>/` and appends both
+packages' `notice` lines to `licenses/NOTICES.txt`. Projects with only procedural heads stage no
+face-data licence files. If real face data is missing and `SLASH_FACE_DATA=stand_in` is not set,
+export fails at the `validate` step naming `slash-cli data install face`. `slash-cli project
+validate` checks standard faces against the stand-in when real face data is absent (as in CI).
+
 ## Rendering
 
 *(Added in the skin, eye, mouth and groom rendering milestones.)*

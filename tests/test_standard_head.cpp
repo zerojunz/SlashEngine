@@ -1,15 +1,31 @@
+#include "slash/command/builtin.hpp"
+#include "slash/command/command.hpp"
+#include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
+#include "slash/core/log.hpp"
+#include "slash/core/sha256.hpp"
+#include "slash/platform/file.hpp"
+#include "slash/scene3d/character.hpp"
 #include "slash/scene3d/face_base.hpp"
 #include "slash/scene3d/face_sliders.hpp"
+#include "slash/scene3d/humanoid.hpp"
 #include "slash/scene3d/model.hpp"
+#include "slash/scene3d/skeleton.hpp"
 #include "slash/scene3d/standard_head.hpp"
+#include "slash/world/character.hpp"
+#include "slash/world/component_registry.hpp"
+#include "slash/world/components.hpp"
 #include "slash/world/face.hpp"
 
+#include <SDL3/SDL_stdinc.h>
 #include <doctest/doctest.h>
 
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <limits>
 #include <map>
+#include <numbers>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -344,5 +360,530 @@ TEST_CASE("standard head: Review Focus 4 extreme sliders and conflicting drags")
         REQUIRE_MESSAGE(built.ok(), built.error().message);
         CHECK_FALSE(built.value().warnings.empty());
         CHECK(count_skin_inversions(*base, base_pos, model_skin_pos(built.value().model)) == 0);
+    }
+}
+
+namespace {
+
+Vec3 skin_vertex(const scene3d::Model& model, const std::vector<world::Affine3D>& globals,
+                 const slash::render::Vertex3D& v, const scene3d::VertexWeights& w) {
+    const Vec3 p{static_cast<real_t>(v.position[0]), static_cast<real_t>(v.position[1]),
+                 static_cast<real_t>(v.position[2])};
+    if (model.skins.empty()) {
+        return p;
+    }
+    const scene3d::ModelSkin& skin = model.skins[0];
+    Vec3 out{};
+    float sum = 0.0F;
+    for (std::size_t k = 0; k < w.joints.size(); ++k) {
+        if (w.weights[k] <= 0.0F || w.joints[k] >= skin.joints.size()) {
+            continue;
+        }
+        const std::size_t node = skin.joints[w.joints[k]];
+        const world::Affine3D xform = globals[node] * skin.inverse_binds[w.joints[k]];
+        out = out + (xform.apply(p) * static_cast<real_t>(w.weights[k]));
+        sum += w.weights[k];
+    }
+    return sum > 0.0F ? out : p;
+}
+
+double max_collar_stitch_gap(const scene3d::Model& model,
+                             const std::vector<world::Affine3D>& globals) {
+    REQUIRE_FALSE(model.meshes.empty());
+    const scene3d::ModelMesh& mesh = model.meshes[0];
+    REQUIRE(mesh.surfaces.size() >= 2);
+    const scene3d::ModelSurface& body_skin = mesh.surfaces[0];
+    std::size_t head_skin_idx = 1;
+    for (std::size_t s = 1; s < mesh.surfaces.size(); ++s) {
+        if (mesh.surfaces[s].material >= 0 &&
+            static_cast<std::size_t>(mesh.surfaces[s].material) < model.materials.size() &&
+            model.materials[static_cast<std::size_t>(mesh.surfaces[s].material)].name ==
+                "head_skin") {
+            head_skin_idx = s;
+            break;
+        }
+    }
+    const scene3d::ModelSurface& head_skin = mesh.surfaces[head_skin_idx];
+
+    std::vector<std::size_t> stitch_top_indices;
+    for (std::size_t i = body_skin.vertices.size(); i-- > 0;) {
+        if (body_skin.vertices[i].uv[1] == 1.0F) {
+            stitch_top_indices.push_back(i);
+        } else {
+            break;
+        }
+    }
+    REQUIRE(stitch_top_indices.size() >= 12);
+
+    std::vector<Vec3> head_rest;
+    std::vector<Vec3> head_posed;
+    head_rest.reserve(head_skin.vertices.size());
+    head_posed.reserve(head_skin.vertices.size());
+    for (std::size_t i = 0; i < head_skin.vertices.size(); ++i) {
+        const auto& v = head_skin.vertices[i];
+        head_rest.push_back({static_cast<real_t>(v.position[0]), static_cast<real_t>(v.position[1]),
+                             static_cast<real_t>(v.position[2])});
+        head_posed.push_back(skin_vertex(model, globals, v, head_skin.weights[i]));
+    }
+
+    double worst = 0.0;
+    for (const std::size_t bi : stitch_top_indices) {
+        const auto& bv = body_skin.vertices[bi];
+        const Vec3 br{static_cast<real_t>(bv.position[0]), static_cast<real_t>(bv.position[1]),
+                      static_cast<real_t>(bv.position[2])};
+        std::size_t best_hi = 0;
+        double best_d2 = std::numeric_limits<double>::infinity();
+        for (std::size_t hi = 0; hi < head_rest.size(); ++hi) {
+            const Vec3 d = head_rest[hi] - br;
+            const double d2 = dot3(d, d);
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                best_hi = hi;
+            }
+        }
+        const Vec3 bp = skin_vertex(model, globals, bv, body_skin.weights[bi]);
+        const Vec3 diff = head_posed[best_hi] - bp;
+        worst = std::max(worst, std::sqrt(dot3(diff, diff)));
+    }
+    return worst;
+}
+
+}
+
+TEST_CASE("standard head on character: head width, Review Focus 5, byte identity and baked load") {
+    scene3d::install_standard_head_source();
+    const auto base = scene3d::stand_in_base();
+    scene3d::set_face_base_source(
+        [base]() -> slash::Result<std::shared_ptr<const scene3d::FaceBase>> { return base; });
+    struct ResetSource {
+        ~ResetSource() { scene3d::set_face_base_source({}); }
+    } reset_source;
+
+    {
+        auto doc = json::parse(
+            R"({"format": 1, "name": "Hero", "face": {"head": "standard", "regions": {"mouth_width": 4}}})");
+        REQUIRE(doc.ok());
+        auto recipe = world::parse_character(doc.value(), {});
+        REQUIRE(recipe.ok());
+        auto built_head = scene3d::build_standard_head(*base, recipe.value().face, no_files());
+        REQUIRE(built_head.ok());
+        const world::StandardHeadInfo info = scene3d::standard_head_info(built_head.value());
+        const world::CharacterMeasures m = world::character_measures(recipe.value(), info);
+
+        auto model = scene3d::build_character(recipe.value(), no_files());
+        REQUIRE_MESSAGE(model.ok(), model.error().message);
+        REQUIRE(model.value().meshes.size() == 1);
+        CHECK(model.value().meshes[0].blend_shapes.size() == 56);
+
+        const scene3d::ModelSurface* head_skin = nullptr;
+        for (const scene3d::ModelSurface& surf : model.value().meshes[0].surfaces) {
+            if (surf.material >= 0 &&
+                model.value().materials[static_cast<std::size_t>(surf.material)].name ==
+                    "head_skin") {
+                head_skin = &surf;
+                break;
+            }
+        }
+        REQUIRE(head_skin != nullptr);
+        float min_x = std::numeric_limits<float>::infinity();
+        float max_x = -std::numeric_limits<float>::infinity();
+        for (const slash::render::Vertex3D& v : head_skin->vertices) {
+            if (v.position[1] >= m.head_base - 0.005F) {
+                min_x = std::min(min_x, v.position[0]);
+                max_x = std::max(max_x, v.position[0]);
+            }
+        }
+        CHECK(static_cast<double>(max_x - min_x) == doctest::Approx(info.width).epsilon(1e-6));
+    }
+
+    for (const auto& [height, build] :
+         std::array<std::pair<double, double>, 2>{{{1.1, 0.2}, {2.1, 0.85}}}) {
+        const std::string text =
+            std::string(R"({"format": 1, "name": "Body", "body": {"height": )") +
+            std::to_string(height) + ", \"build\": " + std::to_string(build) +
+            R"(}, "face": {"head": "standard"}})";
+        auto doc = json::parse(text);
+        REQUIRE(doc.ok());
+        auto recipe = world::parse_character(doc.value(), {});
+        REQUIRE(recipe.ok());
+        auto model = scene3d::build_character(recipe.value(), no_files());
+        REQUIRE_MESSAGE(model.ok(), model.error().message);
+
+        const std::vector<scene3d::NodePose> rest = scene3d::rest_pose(model.value());
+        const std::vector<world::Affine3D> rest_globals =
+            scene3d::node_globals(model.value(), rest);
+        CHECK(max_collar_stitch_gap(model.value(), rest_globals) < 0.0001);
+
+        std::vector<scene3d::NodePose> turned = rest;
+        std::size_t head_node = model.value().nodes.size();
+        for (std::size_t i = 0; i < model.value().nodes.size(); ++i) {
+            if (model.value().nodes[i].name == "Head") {
+                head_node = i;
+                break;
+            }
+        }
+        REQUIRE(head_node < model.value().nodes.size());
+        const float half = 0.5F * (30.0F * std::numbers::pi_v<float> / 180.0F);
+        const slash::Vec2f cs = slash::cos_sin(half);
+        const slash::Quat rot{0.0F, cs.y, 0.0F, cs.x};
+        const slash::Quat r0 = turned[head_node].rotation;
+        turned[head_node].rotation = {
+            (rot.w * r0.x) + (rot.x * r0.w) + (rot.y * r0.z) - (rot.z * r0.y),
+            (rot.w * r0.y) - (rot.x * r0.z) + (rot.y * r0.w) + (rot.z * r0.x),
+            (rot.w * r0.z) + (rot.x * r0.y) - (rot.y * r0.x) + (rot.z * r0.w),
+            (rot.w * r0.w) - (rot.x * r0.x) - (rot.y * r0.y) - (rot.z * r0.z),
+        };
+        const std::vector<world::Affine3D> turned_globals =
+            scene3d::node_globals(model.value(), turned);
+        CHECK(max_collar_stitch_gap(model.value(), turned_globals) < 0.0001);
+    }
+
+    {
+        const std::filesystem::path root =
+            std::filesystem::temp_directory_path() / "slash_std_head_char_focus5";
+        std::filesystem::remove_all(root);
+        struct Cleanup {
+            std::filesystem::path p;
+            ~Cleanup() { std::filesystem::remove_all(p); }
+        } cleanup{root};
+        std::filesystem::create_directories(root / "characters");
+        REQUIRE(
+            slash::platform::write_file(
+                (root / "main.scene.json").string(),
+                R"({"format": 1, "entities": {"target": {"components": {"Transform3D": {"position": [2, 1.6, 2]}}}}})")
+                .ok());
+        REQUIRE(slash::platform::write_file(
+                    (root / "characters" / "hero.character.json").string(),
+                    R"({"format": 1, "name": "Hero", "face": {"head": "standard"}})")
+                    .ok());
+        world::ComponentRegistry components;
+        world::register_builtin_components(components);
+        slash::command::Registry commands;
+        slash::command::register_builtin_commands(commands);
+        slash::command::SessionOptions opts;
+        opts.project_root = root.string();
+        opts.capture_logs = false;
+        opts.face_data = "stand_in";
+        slash::command::Session session(components, commands, opts);
+        auto opened =
+            session.call("scene.open", json::parse(R"({"path": "main.scene.json"})").value());
+        REQUIRE_MESSAGE(opened.ok, opened.message);
+
+        auto placed = session.call(
+            "character.place",
+            json::parse(
+                R"({"recipe": "characters/hero.character.json", "id": "hero", "at": [0, 0, 0], "look_at": "target", "flesh": true})")
+                .value());
+        REQUIRE_MESSAGE(placed.ok, placed.message);
+        const entt::entity look_l = session.world().find("hero_look_left");
+        const entt::entity look_r = session.world().find("hero_look_right");
+        REQUIRE((look_l != entt::null));
+        REQUIRE((look_r != entt::null));
+        CHECK(session.world().ecs().all_of<world::BoneLookAt3D>(look_l));
+        CHECK(session.world().ecs().all_of<world::BoneLookAt3D>(look_r));
+        CHECK(session.world().ecs().all_of<world::Flesh3D>(session.world().find("hero")));
+
+        auto stepped = session.call("step", json::parse(R"({"ticks": 2})").value());
+        REQUIRE_MESSAGE(stepped.ok, stepped.message);
+
+        auto ragdoll = session.call(
+            "ragdoll.generate",
+            json::parse(R"({"id": "hero", "fit": "skin", "out": "characters/hero.ragdoll.json"})")
+                .value());
+        REQUIRE_MESSAGE(ragdoll.ok, ragdoll.message);
+        CHECK(ragdoll.value.find("humanoid")->as_bool());
+        auto rag_text =
+            slash::platform::read_file((root / "characters" / "hero.ragdoll.json").string());
+        REQUIRE(rag_text.ok());
+        CHECK(rag_text.value().find("\"Head\"") != std::string::npos);
+
+        auto char_doc =
+            json::parse(R"({"format": 1, "name": "Hero", "face": {"head": "standard"}})");
+        REQUIRE(char_doc.ok());
+        auto char_recipe = world::parse_character(char_doc.value(), {});
+        REQUIRE(char_recipe.ok());
+        auto char_model = scene3d::build_character(char_recipe.value(), no_files());
+        REQUIRE(char_model.ok());
+        const scene3d::BoneMap bone_map = scene3d::auto_map_bones(char_model.value());
+        CHECK(bone_map.contains("Head"));
+        CHECK(bone_map.contains("Neck"));
+        CHECK(bone_map.contains("Jaw"));
+        CHECK(bone_map.contains("LeftEye"));
+        CHECK(bone_map.contains("RightEye"));
+    }
+
+    {
+        auto doc = json::parse(
+            R"({"format": 1, "name": "ProcRef", "body": {"height": 1.75, "build": 0.5}})");
+        REQUIRE(doc.ok());
+        auto recipe = world::parse_character(doc.value(), {});
+        REQUIRE(recipe.ok());
+        auto m1 = scene3d::build_character(recipe.value(), no_files());
+        auto m2 = scene3d::build_character(recipe.value(), no_files());
+        REQUIRE(m1.ok());
+        REQUIRE(m2.ok());
+        auto g1 = scene3d::write_glb(m1.value(), "proc.glb", no_files());
+        auto g2 = scene3d::write_glb(m2.value(), "proc.glb", no_files());
+        REQUIRE(g1.ok());
+        REQUIRE(g2.ok());
+        constexpr std::string_view kProceduralReferenceSha256 =
+            "7d7e3d2b3a051a18f15de7114d31ee97f6fa2d992bcb994a68ed5293004c419f";
+        CHECK(slash::sha256_hex(g1.value()) == kProceduralReferenceSha256);
+        CHECK(slash::sha256_hex(g2.value()) == kProceduralReferenceSha256);
+        CHECK(g1.value().size() == 2898256U);
+    }
+
+    {
+        world::CharacterFace std_face;
+        std_face.head = "standard";
+        auto built_head = scene3d::build_standard_head(*base, std_face, no_files());
+        REQUIRE(built_head.ok());
+        auto glb = scene3d::write_glb(scene3d::exportable_head_model(built_head.value()),
+                                      "characters/mira.head.glb", no_files());
+        REQUIRE(glb.ok());
+        const std::string baked_bytes = std::move(glb).value();
+
+        const char* old_env = SDL_getenv_unsafe("SLASH_FACE_DATA");
+        const std::optional<std::string> saved_env =
+            old_env != nullptr ? std::optional<std::string>(old_env) : std::nullopt;
+        SDL_unsetenv_unsafe("SLASH_FACE_DATA");
+        scene3d::set_face_base_source({});
+
+        bool saw_missing = false;
+        const slash::log::Sink prev_sink = slash::log::sink();
+        slash::log::set_sink([&](slash::log::Level /*level*/, std::string_view line) {
+            if (line.find("face_data_missing") != std::string_view::npos) {
+                saw_missing = true;
+            }
+        });
+
+        const std::string char_json =
+            R"({"format": 1, "name": "Mira", "face": {"head": "standard", "baked": "characters/mira.head.glb"}})";
+        const scene3d::ModelReader reader =
+            [&](std::string_view path) -> slash::Result<std::string> {
+            if (path == "characters/mira.head.glb") {
+                return baked_bytes;
+            }
+            return slash::make_error(slash::ErrorCode::NotFound, "missing");
+        };
+        auto loaded = scene3d::load_model(char_json, "characters/mira.character.json", reader);
+
+        auto baked_doc = json::parse(char_json);
+        REQUIRE(baked_doc.ok());
+        auto baked_recipe = world::parse_character(baked_doc.value(), {});
+        REQUIRE(baked_recipe.ok());
+        const world::FileReader world_reader =
+            [&](std::string_view path) -> slash::Result<std::string> {
+            if (path == "characters/mira.head.glb") {
+                return baked_bytes;
+            }
+            return slash::make_error(slash::ErrorCode::NotFound, "missing");
+        };
+        const world::CharacterMeasures baked_measures =
+            world::character_measures(baked_recipe.value(), world_reader);
+        const std::vector<world::CutoutBone> baked_cutout =
+            world::character_cutout(baked_recipe.value(), {}, world_reader);
+        auto baked_head = scene3d::resolve_standard_head(baked_recipe.value().face, reader);
+        REQUIRE_MESSAGE(baked_head.ok(), baked_head.error().message);
+        const world::StandardHeadInfo baked_info = scene3d::standard_head_info(baked_head.value());
+        const world::CharacterMeasures expected_baked_measures =
+            world::character_measures(baked_recipe.value(), baked_info);
+        world::CharacterRecipe proc_recipe = baked_recipe.value();
+        proc_recipe.face.head = "procedural";
+        proc_recipe.face.baked.clear();
+        const world::CharacterMeasures proc_measures = world::character_measures(proc_recipe);
+
+        slash::log::set_sink(prev_sink);
+        if (saved_env) {
+            SDL_setenv_unsafe("SLASH_FACE_DATA", saved_env->c_str(), 1);
+        }
+
+        REQUIRE_MESSAGE(loaded.ok(), loaded.error().message);
+        CHECK_FALSE(saw_missing);
+        CHECK(loaded.value().meshes[0].blend_shapes.size() == 56);
+        CHECK(baked_measures.head_height == doctest::Approx(expected_baked_measures.head_height));
+        CHECK(baked_measures.neck_radius == doctest::Approx(expected_baked_measures.neck_radius));
+        CHECK(std::abs(baked_measures.head_height - proc_measures.head_height) > 0.01F);
+        const auto head_bone_it =
+            std::find_if(baked_cutout.begin(), baked_cutout.end(),
+                         [](const world::CutoutBone& b) { return b.name == "head"; });
+        REQUIRE(head_bone_it != baked_cutout.end());
+        REQUIRE(head_bone_it->shapes.size() >= 2U);
+        CHECK(head_bone_it->shapes[1].points.size() ==
+              baked_info.profile.points.size() - baked_info.profile.mouth_index + 1U);
+    }
+}
+
+TEST_CASE(
+    "standard head on character: open curved-collar bust stitches cleanly across body sizes") {
+    scene3d::install_standard_head_source();
+    auto bust_base = std::make_shared<scene3d::FaceBase>(*scene3d::stand_in_base());
+    scene3d::ModelSurface& skin = bust_base->rest.meshes[0].surfaces[0];
+    skin.vertices.clear();
+    skin.indices.clear();
+    skin.weights.clear();
+
+    constexpr int kRings = 16;
+    constexpr int kSegs = 24;
+    for (int r = 0; r < kRings; ++r) {
+        const double t = static_cast<double>(r) / static_cast<double>(kRings - 1);
+        double base_y = 0.0;
+        double rad = 0.06;
+        if (t <= 0.30) {
+            const double u = t / 0.30;
+            base_y = -0.15 + (0.14 * u);
+            rad = 0.16 - (0.10 * u);
+        } else if (t <= 0.50) {
+            const double u = (t - 0.30) / 0.20;
+            base_y = -0.01 + (0.04 * u);
+            rad = 0.060 + (0.005 * u);
+        } else {
+            const double u = (t - 0.50) / 0.50;
+            base_y = 0.03 + (0.20 * u);
+            const slash::Vec2f su = slash::cos_sin(static_cast<float>(u * std::numbers::pi));
+            rad = 0.065 + (0.030 * static_cast<double>(su.y));
+        }
+        for (int s = 0; s < kSegs; ++s) {
+            const auto a = static_cast<float>((2.0 * std::numbers::pi * static_cast<double>(s)) /
+                                              static_cast<double>(kSegs));
+            const slash::Vec2f cs = slash::cos_sin(a);
+            const double y_curve = (r == 0) ? (-0.063 * static_cast<double>(cs.x)) : 0.0;
+            const double y = base_y + y_curve;
+            const double x = rad * static_cast<double>(cs.y);
+            const double z = rad * static_cast<double>(cs.x);
+            slash::render::Vertex3D v{};
+            v.position = {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)};
+            const double len = std::max(1e-6, std::sqrt((x * x) + (z * z)));
+            v.normal = {static_cast<float>(x / len), 0.0F, static_cast<float>(z / len)};
+            v.tangent = {1.0F, 0.0F, 0.0F, 1.0F};
+            v.uv = {static_cast<float>(s) / static_cast<float>(kSegs), static_cast<float>(t)};
+            skin.vertices.push_back(v);
+            scene3d::VertexWeights w{};
+            w.joints = {0, 1, 0, 0};
+            w.weights = {t < 0.45 ? 1.0F : 0.0F, t < 0.45 ? 0.0F : 1.0F, 0.0F, 0.0F};
+            skin.weights.push_back(w);
+        }
+    }
+    for (int r = 0; r + 1 < kRings; ++r) {
+        for (int s = 0; s < kSegs; ++s) {
+            const auto i00 = static_cast<std::uint32_t>((r * kSegs) + s);
+            const auto i01 = static_cast<std::uint32_t>((r * kSegs) + ((s + 1) % kSegs));
+            const auto i10 = static_cast<std::uint32_t>(((r + 1) * kSegs) + s);
+            const auto i11 = static_cast<std::uint32_t>(((r + 1) * kSegs) + ((s + 1) % kSegs));
+            skin.indices.push_back(i00);
+            skin.indices.push_back(i01);
+            skin.indices.push_back(i11);
+            skin.indices.push_back(i00);
+            skin.indices.push_back(i11);
+            skin.indices.push_back(i10);
+        }
+    }
+
+    const auto pick_nearest = [&](float tx, float ty, float tz) -> std::uint32_t {
+        std::uint32_t best = 0;
+        double best_d2 = std::numeric_limits<double>::infinity();
+        for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(skin.vertices.size()); ++i) {
+            const auto& p = skin.vertices[i].position;
+            const auto dx = static_cast<double>(p[0] - tx);
+            const auto dy = static_cast<double>(p[1] - ty);
+            const auto dz = static_cast<double>(p[2] - tz);
+            const double d2 = (dx * dx) + (dy * dy) + (dz * dz);
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                best = i;
+            }
+        }
+        return best;
+    };
+    const std::uint32_t nose_tip_idx = pick_nearest(0.0F, 0.13F, 0.10F);
+    skin.vertices[nose_tip_idx].position[2] = 0.145F;
+    const std::uint32_t nose_base_idx = pick_nearest(0.0F, 0.11F, 0.09F);
+    skin.vertices[nose_base_idx].position[2] = 0.110F;
+    for (std::uint32_t& lm : bust_base->landmarks) {
+        lm = 0;
+    }
+    bust_base->landmarks[landmark_idx("jaw_08")] = pick_nearest(0.0F, 0.04F, 0.08F);
+    bust_base->landmarks[landmark_idx("lip_outer_3")] = pick_nearest(0.0F, 0.09F, 0.09F);
+    bust_base->landmarks[landmark_idx("nose_bridge_3")] = nose_tip_idx;
+    bust_base->landmarks[landmark_idx("nose_base_2")] = nose_base_idx;
+    bust_base->landmarks[landmark_idx("tragus_l")] = pick_nearest(0.08F, 0.12F, 0.0F);
+    bust_base->landmarks[landmark_idx("tragus_r")] = pick_nearest(-0.08F, 0.12F, 0.0F);
+    bust_base->rest.meshes[0].blend_shapes.clear();
+    bust_base->identity.clear();
+    bust_base->expressions.clear();
+    bust_base->region_sliders.clear();
+    bust_base->regions.assign(skin.vertices.size(), scene3d::FaceRegion::Cheeks);
+
+    const std::shared_ptr<const scene3d::FaceBase> const_bust = bust_base;
+    scene3d::set_face_base_source(
+        [const_bust]() -> slash::Result<std::shared_ptr<const scene3d::FaceBase>> {
+            return const_bust;
+        });
+    struct ResetSource {
+        ~ResetSource() { scene3d::set_face_base_source({}); }
+    } reset_source;
+
+    world::CharacterFace std_face;
+    std_face.head = "standard";
+    auto built_head = scene3d::build_standard_head(*bust_base, std_face, no_files());
+    REQUIRE_MESSAGE(built_head.ok(), built_head.error().message);
+    const world::StandardHeadInfo info = scene3d::standard_head_info(built_head.value());
+    CHECK(info.neck_radius >= 0.055F);
+    CHECK(info.neck_radius <= 0.075F);
+    CHECK(info.neck_length >= 0.03F);
+    float max_prof_x = -std::numeric_limits<float>::infinity();
+    for (const slash::Vec2& pt : info.profile.points) {
+        max_prof_x = std::max(max_prof_x, to_float(pt.x));
+    }
+    CHECK(max_prof_x > 0.11F);
+
+    for (const auto& [height, build] :
+         std::array<std::pair<double, double>, 3>{{{1.1, 0.2}, {1.75, 0.5}, {2.1, 0.85}}}) {
+        const std::string text =
+            std::string(R"({"format": 1, "name": "BustBody", "body": {"height": )") +
+            std::to_string(height) + ", \"build\": " + std::to_string(build) +
+            R"(}, "face": {"head": "standard"}})";
+        auto doc = json::parse(text);
+        REQUIRE(doc.ok());
+        auto recipe = world::parse_character(doc.value(), {});
+        REQUIRE(recipe.ok());
+        const world::CharacterMeasures m = world::character_measures(recipe.value(), info);
+        auto model = scene3d::build_character(recipe.value(), no_files());
+        REQUIRE_MESSAGE(model.ok(), model.error().message);
+
+        const std::vector<scene3d::NodePose> rest = scene3d::rest_pose(model.value());
+        const std::vector<world::Affine3D> rest_globals =
+            scene3d::node_globals(model.value(), rest);
+        for (std::size_t i = 0; i < model.value().nodes.size(); ++i) {
+            if (model.value().nodes[i].name == "LeftShoulder" ||
+                model.value().nodes[i].name == "RightShoulder") {
+                CHECK(std::abs(static_cast<double>(rest_globals[i].origin.x)) <
+                      static_cast<double>(m.shoulder_half_width));
+            }
+        }
+        CHECK(max_collar_stitch_gap(model.value(), rest_globals) < 0.0001);
+
+        std::vector<scene3d::NodePose> turned = rest;
+        std::size_t head_node = model.value().nodes.size();
+        for (std::size_t i = 0; i < model.value().nodes.size(); ++i) {
+            if (model.value().nodes[i].name == "Head") {
+                head_node = i;
+                break;
+            }
+        }
+        REQUIRE(head_node < model.value().nodes.size());
+        const float half = 0.5F * (30.0F * std::numbers::pi_v<float> / 180.0F);
+        const slash::Vec2f cs = slash::cos_sin(half);
+        const slash::Quat rot{0.0F, cs.y, 0.0F, cs.x};
+        const slash::Quat r0 = turned[head_node].rotation;
+        turned[head_node].rotation = {
+            (rot.w * r0.x) + (rot.x * r0.w) + (rot.y * r0.z) - (rot.z * r0.y),
+            (rot.w * r0.y) - (rot.x * r0.z) + (rot.y * r0.w) + (rot.z * r0.x),
+            (rot.w * r0.z) + (rot.x * r0.y) - (rot.y * r0.x) + (rot.z * r0.w),
+            (rot.w * r0.w) - (rot.x * r0.x) - (rot.y * r0.y) - (rot.z * r0.z),
+        };
+        const std::vector<world::Affine3D> turned_globals =
+            scene3d::node_globals(model.value(), turned);
+        CHECK(max_collar_stitch_gap(model.value(), turned_globals) < 0.0001);
     }
 }

@@ -25,6 +25,41 @@ namespace slash::world {
 
 namespace {
 
+std::mutex& standard_head_source_mutex() {
+    static std::mutex m;
+    return m;
+}
+
+StandardHeadSource& standard_head_source_slot() {
+    static StandardHeadSource slot;
+    return slot;
+}
+
+}
+
+void set_standard_head_source(StandardHeadSource source) {
+    const std::scoped_lock lock(standard_head_source_mutex());
+    standard_head_source_slot() = std::move(source);
+}
+
+std::optional<StandardHeadInfo> query_standard_head_info(const CharacterFace& face,
+                                                         const FileReader& read) {
+    if (face.head != "standard") {
+        return std::nullopt;
+    }
+    StandardHeadSource source;
+    {
+        const std::scoped_lock lock(standard_head_source_mutex());
+        source = standard_head_source_slot();
+    }
+    if (!source) {
+        return std::nullopt;
+    }
+    return source(face, read);
+}
+
+namespace {
+
 using detail::bone_entity_id;
 using detail::read;
 
@@ -265,10 +300,10 @@ std::vector<float> expression_weights(const Character2D& character,
 }
 
 std::string cutout_key(const CharacterRecipe& recipe, const Character2D& character,
-                       std::span<const float> expressions) {
+                       std::span<const float> expressions, const FileReader& read) {
     std::string key =
         std::to_string(character.pixels_per_meter) + (character.flip_h ? "/flip" : "/plain");
-    for (const CutoutBone& bone : character_cutout(recipe, expressions)) {
+    for (const CutoutBone& bone : character_cutout(recipe, expressions, read)) {
         key += "|" + bone.name;
         for (const CutoutShape& shape : bone.shapes) {
             key += ":" + std::to_string(shape.points.size()) + "," + std::to_string(shape.color.x) +
@@ -307,7 +342,8 @@ void run_character(World& world, entt::entity entity, CutoutState& state) {
         state.warned.erase(entity);
     }
     const std::string key =
-        cutout_key(*recipe.value(), character, expressions) + "@" + character.recipe;
+        cutout_key(*recipe.value(), character, expressions, world.file_reader()) + "@" +
+        character.recipe;
     if (const auto built = state.built.find(entity);
         built != state.built.end() && built->second == key) {
         return;
@@ -316,7 +352,8 @@ void run_character(World& world, entt::entity entity, CutoutState& state) {
     if (!ecs.all_of<Transform2D>(entity)) {
         ecs.emplace<Transform2D>(entity);
     }
-    const std::vector<CutoutBone> bones = character_cutout(*recipe.value(), expressions);
+    const std::vector<CutoutBone> bones =
+        character_cutout(*recipe.value(), expressions, world.file_reader());
     const std::string owner(world.id_of(entity));
     const real_t ppm = character.pixels_per_meter;
     const real_t facing = character.flip_h ? -1.0F : 1.0F;
@@ -404,7 +441,8 @@ void pose_character(World& world, entt::entity entity, CutoutState& state, const
     if (!recipe) {
         return;
     }
-    const std::vector<CutoutBone> bones = character_cutout(*recipe.value());
+    const std::vector<CutoutBone> bones =
+        character_cutout(*recipe.value(), {}, world.file_reader());
     const std::string owner(world.id_of(entity));
     const real_t ppm = character.pixels_per_meter;
     const real_t facing = character.flip_h ? -1.0F : 1.0F;
@@ -653,7 +691,9 @@ Result<CharacterRecipe> parse_character(const json::Value& source, const FileRea
     return recipe;
 }
 
-CharacterMeasures character_measures(const CharacterRecipe& recipe) {
+namespace {
+
+CharacterMeasures character_measures_base(const CharacterRecipe& recipe) {
     const CharacterBody& body = recipe.body;
     const float legs = 0.47F * body.legs;
     const float torso = 0.33F;
@@ -693,6 +733,45 @@ CharacterMeasures character_measures(const CharacterRecipe& recipe) {
     m.calf_radius = 0.032F * heavy * s;
     m.neck_radius = 0.028F * heavy * s;
     return m;
+}
+
+CharacterMeasures apply_standard_head_measures(CharacterMeasures m, const StandardHeadInfo& info) {
+    if (info.height > 0.0F) {
+        m.head_height = info.height;
+    }
+    const float radius = std::max(info.width, info.depth) * 0.5F;
+    if (radius > 0.0F) {
+        m.head_radius = radius;
+    }
+    if (info.neck_radius > 0.0F) {
+        m.neck_radius = std::min(info.neck_radius, m.shoulder_half_width * 0.85F);
+    }
+    if (info.neck_length > 0.0F) {
+        m.head_base = m.shoulder + info.neck_length;
+    }
+    m.top = m.head_base + m.head_height;
+    return m;
+}
+
+}
+
+CharacterMeasures character_measures(const CharacterRecipe& recipe,
+                                     const StandardHeadInfo& head_info) {
+    return apply_standard_head_measures(character_measures_base(recipe), head_info);
+}
+
+CharacterMeasures character_measures(const CharacterRecipe& recipe, const FileReader& read) {
+    CharacterMeasures m = character_measures_base(recipe);
+    if (recipe.face.head == "standard") {
+        if (const auto info = query_standard_head_info(recipe.face, read)) {
+            m = apply_standard_head_measures(m, *info);
+        }
+    }
+    return m;
+}
+
+CharacterMeasures character_measures(const CharacterRecipe& recipe) {
+    return character_measures(recipe, FileReader{});
 }
 
 HeadShape character_head(const CharacterMeasures& measures) {
@@ -769,8 +848,12 @@ float garment_offset(const CharacterRecipe& recipe, std::size_t index) {
 }
 
 std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
-                                         std::span<const float> expressions) {
-    const CharacterMeasures m = character_measures(recipe);
+                                         std::span<const float> expressions,
+                                         const FileReader& read) {
+    const std::optional<StandardHeadInfo> std_info =
+        recipe.face.head == "standard" ? query_standard_head_info(recipe.face, read) : std::nullopt;
+    const CharacterMeasures m =
+        std_info ? character_measures(recipe, *std_info) : character_measures_base(recipe);
     const real_t s = m.scale;
     std::vector<CutoutBone> bones;
     const auto bone = [&](std::string name, int parent, Vec2 position, int z) {
@@ -785,7 +868,13 @@ std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
     const int chest = bone("chest", pelvis, {0.0F, m.waist - m.hip}, 0);
     const int head = bone("head", chest, {0.0F, m.shoulder - m.waist}, 0);
     const real_t neck = m.head_base - m.shoulder;
-    const FaceProfile profile = face_profile(recipe.face, character_head(m), expressions);
+    FaceProfile profile;
+    if (std_info && std_info->profile.points.size() >= 3) {
+        profile = std_info->profile;
+    }
+    if (profile.points.size() < 3) {
+        profile = face_profile(recipe.face, character_head(m), expressions);
+    }
     const Vec2 face_center{0.0F, neck + (m.head_height * 0.5F)};
     const real_t hr = m.head_radius;
     const real_t hh = m.head_height * 0.5F;

@@ -68,12 +68,15 @@
 #include "slash/runtime/plugins.hpp"
 #include "slash/runtime/project.hpp"
 #include "slash/scene3d/blend.hpp"
+#include "slash/scene3d/character.hpp"
+#include "slash/scene3d/face_base.hpp"
 #include "slash/scene3d/gridmap.hpp"
 #include "slash/scene3d/lightmap.hpp"
 #include "slash/scene3d/material.hpp"
 #include "slash/scene3d/pipeline.hpp"
 #include "slash/scene3d/recipe.hpp"
 #include "slash/scene3d/scene3d.hpp"
+#include "slash/scene3d/standard_head.hpp"
 #include "slash/scene3d/voxel_gi.hpp"
 #include "slash/server/attach.hpp"
 #include "slash/server/server.hpp"
@@ -2159,6 +2162,82 @@ int cmd_project(const std::vector<std::string>& args) {
     } else if (json::Value* found = textures.value.find("errors"); found != nullptr) {
         for (json::Value& error : found->as_array()) {
             errors.push_back(std::move(error));
+        }
+    }
+    if (auto listed = slash::platform::list_files(folder,
+                                                  [](std::string_view dir) {
+                                                      return dir != "build/" && dir != ".slash/" &&
+                                                             dir != "storyboard/";
+                                                  });
+        listed) {
+        const slash::world::FileReader reader = slash::runtime::folder_reader(folder);
+        const slash::scene3d::ModelReader model_reader = [&reader](std::string_view p) {
+            return reader(p);
+        };
+        std::shared_ptr<const slash::scene3d::FaceBase> validate_base;
+        const auto get_validate_base = [&]() -> std::shared_ptr<const slash::scene3d::FaceBase> {
+            if (!validate_base) {
+                auto loaded = slash::scene3d::face_base(false);
+                validate_base =
+                    loaded ? std::move(loaded).value() : slash::scene3d::stand_in_base();
+            }
+            return validate_base;
+        };
+        for (const std::string& file : listed.value()) {
+            if (!slash::world::is_face_path(file) && !slash::world::is_character_path(file)) {
+                continue;
+            }
+            auto text = reader(file);
+            if (!text) {
+                errors.push_back(problem_item(file, "", text.error().message));
+                continue;
+            }
+            auto parsed = json::parse(text.value());
+            if (!parsed) {
+                errors.push_back(problem_item(file, "", parsed.error().message));
+                continue;
+            }
+            if (slash::world::is_face_path(file)) {
+                const auto problems = slash::world::validate_face(parsed.value());
+                for (const json::ValidationError& problem : problems) {
+                    errors.push_back(problem_item(file, problem.path, problem.message));
+                }
+                if (problems.empty()) {
+                    auto face = slash::world::parse_face(parsed.value(), reader);
+                    if (!face) {
+                        errors.push_back(problem_item(file, "", face.error().message));
+                    } else if (face.value().head == "standard") {
+                        auto built =
+                            face.value().baked.empty()
+                                ? slash::scene3d::build_standard_head(*get_validate_base(),
+                                                                      face.value(), model_reader)
+                                : slash::scene3d::resolve_standard_head(face.value(), model_reader);
+                        if (!built) {
+                            errors.push_back(problem_item(file, "", built.error().message));
+                        }
+                    }
+                }
+            } else {
+                const auto problems =
+                    slash::scene3d::check_character_model(text.value(), model_reader);
+                for (const json::ValidationError& problem : problems) {
+                    errors.push_back(problem_item(file, problem.path, problem.message));
+                }
+                if (problems.empty()) {
+                    auto recipe = slash::world::parse_character(parsed.value(), reader);
+                    if (recipe && recipe.value().face.head == "standard") {
+                        auto built =
+                            recipe.value().face.baked.empty()
+                                ? slash::scene3d::build_standard_head(
+                                      *get_validate_base(), recipe.value().face, model_reader)
+                                : slash::scene3d::resolve_standard_head(recipe.value().face,
+                                                                        model_reader);
+                        if (!built) {
+                            errors.push_back(problem_item(file, "/face", built.error().message));
+                        }
+                    }
+                }
+            }
         }
     }
     result["valid"] = errors.empty();

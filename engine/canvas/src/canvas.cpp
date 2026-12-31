@@ -20,6 +20,7 @@
 #include "slash/scene3d/grains.hpp"
 #include "slash/scene3d/gridmap.hpp"
 #include "slash/scene3d/particles.hpp"
+#include "slash/scene3d/standard_head.hpp"
 #include "slash/scene3d/streaming.hpp"
 #include "slash/scene3d/terrain.hpp"
 #include "slash/ui/ui.hpp"
@@ -617,6 +618,7 @@ void add_systems(world::World& world, asset::Assets& assets) {
 }
 
 void install(world::World& world, asset::Assets& assets) {
+    scene3d::install_standard_head_source();
     asset::attach(world.ecs(), assets);
     add_asset_types(assets);
     add_systems(world, assets);

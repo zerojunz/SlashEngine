@@ -1666,7 +1666,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
                 - [x] Face data: `data.install`, FBX blend shapes, sparse morph targets, the stand-in head
                 - [x] The joined base head: solvers, closest points, cut and bridge, cache
                 - [x] The standard head and its layers: identity, regions, drags, sculpt, `face.inspect`
-                - [ ] Standard heads on characters and in exports
+                - [x] Standard heads on characters and in exports
                 - [ ] Scan fitting: `face.fit`
                 - [ ] Learning and review: `face.learn`, `face.review`
                 - [ ] Skin: two lobes, Burley scattering, cavity and pore detail in both renderers

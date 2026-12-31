@@ -7,6 +7,7 @@
 #include "slash/scene3d/humanoid.hpp"
 #include "slash/scene3d/primitive.hpp"
 #include "slash/scene3d/skeleton.hpp"
+#include "slash/scene3d/standard_head.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/tree3d.hpp"
 
@@ -15,6 +16,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <map>
+#include <numbers>
+#include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -131,7 +137,118 @@ real_t palm_half_width(const CharacterMeasures& m) {
     return m.forearm_radius * 1.1F;
 }
 
-std::vector<Bone> skeleton(const CharacterMeasures& m, const world::CharacterFace& face) {
+struct StandardHeadPlacement {
+    Vec3 offset;
+    Vec3 neck;
+    Vec3 head;
+    Vec3 jaw;
+    Vec3 left_eye;
+    Vec3 right_eye;
+    real_t mouth_y = 0.0F;
+};
+
+std::optional<std::size_t> standard_landmark_idx(std::string_view name) {
+    const auto& names = world::standard_landmark_names();
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        if (names[i] == name) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<Vec3> surface_centroid(const ModelSurface& surf) {
+    if (surf.vertices.empty()) {
+        return std::nullopt;
+    }
+    double sx = 0.0;
+    double sy = 0.0;
+    double sz = 0.0;
+    for (const render::Vertex3D& v : surf.vertices) {
+        sx += static_cast<double>(v.position[0]);
+        sy += static_cast<double>(v.position[1]);
+        sz += static_cast<double>(v.position[2]);
+    }
+    const double inv = 1.0 / static_cast<double>(surf.vertices.size());
+    return Vec3{static_cast<real_t>(sx * inv), static_cast<real_t>(sy * inv),
+                static_cast<real_t>(sz * inv)};
+}
+
+StandardHeadPlacement compute_standard_head_placement(const StandardHead& head,
+                                                      const CharacterMeasures& m) {
+    StandardHeadPlacement out;
+    const ModelSurface& skin = head.model.meshes[0].surfaces[0];
+    const Vec3 collar = standard_head_collar_center(head);
+    out.offset = {-collar.x, static_cast<real_t>(m.shoulder) - collar.y, -collar.z};
+    out.neck = {0.0F, m.shoulder, 0.0F};
+
+    const auto eye_l_c = head.model.meshes[0].surfaces.size() > 1
+                             ? surface_centroid(head.model.meshes[0].surfaces[1])
+                             : std::nullopt;
+    const auto eye_r_c = head.model.meshes[0].surfaces.size() > 2
+                             ? surface_centroid(head.model.meshes[0].surfaces[2])
+                             : std::nullopt;
+    const real_t default_eye_y = m.head_base + (m.head_height * 0.52F);
+    out.left_eye = eye_l_c ? (*eye_l_c + out.offset)
+                           : Vec3{m.head_radius * 0.35F, default_eye_y, m.head_radius * 0.72F};
+    out.right_eye = eye_r_c ? (*eye_r_c + out.offset)
+                            : Vec3{-m.head_radius * 0.35F, default_eye_y, m.head_radius * 0.72F};
+
+    std::optional<Vec3> tragus_mid;
+    const auto tl = standard_landmark_idx("tragus_l");
+    const auto tr = standard_landmark_idx("tragus_r");
+    if (tl && tr && *tl < head.landmarks.size() && *tr < head.landmarks.size() &&
+        head.landmarks[*tl] < skin.vertices.size() && head.landmarks[*tr] < skin.vertices.size()) {
+        const auto& pl = skin.vertices[head.landmarks[*tl]].position;
+        const auto& pr = skin.vertices[head.landmarks[*tr]].position;
+        tragus_mid = Vec3{static_cast<real_t>(
+                              0.5 * (static_cast<double>(pl[0]) + static_cast<double>(pr[0]))),
+                          static_cast<real_t>(
+                              0.5 * (static_cast<double>(pl[1]) + static_cast<double>(pr[1]))),
+                          static_cast<real_t>(
+                              0.5 * (static_cast<double>(pl[2]) + static_cast<double>(pr[2])))} +
+                     out.offset;
+    }
+
+    std::optional<Vec3> baked_head;
+    std::optional<Vec3> baked_jaw;
+    if (!tragus_mid && !head.model.nodes.empty()) {
+        const std::vector<Affine3D> globals = node_globals(head.model, rest_pose(head.model));
+        for (std::size_t i = 0; i < head.model.nodes.size() && i < globals.size(); ++i) {
+            if (head.model.nodes[i].name == "Head") {
+                baked_head = globals[i].origin + out.offset;
+            } else if (head.model.nodes[i].name == "Jaw") {
+                baked_jaw = globals[i].origin + out.offset;
+            }
+        }
+    }
+
+    if (tragus_mid) {
+        out.jaw = *tragus_mid;
+        out.head = {tragus_mid->x, std::max<real_t>(m.shoulder + 0.015F, tragus_mid->y - 0.025F),
+                    tragus_mid->z};
+    } else if (baked_head || baked_jaw) {
+        const Vec3 fallback_jaw{0.0F, m.head_base + (m.head_height * 0.45F), 0.0F};
+        out.jaw = baked_jaw.value_or(baked_head ? (*baked_head + Vec3{0.0F, 0.025F, 0.0F})
+                                                : fallback_jaw);
+        out.head = baked_head.value_or(
+            Vec3{out.jaw.x, std::max<real_t>(m.shoulder + 0.015F, out.jaw.y - 0.025F), out.jaw.z});
+    } else {
+        out.jaw = {0.0F, m.head_base + (m.head_height * 0.45F), 0.0F};
+        out.head = {0.0F, std::max<real_t>(m.shoulder + 0.015F, out.jaw.y - 0.025F), 0.0F};
+    }
+
+    out.mouth_y = m.head_base + (m.head_height * 0.30F);
+    if (const auto lip = standard_landmark_idx("lip_outer_3");
+        lip && *lip < head.landmarks.size() && head.landmarks[*lip] < skin.vertices.size()) {
+        out.mouth_y =
+            static_cast<real_t>(skin.vertices[head.landmarks[*lip]].position[1]) + out.offset.y;
+    }
+    return out;
+}
+
+std::vector<Bone> skeleton(const CharacterMeasures& m, const world::CharacterFace& face,
+                           const StandardHeadPlacement* standard = nullptr) {
     const std::span<const ProfileBone> profile = humanoid_profile();
     std::vector<Bone> bones(profile.size());
     std::vector<bool> aimed(profile.size(), false);
@@ -153,10 +270,19 @@ std::vector<Bone> skeleton(const CharacterMeasures& m, const world::CharacterFac
     bone("Spine").head = {0.0F, m.waist, 0.0F};
     bone("Chest").head = {0.0F, m.chest, 0.0F};
     bone("UpperChest").head = {0.0F, m.chest + ((m.shoulder - m.chest) * 0.5F), 0.0F};
-    bone("Neck").head = {0.0F, m.shoulder, 0.0F};
-    bone("Head").head = {0.0F, base, 0.0F};
-    bone("Jaw").head = {0.0F, base + (hh * 0.42F), hr * 0.1F};
-    const world::FaceEyes eyes = world::face_eyes(face, world::character_head(m));
+    if (standard != nullptr) {
+        bone("Neck").head = standard->neck;
+        bone("Head").head = standard->head;
+        bone("Jaw").head = standard->jaw;
+    } else {
+        bone("Neck").head = {0.0F, m.shoulder, 0.0F};
+        bone("Head").head = {0.0F, base, 0.0F};
+        bone("Jaw").head = {0.0F, base + (hh * 0.42F), hr * 0.1F};
+    }
+    const world::FaceEyes eyes =
+        standard != nullptr
+            ? world::FaceEyes{.left = standard->left_eye, .right = standard->right_eye}
+            : world::face_eyes(face, world::character_head(m));
     const Vec2 out = cos_sin(world::kRestArmOut);
     for (const std::string_view side_name : kSides) {
         const real_t side = side_sign(side_name);
@@ -503,6 +629,455 @@ MeshData head_part(const world::SculptedHead& head, Keep keep, real_t grow = 0.0
         }
     }
     return out;
+}
+
+struct CollarNode {
+    Vec3 pos;
+    std::vector<std::uint32_t> skin_vertices;
+};
+
+using WeldKey = std::array<std::int64_t, 3>;
+
+WeldKey weld_key(const std::array<float, 3>& p) {
+    return {std::llround(static_cast<double>(p[0]) * 10000.0),
+            std::llround(static_cast<double>(p[1]) * 10000.0),
+            std::llround(static_cast<double>(p[2]) * 10000.0)};
+}
+
+std::vector<CollarNode> extract_collar_ring(const ModelSurface& skin) {
+    std::map<WeldKey, std::size_t> key_to_weld;
+    std::vector<std::vector<std::uint32_t>> weld_members;
+    std::vector<Vec3> weld_pos;
+    std::vector<std::size_t> vert_to_weld(skin.vertices.size(), 0);
+    for (std::size_t i = 0; i < skin.vertices.size(); ++i) {
+        const WeldKey k = weld_key(skin.vertices[i].position);
+        const auto [it, inserted] = key_to_weld.emplace(k, weld_members.size());
+        if (inserted) {
+            weld_members.emplace_back();
+            weld_pos.push_back({static_cast<real_t>(skin.vertices[i].position[0]),
+                                static_cast<real_t>(skin.vertices[i].position[1]),
+                                static_cast<real_t>(skin.vertices[i].position[2])});
+        }
+        vert_to_weld[i] = it->second;
+        weld_members[it->second].push_back(static_cast<std::uint32_t>(i));
+    }
+
+    std::map<std::pair<std::size_t, std::size_t>, int> edge_counts;
+    for (std::size_t t = 0; t + 2 < skin.indices.size(); t += 3) {
+        const std::array<std::size_t, 3> tri = {
+            vert_to_weld[skin.indices[t]],
+            vert_to_weld[skin.indices[t + 1]],
+            vert_to_weld[skin.indices[t + 2]],
+        };
+        if (tri[0] == tri[1] || tri[1] == tri[2] || tri[2] == tri[0]) {
+            continue;
+        }
+        for (int e = 0; e < 3; ++e) {
+            ++edge_counts[{tri[static_cast<std::size_t>(e)],
+                           tri[static_cast<std::size_t>((e + 1) % 3)]}];
+        }
+    }
+
+    std::map<std::size_t, std::vector<std::size_t>> boundary_next;
+    for (const auto& [edge, count] : edge_counts) {
+        if (count == 1 && !edge_counts.contains({edge.second, edge.first})) {
+            boundary_next[edge.first].push_back(edge.second);
+        }
+    }
+
+    std::set<std::pair<std::size_t, std::size_t>> visited;
+    std::vector<std::size_t> best_loop;
+    double best_avg_y = std::numeric_limits<double>::infinity();
+    for (const auto& [start, nexts] : boundary_next) {
+        for (const std::size_t first_next : nexts) {
+            if (visited.contains({start, first_next})) {
+                continue;
+            }
+            std::vector<std::size_t> loop;
+            std::size_t curr = start;
+            std::size_t nxt = first_next;
+            std::set<std::size_t> in_loop;
+            bool closed = false;
+            for (std::size_t step = 0; step <= boundary_next.size() + 2; ++step) {
+                visited.insert({curr, nxt});
+                loop.push_back(curr);
+                in_loop.insert(curr);
+                if (nxt == start) {
+                    closed = true;
+                    break;
+                }
+                if (in_loop.contains(nxt)) {
+                    break;
+                }
+                const auto it = boundary_next.find(nxt);
+                if (it == boundary_next.end() || it->second.empty()) {
+                    break;
+                }
+                std::size_t chosen = it->second.front();
+                for (const std::size_t cand : it->second) {
+                    if (!visited.contains({nxt, cand})) {
+                        chosen = cand;
+                        break;
+                    }
+                }
+                curr = nxt;
+                nxt = chosen;
+            }
+            if (!closed || loop.size() < 8) {
+                continue;
+            }
+            double cx = 0.0;
+            double cy = 0.0;
+            double cz = 0.0;
+            for (const std::size_t w : loop) {
+                cx += static_cast<double>(weld_pos[w].x);
+                cy += static_cast<double>(weld_pos[w].y);
+                cz += static_cast<double>(weld_pos[w].z);
+            }
+            const double inv = 1.0 / static_cast<double>(loop.size());
+            cx *= inv;
+            cy *= inv;
+            cz *= inv;
+            unsigned quads = 0;
+            for (const std::size_t w : loop) {
+                const double dx = static_cast<double>(weld_pos[w].x) - cx;
+                const double dz = static_cast<double>(weld_pos[w].z) - cz;
+                const unsigned q = (dx >= 0.0 ? 0U : 1U) | (dz >= 0.0 ? 0U : 2U);
+                quads |= (1U << q);
+            }
+            if (quads == 0xFU && cy < best_avg_y) {
+                best_avg_y = cy;
+                best_loop = std::move(loop);
+            }
+        }
+    }
+
+    std::vector<CollarNode> ring;
+    if (!best_loop.empty()) {
+        ring.reserve(best_loop.size());
+        for (const std::size_t w : best_loop) {
+            ring.push_back({.pos = weld_pos[w], .skin_vertices = weld_members[w]});
+        }
+    } else {
+        float min_y = std::numeric_limits<float>::infinity();
+        for (const render::Vertex3D& v : skin.vertices) {
+            min_y = std::min(min_y, v.position[1]);
+        }
+        double cx = 0.0;
+        double cz = 0.0;
+        std::size_t cnt = 0;
+        for (const render::Vertex3D& v : skin.vertices) {
+            if (v.position[1] <= min_y + 0.02F) {
+                cx += static_cast<double>(v.position[0]);
+                cz += static_cast<double>(v.position[2]);
+                ++cnt;
+            }
+        }
+        if (cnt > 0) {
+            cx /= static_cast<double>(cnt);
+            cz /= static_cast<double>(cnt);
+        }
+        constexpr std::size_t kBins = 32;
+        std::array<std::optional<std::size_t>, kBins> bins;
+        std::array<double, kBins> bin_y{};
+        bin_y.fill(std::numeric_limits<double>::infinity());
+        for (const float band : {0.015F, 0.030F, 0.050F}) {
+            std::size_t filled = 0;
+            for (std::size_t w = 0; w < weld_pos.size(); ++w) {
+                if (static_cast<double>(weld_pos[w].y) > static_cast<double>(min_y + band)) {
+                    continue;
+                }
+                const double dx = static_cast<double>(weld_pos[w].x) - cx;
+                const double dz = static_cast<double>(weld_pos[w].z) - cz;
+                if ((dx * dx) + (dz * dz) < 0.008 * 0.008) {
+                    continue;
+                }
+                const float angle = slash::atan2(static_cast<float>(dz), static_cast<float>(dx));
+                const float norm =
+                    (angle + std::numbers::pi_v<float>) / (2.0F * std::numbers::pi_v<float>);
+                const auto bin = static_cast<std::size_t>(
+                    std::clamp<int>(static_cast<int>(std::floor(norm * static_cast<float>(kBins))),
+                                    0, static_cast<int>(kBins) - 1));
+                if (static_cast<double>(weld_pos[w].y) < bin_y[bin]) {
+                    if (!bins[bin]) {
+                        ++filled;
+                    }
+                    bins[bin] = w;
+                    bin_y[bin] = static_cast<double>(weld_pos[w].y);
+                }
+            }
+            if (filled >= 12) {
+                break;
+            }
+        }
+        for (const auto& b : bins) {
+            if (b) {
+                ring.push_back({.pos = weld_pos[*b], .skin_vertices = weld_members[*b]});
+            }
+        }
+    }
+
+    if (ring.size() >= 3) {
+        double cx = 0.0;
+        double cz = 0.0;
+        for (const CollarNode& n : ring) {
+            cx += static_cast<double>(n.pos.x);
+            cz += static_cast<double>(n.pos.z);
+        }
+        cx /= static_cast<double>(ring.size());
+        cz /= static_cast<double>(ring.size());
+        double signed_area = 0.0;
+        for (std::size_t i = 0; i < ring.size(); ++i) {
+            const Vec3& a = ring[i].pos;
+            const Vec3& b = ring[(i + 1) % ring.size()].pos;
+            signed_area += ((static_cast<double>(a.x) - cx) * (static_cast<double>(b.z) - cz)) -
+                           ((static_cast<double>(b.x) - cx) * (static_cast<double>(a.z) - cz));
+        }
+        if (signed_area < 0.0) {
+            std::ranges::reverse(ring);
+        }
+    }
+    return ring;
+}
+
+void join_rings(const std::vector<Vec3>& body_ring, const std::vector<Vec3>& bust_ring,
+                const std::vector<VertexWeights>& body_weights,
+                const std::vector<VertexWeights>& bust_weights, int skin_material, Builder& out) {
+    const std::size_t n = bust_ring.size();
+    if (n < 3 || body_ring.size() != n || body_weights.size() != n || bust_weights.size() != n) {
+        return;
+    }
+    MeshData strip;
+    strip.vertices.reserve(n * 2);
+    strip.indices.reserve(n * 6);
+
+    double cx = 0.0;
+    double cz = 0.0;
+    for (const Vec3& p : bust_ring) {
+        cx += static_cast<double>(p.x);
+        cz += static_cast<double>(p.z);
+    }
+    cx /= static_cast<double>(n);
+    cz /= static_cast<double>(n);
+
+    const auto make_v = [&](Vec3 p, float u, float v) {
+        const Vec3 radial = rig::normalized(
+            Vec3{p.x - static_cast<real_t>(cx), 0.0F, p.z - static_cast<real_t>(cz)});
+        const Vec3 tangent = rig::normalized(cross({0.0F, 1.0F, 0.0F}, radial));
+        render::Vertex3D vert{};
+        vert.position = {to_float(p.x), to_float(p.y), to_float(p.z)};
+        vert.normal = {to_float(radial.x), to_float(radial.y), to_float(radial.z)};
+        vert.tangent = {to_float(tangent.x), to_float(tangent.y), to_float(tangent.z), 1.0F};
+        vert.uv = {u, v};
+        return vert;
+    };
+
+    for (std::size_t i = 0; i < n; ++i) {
+        const float u = static_cast<float>(i) / static_cast<float>(n);
+        strip.vertices.push_back(make_v(body_ring[i], u, 0.0F));
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        const float u = static_cast<float>(i) / static_cast<float>(n);
+        strip.vertices.push_back(make_v(bust_ring[i], u, 1.0F));
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto next = (i + 1) % n;
+        const auto b0 = static_cast<std::uint32_t>(i);
+        const auto b1 = static_cast<std::uint32_t>(next);
+        const auto t0 = static_cast<std::uint32_t>(n + i);
+        const auto t1 = static_cast<std::uint32_t>(n + next);
+        strip.indices.insert(strip.indices.end(), {b0, t0, t1, b0, t1, b1});
+    }
+
+    out.add(strip, Affine3D{}, skin_material, WeighEach([&](std::size_t v, Vec3) {
+                return v < n ? body_weights[v] : bust_weights[v - n];
+            }));
+}
+
+void add_standard_head(const StandardHead& head, const StandardHeadPlacement& place,
+                       const Body& body, int body_skin_material) {
+    const CharacterMeasures& m = body.m;
+    Builder& out = body.out;
+    const ModelMesh& src_mesh = head.model.meshes[0];
+
+    const auto image_base = static_cast<int>(out.model.images.size());
+    out.model.images.insert(out.model.images.end(), head.model.images.begin(),
+                            head.model.images.end());
+
+    std::vector<int> material_map;
+    material_map.reserve(head.model.materials.size());
+    for (const ModelMaterial& mat : head.model.materials) {
+        ModelMaterial copy = mat;
+        for (int* img : {&copy.albedo_image, &copy.metallic_image, &copy.roughness_image,
+                         &copy.normal_image, &copy.emission_image}) {
+            if (*img >= 0) {
+                *img += image_base;
+            }
+        }
+        if (std::ranges::any_of(out.model.materials, [&](const ModelMaterial& existing) {
+                return existing.name == copy.name;
+            })) {
+            copy.name = "head_" + copy.name;
+            for (int n = 2; std::ranges::any_of(
+                     out.model.materials,
+                     [&](const ModelMaterial& existing) { return existing.name == copy.name; });
+                 ++n) {
+                copy.name = "head_" + mat.name + "_" + std::to_string(n);
+            }
+        }
+        out.model.materials.push_back(std::move(copy));
+        out.surface_of.push_back(-1);
+        material_map.push_back(static_cast<int>(out.model.materials.size()) - 1);
+    }
+
+    if (!src_mesh.blend_shapes.empty()) {
+        std::vector<std::string_view> names;
+        names.reserve(src_mesh.blend_shapes.size());
+        for (const std::string& name : src_mesh.blend_shapes) {
+            names.emplace_back(name);
+        }
+        out.set_blend_shapes(names);
+    }
+
+    const std::size_t neck_bone = body.bone("Neck");
+    const std::size_t head_bone = body.bone("Head");
+    const std::size_t jaw_bone = body.bone("Jaw");
+    const std::size_t left_eye_bone = body.bone("LeftEye");
+    const std::size_t right_eye_bone = body.bone("RightEye");
+
+    std::vector<std::uint16_t> joint_remap;
+    if (!head.model.skins.empty()) {
+        const ModelSkin& src_skin = head.model.skins[0];
+        joint_remap.reserve(src_skin.joints.size());
+        for (const std::size_t node_idx : src_skin.joints) {
+            const std::string_view name = node_idx < head.model.nodes.size()
+                                              ? std::string_view(head.model.nodes[node_idx].name)
+                                              : std::string_view{};
+            if (name == "Neck") {
+                joint_remap.push_back(static_cast<std::uint16_t>(neck_bone));
+            } else if (name == "Jaw") {
+                joint_remap.push_back(static_cast<std::uint16_t>(jaw_bone));
+            } else if (name == "LeftEye") {
+                joint_remap.push_back(static_cast<std::uint16_t>(left_eye_bone));
+            } else if (name == "RightEye") {
+                joint_remap.push_back(static_cast<std::uint16_t>(right_eye_bone));
+            } else {
+                joint_remap.push_back(static_cast<std::uint16_t>(head_bone));
+            }
+        }
+    }
+
+    const std::size_t first_head_surface = out.body.surfaces.size();
+    for (std::size_t s = 0; s < src_mesh.surfaces.size(); ++s) {
+        const ModelSurface& src = src_mesh.surfaces[s];
+        ModelSurface dst;
+        dst.material =
+            (src.material >= 0 && static_cast<std::size_t>(src.material) < material_map.size())
+                ? material_map[static_cast<std::size_t>(src.material)]
+                : body_skin_material;
+        dst.vertices = src.vertices;
+        dst.indices = src.indices;
+        dst.blend_shapes = src.blend_shapes;
+        for (render::Vertex3D& v : dst.vertices) {
+            v.position[0] += to_float(place.offset.x);
+            v.position[1] += to_float(place.offset.y);
+            v.position[2] += to_float(place.offset.z);
+        }
+
+        dst.weights.reserve(dst.vertices.size());
+        const bool has_src_weights =
+            src.weights.size() == src.vertices.size() && !joint_remap.empty();
+        for (std::size_t i = 0; i < dst.vertices.size(); ++i) {
+            if (has_src_weights) {
+                VertexWeights w = src.weights[i];
+                for (std::size_t k = 0; k < w.joints.size(); ++k) {
+                    if (w.weights[k] > 0.0F && w.joints[k] < joint_remap.size()) {
+                        w.joints[k] = joint_remap[w.joints[k]];
+                    }
+                }
+                dst.weights.push_back(w);
+            } else if (s == 1) {
+                dst.weights.push_back(one_joint(left_eye_bone));
+            } else if (s == 2) {
+                dst.weights.push_back(one_joint(right_eye_bone));
+            } else if (s == 4 || s == 6) {
+                dst.weights.push_back(one_joint(jaw_bone));
+            } else if (s == 0) {
+                const Vec3 p{static_cast<real_t>(dst.vertices[i].position[0]),
+                             static_cast<real_t>(dst.vertices[i].position[1]),
+                             static_cast<real_t>(dst.vertices[i].position[2])};
+                const auto to_head =
+                    static_cast<float>(ramp(place.neck.y + 0.005F, place.head.y + 0.01F, p.y));
+                VertexWeights w = blend_joints(neck_bone, head_bone, to_head);
+                const auto jaw_share =
+                    static_cast<float>((1.0F - ramp(place.mouth_y - (m.head_height * 0.02F),
+                                                    place.mouth_y + (m.head_height * 0.01F), p.y)) *
+                                       ramp(0.0F, m.head_radius * 0.5F, p.z) *
+                                       ramp(place.neck.y + 0.02F, place.head.y, p.y));
+                if (jaw_share > 0.0F) {
+                    w = mix_weights(w, one_joint(jaw_bone), jaw_share);
+                }
+                dst.weights.push_back(w);
+            } else {
+                dst.weights.push_back(one_joint(head_bone));
+            }
+        }
+        out.body.surfaces.push_back(std::move(dst));
+    }
+
+    if (first_head_surface < out.body.surfaces.size()) {
+        ModelSurface& placed_skin = out.body.surfaces[first_head_surface];
+        const std::vector<CollarNode> collar = extract_collar_ring(placed_skin);
+        if (collar.size() >= 3) {
+            std::vector<Vec3> bust_ring;
+            std::vector<Vec3> body_ring;
+            std::vector<VertexWeights> bust_w;
+            std::vector<VertexWeights> body_w;
+            bust_ring.reserve(collar.size());
+            body_ring.reserve(collar.size());
+            bust_w.reserve(collar.size());
+            body_w.reserve(collar.size());
+
+            double cx = 0.0;
+            double cz = 0.0;
+            for (const CollarNode& node : collar) {
+                cx += static_cast<double>(node.pos.x);
+                cz += static_cast<double>(node.pos.z);
+            }
+            cx /= static_cast<double>(collar.size());
+            cz /= static_cast<double>(collar.size());
+
+            const real_t drop = 0.025F * m.scale;
+            for (const CollarNode& node : collar) {
+                const VertexWeights torso_w = body.trunk_at(node.pos.y);
+                const VertexWeights head_w = placed_skin.weights[node.skin_vertices.front()];
+                const VertexWeights seam_w = mix_weights(torso_w, head_w, 0.5F);
+                for (const std::uint32_t sv : node.skin_vertices) {
+                    placed_skin.weights[sv] = seam_w;
+                }
+                bust_ring.push_back(node.pos);
+                bust_w.push_back(seam_w);
+
+                const double dx = static_cast<double>(node.pos.x) - cx;
+                const double dz = static_cast<double>(node.pos.z) - cz;
+                const double r = std::sqrt((dx * dx) + (dz * dz));
+                const double ux = r > 1e-6 ? dx / r : 1.0;
+                const double uz = r > 1e-6 ? dz / r : 0.0;
+                const double hi_x = std::max(0.01, static_cast<double>(m.chest_half_width * 0.92F));
+                const double hi_z = std::max(0.01, static_cast<double>(m.chest_depth * 0.92F));
+                const double lo_x = std::min(static_cast<double>(m.neck_radius * 0.75F), hi_x);
+                const double lo_z = std::min(static_cast<double>(m.neck_radius * 0.75F), hi_z);
+                const double rx = std::clamp(r * 1.04, lo_x, hi_x);
+                const double rz = std::clamp(r * 1.04, lo_z, hi_z);
+                const real_t bot_y = std::max<real_t>(
+                    m.waist, node.pos.y - std::max<real_t>(0.015F * m.scale, drop));
+                const Vec3 bot{static_cast<real_t>(ux * rx), bot_y, static_cast<real_t>(uz * rz)};
+                body_ring.push_back(bot);
+                body_w.push_back(body.trunk_at(bot.y));
+            }
+            join_rings(body_ring, bust_ring, body_w, bust_w, body_skin_material, out);
+        }
+    }
 }
 
 void add_face(const CharacterRecipe& recipe, const Body& body, int skin) {
@@ -1173,8 +1748,24 @@ Result<Model> build_character(const CharacterRecipe& recipe, const ModelReader& 
         return make_error(ErrorCode::InvalidArgument,
                           "a character's forms are skeleton and muscles, not " + std::string(form));
     }
-    const CharacterMeasures m = world::character_measures(recipe);
-    const std::vector<Bone> bones = skeleton(m, recipe.face);
+    std::optional<StandardHead> standard_head;
+    std::optional<world::StandardHeadInfo> head_info;
+    if (recipe.face.head == "standard") {
+        auto resolved = resolve_standard_head(recipe.face, read);
+        if (!resolved) {
+            return resolved.error();
+        }
+        head_info = standard_head_info(resolved.value());
+        standard_head = std::move(resolved).value();
+    }
+    const CharacterMeasures m = head_info ? world::character_measures(recipe, *head_info)
+                                          : world::character_measures(recipe);
+    const std::optional<StandardHeadPlacement> standard_placement =
+        standard_head ? std::optional<StandardHeadPlacement>(
+                            compute_standard_head_placement(*standard_head, m))
+                      : std::nullopt;
+    const std::vector<Bone> bones =
+        skeleton(m, recipe.face, standard_placement ? &*standard_placement : nullptr);
     Builder out;
     const auto global_of = [&](std::size_t i) {
         Affine3D global = bones[i].turn;
@@ -1225,7 +1816,10 @@ Result<Model> build_character(const CharacterRecipe& recipe, const ModelReader& 
                     form == "muscles");
         return finish(out, recipe);
     }
-    const Body body{m, bones, out, world::face_mouth(recipe.face, world::character_head(m))};
+    const real_t mouth_line = standard_placement
+                                  ? standard_placement->mouth_y
+                                  : world::face_mouth(recipe.face, world::character_head(m));
+    const Body body{m, bones, out, mouth_line};
     const int skin_material = out.material("skin", recipe.body.skin, 0.6F, 0.0F);
     body.torso(0.0F, skin_material);
     body.pelvis(0.0F, skin_material);
@@ -1235,7 +1829,11 @@ Result<Model> build_character(const CharacterRecipe& recipe, const ModelReader& 
     for (const Region region : {Region::UpperLegs, Region::LowerLegs, Region::Feet}) {
         body.legs(region, 0.0F, 0.0F, 1.0F, skin_material);
     }
-    add_face(recipe, body, skin_material);
+    if (standard_head && standard_placement) {
+        add_standard_head(*standard_head, *standard_placement, body, skin_material);
+    } else {
+        add_face(recipe, body, skin_material);
+    }
     add_hair(recipe, body);
     for (std::size_t i = 0; i < recipe.clothing.size(); ++i) {
         add_garment(recipe, i, body);
