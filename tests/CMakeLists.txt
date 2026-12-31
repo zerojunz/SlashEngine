@@ -108,6 +108,7 @@ add_executable(slash_tests
     test_expression.cpp
     test_face_base.cpp
     test_face_data.cpp
+    test_face_join.cpp
     test_fixed_step.cpp
     test_forward_post.cpp
     test_fsr2.cpp
@@ -137,6 +138,7 @@ add_executable(slash_tests
     test_json.cpp
     test_json_schema.cpp
     test_l10n.cpp
+    test_linear.cpp
     test_latency.cpp
     test_aseprite.cpp
     test_sprite_sheet.cpp
@@ -291,6 +293,7 @@ add_executable(slash_tests
     test_mesh_blend.cpp
     test_mesh_blend_world.cpp
     test_subsurface.cpp
+    test_surface_tree.cpp
     test_storyboard.cpp
     test_style.cpp
     test_syntax_highlighter.cpp

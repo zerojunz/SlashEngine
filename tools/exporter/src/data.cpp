@@ -5,11 +5,31 @@
 #include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <process.h>
+#include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
 
 namespace slash::exporter::detail {
 
@@ -24,6 +44,89 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr std::string_view kMarker = ".slash-installed";
+
+std::mutex& data_publish_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+class DataPublishLock {
+public:
+    DataPublishLock() = default;
+    DataPublishLock(const DataPublishLock&) = delete;
+    DataPublishLock& operator=(const DataPublishLock&) = delete;
+    DataPublishLock(DataPublishLock&&) = delete;
+    DataPublishLock& operator=(DataPublishLock&&) = delete;
+
+    ~DataPublishLock() { release(); }
+
+    Result<void> acquire(const fs::path& lock_path) {
+        in_proc_ = std::unique_lock<std::mutex>(data_publish_mutex());
+#ifdef _WIN32
+        handle_ = CreateFileW(lock_path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle_ == INVALID_HANDLE_VALUE) {
+            in_proc_.unlock();
+            return make_error(ErrorCode::PlatformFailure,
+                              "could not open lock file " + lock_path.string());
+        }
+        OVERLAPPED ov{};
+        if (LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov) == 0) {
+            CloseHandle(handle_);
+            handle_ = INVALID_HANDLE_VALUE;
+            in_proc_.unlock();
+            return make_error(ErrorCode::PlatformFailure,
+                              "could not lock file " + lock_path.string());
+        }
+#else
+        fd_ = ::open(lock_path.c_str(), O_CREAT | O_RDWR, 0600);
+        if (fd_ < 0) {
+            in_proc_.unlock();
+            return make_error(ErrorCode::PlatformFailure,
+                              "could not open lock file " + lock_path.string());
+        }
+        while (::flock(fd_, LOCK_EX) != 0) {
+            if (errno != EINTR) {
+                ::close(fd_);
+                fd_ = -1;
+                in_proc_.unlock();
+                return make_error(ErrorCode::PlatformFailure,
+                                  "could not lock file " + lock_path.string());
+            }
+        }
+#endif
+        return {};
+    }
+
+    void release() {
+#ifdef _WIN32
+        if (handle_ != INVALID_HANDLE_VALUE) {
+            OVERLAPPED ov{};
+            UnlockFileEx(handle_, 0, MAXDWORD, MAXDWORD, &ov);
+            CloseHandle(handle_);
+            handle_ = INVALID_HANDLE_VALUE;
+        }
+#else
+        if (fd_ >= 0) {
+            ::flock(fd_, LOCK_UN);
+            ::close(fd_);
+            fd_ = -1;
+        }
+#endif
+        if (in_proc_.owns_lock()) {
+            in_proc_.unlock();
+        }
+    }
+
+private:
+    std::unique_lock<std::mutex> in_proc_;
+#ifdef _WIN32
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+    int fd_ = -1;
+#endif
+};
 
 std::string trim_ascii(std::string_view text) {
     while (!text.empty() && (text.front() == ' ' || text.front() == '\t' || text.front() == '\r' ||
@@ -119,7 +222,8 @@ fs::path resolve_package_root(const fs::path& unpacked, const std::string& licen
     fs::path single_dir;
     std::size_t dir_count = 0;
     for (const auto& entry : fs::directory_iterator(unpacked, ec)) {
-        if (entry.path().filename() == kMarker) {
+        const std::string fname = entry.path().filename().string();
+        if (fname == kMarker || fname == ".slash-toolchain.json") {
             continue;
         }
         if (entry.is_directory(ec)) {
@@ -135,15 +239,39 @@ fs::path resolve_package_root(const fs::path& unpacked, const std::string& licen
     return unpacked;
 }
 
+std::vector<DataPackage>& test_packages_override() {
+    static std::vector<DataPackage> override_list;
+    return override_list;
+}
+
+fs::path& test_data_dir_override() {
+    static fs::path override_dir;
+    return override_dir;
+}
+
 }
 
 const std::vector<DataPackage>& data_packages() {
+    if (!test_packages_override().empty()) {
+        return test_packages_override();
+    }
     static const std::vector<DataPackage> kPackages = parse_manifest();
     return kPackages;
 }
 
+void set_data_packages_for_test(std::vector<DataPackage> packages) {
+    test_packages_override() = std::move(packages);
+}
+
 fs::path data_dir() {
+    if (!test_data_dir_override().empty()) {
+        return test_data_dir_override();
+    }
     return default_slash_home_dir();
+}
+
+void set_data_dir_for_test(fs::path dir) {
+    test_data_dir_override() = std::move(dir);
 }
 
 std::optional<fs::path> installed_data(const DataPackage& package, const fs::path& dir) {
@@ -165,10 +293,12 @@ std::optional<fs::path> installed_data(const DataPackage& package, const fs::pat
     return folder;
 }
 
-Result<fs::path> install_data(const DataPackage& package, const fs::path& dir,
-                              const fs::path& log) {
-    if (auto existing = installed_data(package, dir)) {
-        return *existing;
+Result<fs::path> install_data(const DataPackage& package, const fs::path& dir, const fs::path& log,
+                              bool force) {
+    if (!force) {
+        if (auto existing = installed_data(package, dir)) {
+            return *existing;
+        }
     }
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -179,17 +309,42 @@ Result<fs::path> install_data(const DataPackage& package, const fs::path& dir,
     const std::string folder_name =
         package.download.folder.empty() ? package.download.name : package.download.folder;
     const fs::path target = fs::absolute(dir / folder_name, ec);
-    const fs::path partial = fs::absolute(dir / (".partial-" + package.download.name), ec);
+    static std::atomic<std::uint64_t> data_stage_counter{0};
+    const auto make_tag = [&]() {
+        const std::uint64_t stage_id = data_stage_counter.fetch_add(1, std::memory_order_relaxed);
+        const std::size_t tid = std::hash<std::thread::id>{}(std::this_thread::get_id());
+        const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+#ifdef _WIN32
+        const auto pid = static_cast<std::uint64_t>(_getpid());
+#else
+        const auto pid = static_cast<std::uint64_t>(getpid());
+#endif
+        return std::to_string(pid) + "-" + std::to_string(now) + "-" + std::to_string(tid) + "-" +
+               std::to_string(stage_id);
+    };
+    fs::path partial;
+    bool acquired = false;
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        partial = fs::absolute(dir / (".partial-" + package.download.name + "-" + make_tag()), ec);
+        std::error_code mk_ec;
+        if (fs::create_directory(partial, mk_ec)) {
+            acquired = true;
+            break;
+        }
+        if (mk_ec && mk_ec != std::errc::file_exists) {
+            return make_error(ErrorCode::PlatformFailure, "could not create staging directory " +
+                                                              partial.string() + ": " +
+                                                              mk_ec.message());
+        }
+    }
+    if (!acquired) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not exclusively acquire staging directory in " + dir.string());
+    }
     const auto clean_up = [&] {
         std::error_code ignored;
         fs::remove_all(partial, ignored);
     };
-    clean_up();
-    fs::create_directories(partial, ec);
-    if (ec) {
-        return make_error(ErrorCode::PlatformFailure, "could not create staging directory " +
-                                                          partial.string() + ": " + ec.message());
-    }
 
     Toolchain staged = package.download;
     staged.folder.clear();
@@ -228,17 +383,56 @@ Result<fs::path> install_data(const DataPackage& package, const fs::path& dir,
         return written.error();
     }
 
-    fs::remove_all(target, ec);
-    ec.clear();
-    if (auto moved = platform::rename_file(root.string(), target.string()); !moved) {
-        fs::rename(root, target, ec);
-        if (ec) {
+    DataPublishLock pub_lock;
+    if (const auto lk = pub_lock.acquire(dir / (".lock-" + folder_name)); !lk) {
+        clean_up();
+        return lk.error();
+    }
+    if (!force) {
+        if (auto winner = installed_data(package, dir)) {
             clean_up();
-            return make_error(ErrorCode::PlatformFailure,
-                              "could not move " + package.download.name + " into " +
-                                  target.string() + ": " + ec.message());
+            return *winner;
         }
     }
+
+    std::error_code direct_ec;
+    fs::rename(root, target, direct_ec);
+    if (!direct_ec) {
+        clean_up();
+        return target;
+    }
+    std::error_code exists_ec;
+    if (!fs::exists(target, exists_ec)) {
+        clean_up();
+        return make_error(ErrorCode::PlatformFailure, "could not move " + package.download.name +
+                                                          " into " + target.string() + ": " +
+                                                          direct_ec.message());
+    }
+    const fs::path backup =
+        fs::absolute(dir / (".backup-" + package.download.name + "-" + make_tag()), ec);
+    std::error_code mv_ec;
+    fs::rename(target, backup, mv_ec);
+    if (mv_ec) {
+        clean_up();
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not replace " + target.string() + ": " + mv_ec.message());
+    }
+    std::error_code pub_ec;
+    fs::rename(root, target, pub_ec);
+    if (pub_ec) {
+        std::error_code restore_ec;
+        fs::rename(backup, target, restore_ec);
+        clean_up();
+        std::string msg = "could not move " + package.download.name + " into " + target.string() +
+                          ": " + pub_ec.message();
+        if (restore_ec) {
+            msg += "; also failed to restore previous directory from " + backup.string() + ": " +
+                   restore_ec.message();
+        }
+        return make_error(ErrorCode::PlatformFailure, msg);
+    }
+    std::error_code rm_ec;
+    fs::remove_all(backup, rm_ec);
     clean_up();
     return target;
 }

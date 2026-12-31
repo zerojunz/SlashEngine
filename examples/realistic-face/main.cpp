@@ -4,11 +4,17 @@
 #include "slash/core/json.hpp"
 #include "slash/exporter/commands.hpp"
 #include "slash/scene3d/face_base.hpp"
+#include "slash/scene3d/face_join.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <sstream>
 #include <string>
+#include <system_error>
+#include <thread>
 
 int main() {
     slash::world::ComponentRegistry components;
@@ -52,5 +58,29 @@ int main() {
     std::printf("modes: %zu identity, %zu expressions\n", base.value()->identity.size(),
                 base.value()->expressions.size());
     std::printf("landmarks: %zu\n", base.value()->landmarks.size());
+
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    std::ostringstream tid;
+    tid << std::this_thread::get_id();
+    const std::filesystem::path cache =
+        std::filesystem::temp_directory_path() /
+        ("slash-example-realistic-face-cache-" + std::to_string(stamp) + "-" + tid.str());
+    if (const auto written = slash::scene3d::write_face_base(*base.value(), cache); !written) {
+        std::fprintf(stderr, "write_face_base failed: %s\n", written.error().message.c_str());
+        return 1;
+    }
+    const auto reloaded = slash::scene3d::read_face_base(cache);
+    if (!reloaded) {
+        std::fprintf(stderr, "read_face_base failed: %s\n", reloaded.error().message.c_str());
+        return 1;
+    }
+    const auto glb_size = std::filesystem::file_size(cache / "base.glb");
+    const auto shapes_size = std::filesystem::file_size(cache / "base.shapes.json");
+    std::printf("cached: vertices=%zu modes=%zu base.glb=%ju base.shapes.json=%ju\n",
+                reloaded.value()->vertex_count(),
+                reloaded.value()->identity.size() + reloaded.value()->expressions.size(),
+                static_cast<std::uintmax_t>(glb_size), static_cast<std::uintmax_t>(shapes_size));
+    std::error_code ec;
+    std::filesystem::remove_all(cache, ec);
     return 0;
 }

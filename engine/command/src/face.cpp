@@ -11,7 +11,9 @@
 #include "slash/core/math.hpp"
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/platform/process.hpp"
 #include "slash/render/image.hpp"
+#include "slash/scene3d/face_base.hpp"
 #include "slash/storyboard/storyboard.hpp"
 #include "slash/world/character.hpp"
 #include "slash/world/face.hpp"
@@ -1600,41 +1602,44 @@ Reply face_portrait(Session& session, const json::Value& params) {
     }
     std::string recipe_path = path;
     std::string recipe_text = text.value();
+    std::shared_ptr<const scene3d::FaceBase> standard_base;
     if (face_file) {
         auto doc = json::parse(text.value());
         if (!doc) {
             return param_error(code::kInvalidParams, "/face", doc.error().message);
         }
-        if (const auto problems = world::validate_face(doc.value()); !problems.empty()) {
+        bool is_standard = false;
+        if (const json::Value* head_field = doc.value().find("head");
+            head_field != nullptr && head_field->is_string() &&
+            head_field->as_string() == "standard") {
+            is_standard = true;
+            auto ensured = ensure_face_base(session);
+            if (!ensured) {
+                return Reply::failure(code::kPlatformFailure, ensured.error().message);
+            }
+            standard_base = std::move(ensured).value();
+        }
+        json::Value check_doc = doc.value();
+        if (is_standard) {
+            check_doc.as_object().erase("head");
+        }
+        if (const auto problems = world::validate_face(check_doc); !problems.empty()) {
             return param_error(code::kInvalidParams, "/face",
                                quoted(path) + problems.front().path + ": " +
                                    problems.front().message);
         }
-        json::Value recipe;
-        recipe["format"] = 1;
-        recipe["name"] = "Portrait";
-        recipe["face"]["from"] = path;
-        recipe["hair"]["style"] = "none";
-        recipe["clothing"] =
-            json::Array{json::Object{{"kind", "shirt"}, {"color", json::Array{0.3, 0.32, 0.36}}}};
-        recipe_text = json::write(recipe);
-        recipe_path = ".slash/portrait/" + slug(path) + std::string(world::kCharacterSuffix);
-    }
-    auto doc = json::parse(recipe_text);
-    if (!doc) {
-        return param_error(code::kInvalidParams, "/face", doc.error().message);
-    }
-    const world::FileReader staged_read = [&](std::string_view name) -> Result<std::string> {
-        if (name == recipe_path) {
-            return recipe_text;
+        if (!is_standard) {
+            json::Value recipe;
+            recipe["format"] = 1;
+            recipe["name"] = "Portrait";
+            recipe["face"]["from"] = path;
+            recipe["hair"]["style"] = "none";
+            recipe["clothing"] = json::Array{
+                json::Object{{"kind", "shirt"}, {"color", json::Array{0.3, 0.32, 0.36}}}};
+            recipe_text = json::write(recipe);
+            recipe_path = ".slash/portrait/" + slug(path) + std::string(world::kCharacterSuffix);
         }
-        return read(name);
-    };
-    auto recipe = world::parse_character(doc.value(), staged_read);
-    if (!recipe) {
-        return param_error(code::kInvalidParams, "/face", recipe.error().message);
     }
-    const world::HeadShape head = world::character_head(world::character_measures(recipe.value()));
     std::vector<std::pair<std::string, float>> expressions;
     if (const json::Value* given = params.find("expressions"); given != nullptr) {
         for (const auto& [shape, weight] : given->as_object()) {
@@ -1675,6 +1680,115 @@ Reply face_portrait(Session& session, const json::Value& params) {
         return param_error(code::kInvalidParams, "/out", full.error().message);
     }
     const Vec2 viewport{static_cast<real_t>(size[0]), static_cast<real_t>(size[1])};
+    if (standard_base != nullptr) {
+        if (view == "cutout") {
+            return param_error(code::kInvalidParams, "/view",
+                               "cutout view is not supported for standard heads yet");
+        }
+        scene3d::Model model = standard_base->rest;
+        if (!model.meshes.empty() && !standard_base->expressions.empty()) {
+            scene3d::ModelMesh& mesh = model.meshes[0];
+            std::vector<std::size_t> surf_base(mesh.surfaces.size(), 0);
+            std::size_t running = 0;
+            for (std::size_t s = 0; s < mesh.surfaces.size(); ++s) {
+                surf_base[s] = running;
+                running += mesh.surfaces[s].vertices.size();
+            }
+            mesh.blend_shapes.clear();
+            for (auto& s : mesh.surfaces) {
+                s.blend_shapes.clear();
+            }
+            for (const scene3d::FaceMode& mode : standard_base->expressions) {
+                mesh.blend_shapes.push_back(mode.name);
+                for (auto& surface : mesh.surfaces) {
+                    scene3d::SurfaceBlendShape target;
+                    target.positions.assign(surface.vertices.size(), {0.0F, 0.0F, 0.0F});
+                    surface.blend_shapes.push_back(std::move(target));
+                }
+                const std::size_t idx = mesh.blend_shapes.size() - 1;
+                const std::size_t count = std::min(mode.vertices.size(), mode.offsets.size());
+                for (std::size_t i = 0; i < count; ++i) {
+                    const std::uint32_t v = mode.vertices[i];
+                    for (std::size_t s = 0; s < mesh.surfaces.size(); ++s) {
+                        const std::size_t start = surf_base[s];
+                        const std::size_t end = start + mesh.surfaces[s].vertices.size();
+                        if (v >= start && v < end) {
+                            mesh.surfaces[s].blend_shapes[idx].positions[v - start] = {
+                                to_float(mode.offsets[i].x), to_float(mode.offsets[i].y),
+                                to_float(mode.offsets[i].z)};
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        const std::string model_path = ".slash/portrait/" + slug(path) + ".glb";
+        auto glb = scene3d::write_glb(
+            model, model_path, [](std::string_view /*p*/) -> Result<std::string> {
+                return make_error(ErrorCode::NotFound, "no external file");
+            });
+        if (!glb) {
+            return Reply::failure(glb.error());
+        }
+        const scene3d::Bounds box = scene3d::bounds(model);
+        const Vec3 center{(box.min.x + box.max.x) * static_cast<real_t>(0.5F),
+                          (box.min.y + box.max.y) * static_cast<real_t>(0.5F),
+                          (box.min.z + box.max.z) * static_cast<real_t>(0.5F)};
+        const Vec3 half{(box.max.x - box.min.x) * static_cast<real_t>(0.5F),
+                        (box.max.y - box.min.y) * static_cast<real_t>(0.5F),
+                        (box.max.z - box.min.z) * static_cast<real_t>(0.5F)};
+        float turn = 0.6F;
+        if (view == "front") {
+            turn = 0.0F;
+        } else if (view == "side") {
+            turn = kPi / 2.0F;
+        }
+        const auto build = [&](Session& stage) -> Result<void> {
+            return portrait::stage_model_3d(stage,
+                                            {.model = model_path,
+                                             .center = center,
+                                             .half_extents = half,
+                                             .turn = turn,
+                                             .expressions = expressions,
+                                             .background = background},
+                                            viewport);
+        };
+        portrait::Files files;
+        files[model_path] = std::move(glb).value();
+        auto image = portrait::draw(session, files, build, viewport);
+        if (!image) {
+            return Reply::failure(image.error());
+        }
+        auto png = render::encode_png(image.value());
+        if (!png) {
+            return Reply::failure(png.error());
+        }
+        if (auto written = session.write_file(full.value(), png.value()); !written) {
+            return Reply::failure(written.error());
+        }
+        json::Value result;
+        result["out"] = out;
+        result["width"] = static_cast<std::int64_t>(image.value().width);
+        result["height"] = static_cast<std::int64_t>(image.value().height);
+        result["head"] = "standard";
+        result["base_key"] = standard_base->key;
+        return Reply::success(std::move(result));
+    }
+    auto doc = json::parse(recipe_text);
+    if (!doc) {
+        return param_error(code::kInvalidParams, "/face", doc.error().message);
+    }
+    const world::FileReader staged_read = [&](std::string_view name) -> Result<std::string> {
+        if (name == recipe_path) {
+            return recipe_text;
+        }
+        return read(name);
+    };
+    auto recipe = world::parse_character(doc.value(), staged_read);
+    if (!recipe) {
+        return param_error(code::kInvalidParams, "/face", recipe.error().message);
+    }
+    const world::HeadShape head = world::character_head(world::character_measures(recipe.value()));
     const auto build = [&](Session& stage) -> Result<void> {
         if (view == "cutout") {
             const real_t ppm = (viewport.y * 0.7F) / (head.radii.y * 2.0F);
@@ -1757,6 +1871,31 @@ Result<json::Value> wish_face_json(Session& session, const Wish& wish, std::stri
         out["brows"]["shape"] = *allowed.brows;
     }
     return out;
+}
+
+Result<std::shared_ptr<const scene3d::FaceBase>> ensure_face_base(Session& session) {
+    const std::string& mode = session.options().face_data;
+    const bool force_stand_in =
+        mode == "stand_in" ||
+        (mode.empty() && platform::environment_variable("SLASH_FACE_DATA") == "stand_in");
+    auto res = scene3d::face_base(force_stand_in);
+    if (res.ok() || force_stand_in) {
+        return res;
+    }
+    if (res.error().code == ErrorCode::NotFound &&
+        res.error().message.find("slash-cli data install face") != std::string::npos &&
+        session.commands().find("data.install") != nullptr &&
+        session.allowed(Capability::Network) && session.allowed(Capability::Build) &&
+        !session.dry_running()) {
+        json::Value install_params = json::Object{};
+        install_params["packages"] = json::Array{"face"};
+        const Reply installed = session.call("data.install", install_params);
+        if (!installed.ok) {
+            return make_error(ErrorCode::PlatformFailure, installed.message);
+        }
+        return scene3d::face_base(false);
+    }
+    return res;
 }
 
 void register_face_commands(Registry& registry) {

@@ -187,6 +187,38 @@ Result<void> stage_3d(Session& stage, const View3D& view, Vec2 viewport) {
                   json::Object{{"Model3D", std::move(mesh)}, {"Transform3D", json::Object{}}});
 }
 
+Result<void> stage_model_3d(Session& stage, const ModelView3D& view, Vec2 viewport) {
+    (void)viewport;
+    const float turn = view.turn;
+    const Vec2f round = cos_sin(turn);
+    const Vec3 c = view.center;
+    const real_t radius_y = std::max<real_t>(view.half_extents.y, static_cast<real_t>(0.08F));
+    const real_t reach = (radius_y * 1.55F) / kHalfLens;
+    const Vec3 target{c.x, c.y - (radius_y * 0.08F), c.z};
+    const Vec3 eye{c.x + (round.y * reach), c.y + (radius_y * 0.08F), c.z + (round.x * reach)};
+    const Lighting lights{
+        .center = c,
+        .key_from = {c.x + (round.y * 0.6F) + 0.5F, c.y + 0.7F, c.z + (round.x * 0.6F) + 0.4F},
+        .fill_from = {c.x - 0.7F, c.y + 0.1F, c.z + 0.5F}};
+    if (auto made = create(
+            stage, "camera",
+            json::Object{{"Camera3D", json::Object{{"current", true}, {"fov", 30.0}}},
+                         {"Transform3D", json::Object{{"position", vec3(eye)},
+                                                      {"rotation", vec3(looking(eye, target))}}}});
+        !made) {
+        return made;
+    }
+    if (auto lit = add_lights(stage, lights, view.background); !lit) {
+        return lit;
+    }
+    json::Value mesh = json::Object{{"mesh", view.model}};
+    if (!view.expressions.empty()) {
+        mesh["blend_shapes"] = expressions_of(view.expressions);
+    }
+    return create(stage, "subject",
+                  json::Object{{"Model3D", std::move(mesh)}, {"Transform3D", json::Object{}}});
+}
+
 Result<void> stage_sprite_3d(Session& stage, const SpriteView3D& view, Vec2 viewport) {
     auto measures = measures_of(stage, view.recipe);
     if (!measures) {

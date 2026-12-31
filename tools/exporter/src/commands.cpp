@@ -138,13 +138,7 @@ Reply data_install(command::Session& /*session*/, const json::Value& params) {
             already.emplace_back(pkg->download.name);
             continue;
         }
-        if (force) {
-            std::error_code ec;
-            const std::string folder_name =
-                pkg->download.folder.empty() ? pkg->download.name : pkg->download.folder;
-            std::filesystem::remove_all(dir / folder_name, ec);
-        }
-        auto done = install_data(*pkg, dir);
+        auto done = install_data(*pkg, dir, {}, force);
         if (!done) {
             return Reply::failure(done.error());
         }
@@ -156,6 +150,28 @@ Reply data_install(command::Session& /*session*/, const json::Value& params) {
     json::Value result;
     result["installed"] = std::move(installed);
     result["already"] = std::move(already);
+    bool both_present = true;
+    for (const DataPackage& pkg : all) {
+        if ((pkg.download.name == "ict-facekit-light" ||
+             pkg.download.name == "momentum-human-rig") &&
+            !installed_data(pkg, dir).has_value()) {
+            both_present = false;
+            break;
+        }
+    }
+    if (both_present && all.size() >= 2) {
+        const auto source = installed_face_base_source(dir);
+        const auto base = source();
+        if (!base) {
+            return Reply::failure(base.error());
+        }
+        json::Value base_info = json::Object{};
+        base_info["key"] = base.value()->key;
+        base_info["vertices"] = static_cast<std::int64_t>(base.value()->vertex_count());
+        base_info["modes"] = static_cast<std::int64_t>(base.value()->identity.size() +
+                                                       base.value()->expressions.size());
+        result["base"] = std::move(base_info);
+    }
     return Reply::success(std::move(result));
 }
 
