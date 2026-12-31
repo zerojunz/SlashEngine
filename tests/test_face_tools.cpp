@@ -595,8 +595,11 @@ TEST_CASE("face.fit writes six files, meets accuracy, supports undo and dry_run,
         const json::Value& dry_files = dry["result"]["files"];
         CHECK(dry_files.as_array().size() == 6U);
         for (const json::Value& f : dry_files.as_array()) {
-            CHECK_FALSE(
-                std::filesystem::exists(std::filesystem::path(project.root) / f.as_string()));
+            REQUIRE(f.is_object());
+            CHECK(f.find("bytes")->as_int() > 0);
+            CHECK(f.find("hash")->as_string().size() == 12U);
+            CHECK_FALSE(std::filesystem::exists(std::filesystem::path(project.root) /
+                                                f.find("path")->as_string()));
         }
     }
 
@@ -610,7 +613,11 @@ TEST_CASE("face.fit writes six files, meets accuracy, supports undo and dry_run,
     CHECK(fitted["face"].as_string() == "faces/ada.face.json");
     REQUIRE(fitted["files"].as_array().size() == 6U);
     for (const json::Value& f : fitted["files"].as_array()) {
-        CHECK(std::filesystem::exists(std::filesystem::path(project.root) / f.as_string()));
+        REQUIRE(f.is_object());
+        const std::string& rel = f.find("path")->as_string();
+        CHECK(f.find("bytes")->as_int() > 0);
+        CHECK(f.find("hash")->as_string().size() == 12U);
+        CHECK(std::filesystem::exists(std::filesystem::path(project.root) / rel));
     }
     const json::Value& rep = fitted["report"];
     CHECK(rep.find("mean_mm")->as_double() < 0.15);
@@ -650,4 +657,67 @@ TEST_CASE("face.fit writes six files, meets accuracy, supports undo and dry_run,
     REQUIRE(restored_sculpt.ok());
     CHECK(restored_face.value() == first_face.value());
     CHECK(restored_sculpt.value() == first_sculpt.value());
+
+    {
+        slash::render::Image albedo_img;
+        albedo_img.width = 32;
+        albedo_img.height = 32;
+        albedo_img.srgb = true;
+        albedo_img.pixels.resize(32U * 32U * 4U);
+        slash::render::Image nrm_img;
+        nrm_img.width = 32;
+        nrm_img.height = 32;
+        nrm_img.pixels.resize(32U * 32U * 4U);
+        slash::render::Gray16 disp_img;
+        disp_img.width = 32;
+        disp_img.height = 32;
+        disp_img.values.resize(32U * 32U, 32768U);
+        for (std::uint32_t y = 0; y < 32U; ++y) {
+            for (std::uint32_t x = 0; x < 32U; ++x) {
+                const std::size_t off = ((y * 32U) + x) * 4U;
+                const auto shade = static_cast<std::uint8_t>(120U + (x * 3U));
+                albedo_img.pixels[off + 0] = shade;
+                albedo_img.pixels[off + 1] = static_cast<std::uint8_t>(shade * 8U / 10U);
+                albedo_img.pixels[off + 2] = static_cast<std::uint8_t>(shade * 7U / 10U);
+                albedo_img.pixels[off + 3] = 255U;
+                nrm_img.pixels[off + 0] = 128U;
+                nrm_img.pixels[off + 1] = 128U;
+                nrm_img.pixels[off + 2] = 255U;
+                nrm_img.pixels[off + 3] = 255U;
+            }
+        }
+        auto a_png = slash::render::encode_png(albedo_img);
+        auto n_png = slash::render::encode_png(nrm_img);
+        auto d_png = slash::render::encode_gray16_png(disp_img);
+        REQUIRE(a_png.ok());
+        REQUIRE(n_png.ok());
+        REQUIRE(d_png.ok());
+        REQUIRE(
+            slash::platform::write_file((root_path / "scans/a.png").string(), a_png.value()).ok());
+        REQUIRE(
+            slash::platform::write_file((root_path / "scans/n.png").string(), n_png.value()).ok());
+        REQUIRE(
+            slash::platform::write_file((root_path / "scans/d.png").string(), d_png.value()).ok());
+
+        json::Value map_params = json::Object{};
+        map_params["scan"] = "scans/ada.glb";
+        map_params["name"] = "AdaMapped";
+        map_params["size"] = 64;
+        map_params["delight"] = true;
+        map_params["landmarks"] = lm1;
+        map_params["maps"] = json::Object{
+            {"albedo", "scans/a.png"},
+            {"normal", "scans/n.png"},
+            {"displacement", "scans/d.png"},
+            {"displacement_scale_mm", "from_normal_map"},
+        };
+        json::Value mapped = project.ok("face.fit", json::write(map_params));
+        REQUIRE(mapped["files"].as_array().size() == 6U);
+        auto baked_disp =
+            slash::platform::read_file((root_path / "faces/adamapped.displacement.png").string());
+        REQUIRE(baked_disp.ok());
+        auto g16 = slash::render::decode_gray16(baked_disp.value());
+        REQUIRE_MESSAGE(g16.ok(), g16.error().message);
+        CHECK(g16.value().width == 64U);
+    }
 }

@@ -149,7 +149,37 @@ double sample_disp_rgba(const render::Image& img, double u, double v) {
 
 std::vector<Vec3> recompute_normals(std::span<const Vec3> positions,
                                     std::span<const std::uint32_t> indices) {
-    std::vector<Vec3d> accum(positions.size());
+    if (positions.empty()) {
+        return {};
+    }
+    Vec3d lo = to_d(positions[0]);
+    Vec3d hi = lo;
+    for (const Vec3& p : positions) {
+        const Vec3d d = to_d(p);
+        lo.x = std::min(lo.x, d.x);
+        lo.y = std::min(lo.y, d.y);
+        lo.z = std::min(lo.z, d.z);
+        hi.x = std::max(hi.x, d.x);
+        hi.y = std::max(hi.y, d.y);
+        hi.z = std::max(hi.z, d.z);
+    }
+    const double inv_weld = 1.0 / (std::max(1e-6, norm3(hi - lo)) * 1e-5);
+    using WeldKey = std::array<std::int64_t, 3>;
+    std::map<WeldKey, std::size_t> weld_map;
+    std::vector<std::size_t> v_to_weld(positions.size(), 0);
+    std::vector<Vec3d> accum;
+    accum.reserve(positions.size());
+    for (std::size_t i = 0; i < positions.size(); ++i) {
+        const Vec3d d = to_d(positions[i]);
+        const WeldKey key = {std::llround(d.x * inv_weld), std::llround(d.y * inv_weld),
+                             std::llround(d.z * inv_weld)};
+        const auto [it, inserted] = weld_map.try_emplace(key, accum.size());
+        if (inserted) {
+            accum.emplace_back();
+        }
+        v_to_weld[i] = it->second;
+    }
+
     for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
         const std::uint32_t a = indices[i + 0];
         const std::uint32_t b = indices[i + 1];
@@ -159,13 +189,20 @@ std::vector<Vec3> recompute_normals(std::span<const Vec3> positions,
         }
         const Vec3d fn = cross3(to_d(positions[b]) - to_d(positions[a]),
                                 to_d(positions[c]) - to_d(positions[a]));
-        accum[a] = accum[a] + fn;
-        accum[b] = accum[b] + fn;
-        accum[c] = accum[c] + fn;
+        const std::size_t wa = v_to_weld[a];
+        const std::size_t wb = v_to_weld[b];
+        const std::size_t wc = v_to_weld[c];
+        accum[wa] = accum[wa] + fn;
+        if (wb != wa) {
+            accum[wb] = accum[wb] + fn;
+        }
+        if (wc != wa && wc != wb) {
+            accum[wc] = accum[wc] + fn;
+        }
     }
     std::vector<Vec3> out(positions.size());
     for (std::size_t i = 0; i < positions.size(); ++i) {
-        out[i] = to_r(normalize3(accum[i]));
+        out[i] = to_r(normalize3(accum[v_to_weld[i]]));
     }
     return out;
 }
@@ -242,10 +279,44 @@ Result<ScanMesh> subdivide_and_displace(const ScanMesh& scan, const SampleFn& sa
     }
 
     if (scale_m != 0.0) {
+        cur.normals = recompute_normals(cur.positions, cur.indices);
+        Vec3d lo = to_d(cur.positions[0]);
+        Vec3d hi = lo;
+        for (const Vec3& p : cur.positions) {
+            const Vec3d d = to_d(p);
+            lo.x = std::min(lo.x, d.x);
+            lo.y = std::min(lo.y, d.y);
+            lo.z = std::min(lo.z, d.z);
+            hi.x = std::max(hi.x, d.x);
+            hi.y = std::max(hi.y, d.y);
+            hi.z = std::max(hi.z, d.z);
+        }
+        const double inv_weld = 1.0 / (std::max(1e-6, norm3(hi - lo)) * 1e-5);
+        using WeldKey = std::array<std::int64_t, 3>;
+        std::map<WeldKey, std::size_t> weld_map;
+        std::vector<std::size_t> v_to_weld(cur.positions.size(), 0);
+        std::vector<double> disp_sum;
+        std::vector<std::size_t> disp_cnt;
+        disp_sum.reserve(cur.positions.size());
+        disp_cnt.reserve(cur.positions.size());
         for (std::size_t i = 0; i < cur.positions.size(); ++i) {
+            const Vec3d p = to_d(cur.positions[i]);
+            const WeldKey key = {std::llround(p.x * inv_weld), std::llround(p.y * inv_weld),
+                                 std::llround(p.z * inv_weld)};
+            const auto [it, inserted] = weld_map.try_emplace(key, disp_sum.size());
+            if (inserted) {
+                disp_sum.push_back(0.0);
+                disp_cnt.push_back(0U);
+            }
+            v_to_weld[i] = it->second;
             const double val =
                 sample_fn(static_cast<double>(cur.uvs[i].x), static_cast<double>(cur.uvs[i].y));
-            const double disp = (val - mid) * scale_m;
+            disp_sum[it->second] += (val - mid) * scale_m;
+            ++disp_cnt[it->second];
+        }
+        for (std::size_t i = 0; i < cur.positions.size(); ++i) {
+            const std::size_t w = v_to_weld[i];
+            const double disp = disp_sum[w] / static_cast<double>(disp_cnt[w]);
             cur.positions[i] = to_r(to_d(cur.positions[i]) + (to_d(cur.normals[i]) * disp));
         }
         cur.normals = recompute_normals(cur.positions, cur.indices);
@@ -767,7 +838,7 @@ Result<BakedMaps> bake_face_maps(const FaceBase& base, std::span<const Vec3> fit
 
         ModelMaterial mat;
         mat.name = "scan";
-        mat.standard.albedo_texture = "0";
+        mat.albedo_image = 0;
         temp_model.materials.push_back(std::move(mat));
 
         ModelSurface surf;
@@ -789,11 +860,19 @@ Result<BakedMaps> bake_face_maps(const FaceBase& base, std::span<const Vec3> fit
         mesh.surfaces.push_back(std::move(surf));
         temp_model.meshes.push_back(std::move(mesh));
 
+        ModelPart part;
+        part.node = "scan";
+        part.mesh = 0;
+        temp_model.parts.push_back(std::move(part));
+
         const ModelReader empty_reader = [](std::string_view /*path*/) -> Result<std::string> {
             return make_error(ErrorCode::NotFound, "unused");
         };
-        if (auto delit = delight_textures(temp_model, empty_reader, 1.0F);
-            delit && !temp_model.images.empty() && has_rgba_pixels(temp_model.images[0].image)) {
+        auto delit = delight_textures(temp_model, empty_reader, 1.0F);
+        if (!delit) {
+            return delit.error();
+        }
+        if (!temp_model.images.empty() && has_rgba_pixels(temp_model.images[0].image)) {
             albedo_src = std::move(temp_model.images[0].image);
         }
     }
@@ -1011,22 +1090,31 @@ Result<BakedMaps> bake_face_maps(const FaceBase& base, std::span<const Vec3> fit
 
             const auto hit_fwd = scan_tree.ray(to_r(pos), to_r(nrm), cast_m);
             const auto hit_bwd = scan_tree.ray(to_r(pos), to_r(nrm * -1.0), cast_m);
+            const bool fwd_front = hit_fwd && dot3(eval_hit_normal(*hit_fwd), nrm) > 0.0;
+            const bool bwd_front = hit_bwd && dot3(eval_hit_normal(*hit_bwd), nrm) > 0.0;
             std::optional<SurfaceHit> chosen;
             double signed_dist = 0.0;
-            if (hit_fwd && hit_bwd) {
-                if (hit_fwd->distance <= hit_bwd->distance) {
+            const auto pick_pair = [&](bool use_fwd, bool use_bwd) {
+                if (use_fwd && use_bwd) {
+                    if (hit_fwd->distance <= hit_bwd->distance) {
+                        chosen = hit_fwd;
+                        signed_dist = hit_fwd->distance;
+                    } else {
+                        chosen = hit_bwd;
+                        signed_dist = -hit_bwd->distance;
+                    }
+                } else if (use_fwd) {
                     chosen = hit_fwd;
                     signed_dist = hit_fwd->distance;
-                } else {
+                } else if (use_bwd) {
                     chosen = hit_bwd;
                     signed_dist = -hit_bwd->distance;
                 }
-            } else if (hit_fwd) {
-                chosen = hit_fwd;
-                signed_dist = hit_fwd->distance;
-            } else if (hit_bwd) {
-                chosen = hit_bwd;
-                signed_dist = -hit_bwd->distance;
+            };
+            if (fwd_front || bwd_front) {
+                pick_pair(fwd_front, bwd_front);
+            } else if (hit_fwd || hit_bwd) {
+                pick_pair(hit_fwd.has_value(), hit_bwd.has_value());
             } else if (const auto near = scan_tree.closest(to_r(pos), cast_m); near) {
                 chosen = near;
                 signed_dist = dot3(to_d(near->point) - pos, nrm);

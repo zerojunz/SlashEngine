@@ -1852,9 +1852,9 @@ given `landmarks` (`>= 5` points) or 24-orientation PCA plus trimmed ICP, solves
 `faces/<slug>.roughness.png` and `faces/<slug>.displacement.png`. Optional `maps` names the scan's
 `albedo`, `specular`, `normal` and `displacement` textures plus `displacement_scale_mm` (positive
 number or `"from_normal_map"`, the default when both `normal` and `displacement` are given).
-Returns `face`, `files` and `report` (`mean_mm`, `p95_mm`, `max_mm`, `within_1mm`, per-landmark
-`landmarks` errors in millimetres, `unfitted` vertex count and `out_of_space_vertices`). Supports
-`dry_run` and `undo`. A misspelled landmark name in `landmarks` is `-32602` at
+Returns `face`, `files` (`[{path, bytes, hash}]`, 12-hex SHA-256 prefix) and `report` (`mean_mm`,
+`p95_mm`, `max_mm`, `within_1mm`, per-landmark `landmarks` errors in millimetres, `unfitted` vertex
+count and `out_of_space_vertices`). Supports `dry_run` and `undo`. A misspelled landmark name in `landmarks` is `-32602` at
 `/landmarks/<name>`, with the closest match. Needs: `read`, `edit`, `filesystem`.
 
 ```json

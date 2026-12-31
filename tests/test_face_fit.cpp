@@ -612,4 +612,69 @@ TEST_CASE("face_fit: bake_face_maps checker albedo, bump normal/disp, scale esti
         CHECK(ok8k.value().albedo.width == 8192U);
         CHECK(ok8k.value().displacement.width == 8192U);
     }
+
+    {
+        constexpr std::uint32_t kTex = 64;
+        render::Image shaded;
+        shaded.width = kTex;
+        shaded.height = kTex;
+        shaded.srgb = true;
+        shaded.pixels.resize(static_cast<std::size_t>(kTex) * kTex * 4U);
+        for (std::uint32_t y = 0; y < kTex; ++y) {
+            for (std::uint32_t x = 0; x < kTex; ++x) {
+                const double u = (static_cast<double>(x) + 0.5) / static_cast<double>(kTex);
+                const double shade = 0.4 + (0.6 * u);
+                const std::size_t off = (static_cast<std::size_t>(y) * kTex + x) * 4U;
+                shaded.pixels[off + 0] = static_cast<std::uint8_t>(std::llround(210.0 * shade));
+                shaded.pixels[off + 1] = static_cast<std::uint8_t>(std::llround(165.0 * shade));
+                shaded.pixels[off + 2] = static_cast<std::uint8_t>(std::llround(140.0 * shade));
+                shaded.pixels[off + 3] = 255;
+            }
+        }
+        scene3d::ScanMaps smaps;
+        smaps.albedo = shaded;
+        scene3d::FaceBakeOptions no_delight{.size = 64, .delight = false, .cast_mm = 4.0};
+        scene3d::FaceBakeOptions with_delight{.size = 64, .delight = true, .cast_mm = 4.0};
+        auto raw_bake = scene3d::bake_face_maps(*base, fitted, prepared.value(), smaps, no_delight);
+        auto delit_bake =
+            scene3d::bake_face_maps(*base, fitted, prepared.value(), smaps, with_delight);
+        REQUIRE_MESSAGE(raw_bake.ok(), raw_bake.error().message);
+        REQUIRE_MESSAGE(delit_bake.ok(), delit_bake.error().message);
+        CHECK(raw_bake.value().albedo.pixels != delit_bake.value().albedo.pixels);
+    }
+
+    {
+        scene3d::ScanMesh seamed;
+        seamed.positions = {
+            {-0.01F, -0.01F, 0.0F}, {0.0F, -0.01F, 0.004F}, {0.0F, 0.01F, 0.004F},
+            {-0.01F, 0.01F, 0.0F},  {0.0F, -0.01F, 0.004F}, {0.01F, -0.01F, 0.0F},
+            {0.01F, 0.01F, 0.0F},   {0.0F, 0.01F, 0.004F},
+        };
+        seamed.uvs = {
+            {0.0F, 0.0F}, {0.4F, 0.0F}, {0.4F, 1.0F}, {0.0F, 1.0F},
+            {0.6F, 0.0F}, {1.0F, 0.0F}, {1.0F, 1.0F}, {0.6F, 1.0F},
+        };
+        seamed.indices = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+
+        render::Image disp;
+        disp.width = 16;
+        disp.height = 16;
+        disp.pixels.resize(16U * 16U * 4U);
+        for (std::uint32_t y = 0; y < 16U; ++y) {
+            for (std::uint32_t x = 0; x < 16U; ++x) {
+                const auto g = static_cast<std::uint8_t>(x < 8U ? 180U : 220U);
+                const std::size_t off = ((y * 16U) + x) * 4U;
+                disp.pixels[off + 0] = g;
+                disp.pixels[off + 1] = g;
+                disp.pixels[off + 2] = g;
+                disp.pixels[off + 3] = 255;
+            }
+        }
+        auto sub = scene3d::displace_scan(seamed, disp, 0.002, 0.5, 1);
+        REQUIRE_MESSAGE(sub.ok(), sub.error().message);
+        CHECK(vec_dist(sub.value().positions[1], sub.value().positions[4]) < 1e-6);
+        CHECK(vec_dist(sub.value().positions[2], sub.value().positions[7]) < 1e-6);
+        CHECK(vec_dist(sub.value().normals[1], sub.value().normals[4]) < 1e-5);
+        CHECK(vec_dist(sub.value().normals[2], sub.value().normals[7]) < 1e-5);
+    }
 }

@@ -8,7 +8,9 @@
 
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
+#include "slash/core/linear.hpp"
 #include "slash/core/math.hpp"
+#include "slash/core/sha256.hpp"
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
@@ -2538,9 +2540,23 @@ Reply face_fit(Session& session, const json::Value& params) {
         }
     }
     if (scan_maps.albedo.pixels.empty() && !loaded_scan.value().images.empty()) {
-        render::Image embedded = loaded_scan.value().images[0].image;
-        if (render::ensure_pixels(embedded).ok()) {
-            scan_maps.albedo = std::move(embedded);
+        int albedo_idx = -1;
+        for (const scene3d::ModelMaterial& mat : loaded_scan.value().materials) {
+            if (mat.albedo_image >= 0 &&
+                static_cast<std::size_t>(mat.albedo_image) < loaded_scan.value().images.size()) {
+                albedo_idx = mat.albedo_image;
+                break;
+            }
+        }
+        if (albedo_idx < 0 && loaded_scan.value().materials.empty()) {
+            albedo_idx = 0;
+        }
+        if (albedo_idx >= 0) {
+            render::Image embedded =
+                loaded_scan.value().images[static_cast<std::size_t>(albedo_idx)].image;
+            if (render::ensure_pixels(embedded).ok()) {
+                scan_maps.albedo = std::move(embedded);
+            }
         }
     }
 
@@ -2637,9 +2653,10 @@ Reply face_fit(Session& session, const json::Value& params) {
                        : scene3d::displace_scan(eval_scan, scan_maps.displacement,
                                                 scan_maps.displacement_scale_m,
                                                 scan_maps.displacement_mid, levels);
-        if (sub) {
-            eval_scan = std::move(sub).value();
+        if (!sub) {
+            return Reply::failure(sub.error());
         }
+        eval_scan = std::move(sub).value();
     }
     const scene3d::SurfaceTree eval_tree(eval_scan.positions, eval_scan.indices);
     std::vector<std::uint8_t> unfitted_mask(skin_count, 0);
@@ -2671,11 +2688,7 @@ Reply face_fit(Session& session, const json::Value& params) {
     double max_mm = 0.0;
     double within_1mm = 1.0;
     if (!dists_mm.empty()) {
-        double sum = 0.0;
-        for (const double d : dists_mm) {
-            sum += d;
-        }
-        mean_mm = sum / static_cast<double>(dists_mm.size());
+        mean_mm = ordered_sum(dists_mm) / static_cast<double>(dists_mm.size());
         p95_mm = dists_mm[(dists_mm.size() * 95U) / 100U];
         max_mm = dists_mm.back();
         within_1mm = static_cast<double>(within_1mm_count) / static_cast<double>(dists_mm.size());
@@ -2790,7 +2803,11 @@ Reply face_fit(Session& session, const json::Value& params) {
     json::Array written_files;
     written_files.reserve(writes.size());
     for (auto& [path, bytes] : writes) {
-        written_files.emplace_back(path);
+        json::Value entry = json::Object{};
+        entry["path"] = path;
+        entry["bytes"] = static_cast<std::int64_t>(bytes.size());
+        entry["hash"] = sha256_hex(bytes).substr(0, 12);
+        written_files.push_back(std::move(entry));
         auto before = session.read_project_file(path);
         if (!before) {
             return Reply::failure(before.error());

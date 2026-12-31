@@ -1,6 +1,7 @@
 #include "slash/scene3d/face_fit.hpp"
 
 #include "slash/core/linear.hpp"
+#include "slash/core/text.hpp"
 #include "slash/scene3d/skeleton.hpp"
 #include "slash/scene3d/surface_tree.hpp"
 #include "slash/world/face.hpp"
@@ -196,7 +197,37 @@ Quatd exp_axis_angle(Vec3d omega) {
 
 std::vector<Vec3> compute_vertex_normals(std::span<const Vec3> positions,
                                          std::span<const std::uint32_t> indices) {
-    std::vector<Vec3d> accum(positions.size());
+    if (positions.empty()) {
+        return {};
+    }
+    Vec3d lo = to_d(positions[0]);
+    Vec3d hi = lo;
+    for (const Vec3& p : positions) {
+        const Vec3d d = to_d(p);
+        lo.x = std::min(lo.x, d.x);
+        lo.y = std::min(lo.y, d.y);
+        lo.z = std::min(lo.z, d.z);
+        hi.x = std::max(hi.x, d.x);
+        hi.y = std::max(hi.y, d.y);
+        hi.z = std::max(hi.z, d.z);
+    }
+    const double inv_weld = 1.0 / (std::max(1e-6, norm3(hi - lo)) * 1e-5);
+    using WeldKey = std::array<std::int64_t, 3>;
+    std::map<WeldKey, std::size_t> weld_map;
+    std::vector<std::size_t> v_to_weld(positions.size(), 0);
+    std::vector<Vec3d> accum;
+    accum.reserve(positions.size());
+    for (std::size_t i = 0; i < positions.size(); ++i) {
+        const Vec3d d = to_d(positions[i]);
+        const WeldKey key = {std::llround(d.x * inv_weld), std::llround(d.y * inv_weld),
+                             std::llround(d.z * inv_weld)};
+        const auto [it, inserted] = weld_map.try_emplace(key, accum.size());
+        if (inserted) {
+            accum.emplace_back();
+        }
+        v_to_weld[i] = it->second;
+    }
+
     for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
         const std::uint32_t a = indices[i + 0];
         const std::uint32_t b = indices[i + 1];
@@ -206,13 +237,20 @@ std::vector<Vec3> compute_vertex_normals(std::span<const Vec3> positions,
         }
         const Vec3d fn = cross3(to_d(positions[b]) - to_d(positions[a]),
                                 to_d(positions[c]) - to_d(positions[a]));
-        accum[a] = accum[a] + fn;
-        accum[b] = accum[b] + fn;
-        accum[c] = accum[c] + fn;
+        const std::size_t wa = v_to_weld[a];
+        const std::size_t wb = v_to_weld[b];
+        const std::size_t wc = v_to_weld[c];
+        accum[wa] = accum[wa] + fn;
+        if (wb != wa) {
+            accum[wb] = accum[wb] + fn;
+        }
+        if (wc != wa && wc != wb) {
+            accum[wc] = accum[wc] + fn;
+        }
     }
     std::vector<Vec3> out(positions.size());
     for (std::size_t i = 0; i < positions.size(); ++i) {
-        out[i] = to_r(normalize3(accum[i]));
+        out[i] = to_r(normalize3(accum[v_to_weld[i]]));
     }
     return out;
 }
@@ -235,36 +273,10 @@ Vec3d interpolate_hit_normal(const SurfaceHit& hit, std::span<const std::uint32_
     return normalize3(n);
 }
 
-std::size_t edit_distance(std::string_view a, std::string_view b) {
-    std::vector<std::size_t> prev(b.size() + 1);
-    std::vector<std::size_t> cur(b.size() + 1);
-    for (std::size_t j = 0; j <= b.size(); ++j) {
-        prev[j] = j;
-    }
-    for (std::size_t i = 1; i <= a.size(); ++i) {
-        cur[0] = i;
-        for (std::size_t j = 1; j <= b.size(); ++j) {
-            const std::size_t cost = a[i - 1] == b[j - 1] ? 0 : 1;
-            cur[j] = std::min({prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost});
-        }
-        std::swap(prev, cur);
-    }
-    return prev[b.size()];
-}
-
 std::string_view closest_landmark_hint(std::string_view name,
                                        const std::vector<std::string_view>& names) {
-    std::string_view best;
-    std::size_t best_dist = std::numeric_limits<std::size_t>::max();
-    for (const std::string_view candidate : names) {
-        const std::size_t d = edit_distance(name, candidate);
-        if (d < best_dist) {
-            best_dist = d;
-            best = candidate;
-        }
-    }
-    if (best_dist <= std::max<std::size_t>(3, name.size() / 2)) {
-        return best;
+    if (const std::string_view match = closest_match(name, names); !match.empty()) {
+        return match;
     }
     if (name.starts_with("nose_tip")) {
         return "nose_bridge_3";
@@ -278,7 +290,7 @@ std::string_view closest_landmark_hint(std::string_view name,
     if (name.starts_with("mouth_corner_right")) {
         return "lip_outer_0";
     }
-    return best;
+    return {};
 }
 
 struct PcaFrame {
@@ -782,7 +794,7 @@ Result<ScanMesh> prepare_scan(const Model& scan, const ModelReader& /*read*/) {
 
     if (!scan.parts.empty()) {
         for (const ModelPart& part : scan.parts) {
-            world::Affine3D xf{};
+            world::Affine3D xf = part.transform;
             if (part.node_index >= 0 &&
                 static_cast<std::size_t>(part.node_index) < globals.size()) {
                 xf = globals[static_cast<std::size_t>(part.node_index)];
@@ -1330,8 +1342,8 @@ Result<ShapeFit> fit_shape(const FaceBase& base, const ScanMesh& scan, const Ali
             const std::vector<Vec3> cand_nrm = compute_vertex_normals(cand_pos, skin.indices);
             double cand_mean = std::numeric_limits<double>::infinity();
             if (measure_mean_mm(cand_pos, cand_nrm, cand_sim, cand_mean) > 0 &&
-                cand_mean <= prev_mean_mm + 1e-6) {
-                accepted_mean = std::min(cand_mean, prev_mean_mm);
+                cand_mean <= prev_mean_mm) {
+                accepted_mean = cand_mean;
                 best_w = std::move(cand_w);
                 best_sim = cand_sim;
                 break;
