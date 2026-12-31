@@ -39,7 +39,33 @@ back to the stand-in head and logs one `face_data_missing` warning naming
 
 ## The standard head
 
-*(Added in the joined base head milestone.)*
+When the pinned datasets are installed, `scene3d::read_ict`, `scene3d::read_mhr`,
+`scene3d::join_heads`, and `scene3d::build_face_base` align ICT FaceKit Light's face mesh to
+Momentum Human Rig's skull (`lod1.fbx`) with Horn's quaternion similarity solver, cut the skull
+around ICT's face border, bridge the two loops with an angle-matched multi-ring strip, smooth the
+band with 10 Laplacian steps, and pack non-overlapping UVs across ICT's chart, the bridge strip,
+and Momentum's xatlas charts.
+
+- **Parts (11 surfaces in order):** `skin`, `eye_left`, `eye_right`, `teeth_upper`, `teeth_lower`,
+  `gums`, `tongue`, `mouth`, `tear_film`, `eye_occlusion`, and `lash_strip`. Mouth-interior surfaces
+  (`mouth`, `gums`, `tongue`) carry ray-traced ambient occlusion in vertex colors
+  (`vertex_color_use_as_albedo = true`).
+- **Modes:** ICT's identity modes (`ict_000..`) harmonically extended across the band via
+  deterministic Jacobi-preconditioned conjugate gradients (`slash::conjugate_gradient`), Momentum's
+  head identity modes (`mhr_head_00..`) transferred by closest surface point (`SurfaceTree`), and
+  56 live expressions (the 52 ARKit shapes plus `cheekRaiserLeft`, `cheekRaiserRight`,
+  `pupilDilateLeft`, and `pupilDilateRight`, summing ICT's split `browInnerUp_L/R` and
+  `cheekPuff_L/R`).
+- **Weights & landmarks:** Skin weights map onto the five humanoid head bones (`Neck`, `Head`,
+  `Jaw`, `LeftEye`, `RightEye`), renormalized to 1.0; `landmarks` holds the 76 standard landmarks
+  (68 Multi-PIE + 8 ear/skull landmarks).
+- **Cache folder and key:** Cached atomically under `$SLASH_DATA_DIR/heads/<key>/` (default
+  `~/.slash/data/heads/<key>/`) as `base.glb` (sparse morph targets), `base.shapes.json`
+  (versioned by `kStandardHeadVersion`), and `regions.json`. `<key>` is the first 16 hex digits of
+  the SHA-256 of canonical JSON `{"code":kStandardHeadVersion,"lod":1,"packages":[[name,sha256]...]}`.
+  `slash-cli` and `slash-mcp` install `exporter::installed_face_base_source()`; commands call
+  `command::ensure_face_base(session)`, which invokes `data.install` once on first use when the
+  session allows `network` and `build`.
 
 ## Fitting
 

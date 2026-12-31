@@ -1664,7 +1664,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         [reference](reference/realistic-faces.md)):
         - [ ] Milestone 1: a close-up face:
                 - [x] Face data: `data.install`, FBX blend shapes, sparse morph targets, the stand-in head
-                - [ ] The joined base head: solvers, closest points, cut and bridge, cache
+                - [x] The joined base head: solvers, closest points, cut and bridge, cache
                 - [ ] The standard head and its layers: identity, regions, drags, sculpt, `face.inspect`
                 - [ ] Standard heads on characters and in exports
                 - [ ] Scan fitting: `face.fit`
