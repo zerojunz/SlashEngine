@@ -27,6 +27,16 @@ struct FaceControl {
 [[nodiscard]] const std::vector<FaceControl>& face_controls();
 [[nodiscard]] std::optional<std::size_t> face_control_index(std::string_view name);
 
+struct FaceSliderDef {
+    std::string_view name;
+    std::string_view family;
+    std::string_view unit;
+};
+[[nodiscard]] const std::vector<FaceSliderDef>& face_sliders();
+[[nodiscard]] std::optional<std::size_t> face_slider_index(std::string_view name);
+[[nodiscard]] std::optional<std::string_view> face_slider_alias(std::string_view control);
+[[nodiscard]] std::vector<std::string_view> face_slider_alias_targets(std::string_view control);
+
 [[nodiscard]] const std::vector<std::string_view>& face_landmark_names();
 [[nodiscard]] const std::vector<std::string_view>& standard_landmark_names();
 
@@ -70,7 +80,54 @@ struct FaceSkin {
     std::uint32_t resolution = 0;
 };
 
+struct FaceDrag {
+    std::string landmark;
+    Vec3 offset_mm;
+};
+
+struct FaceMaps {
+    std::string albedo;
+    std::string normal;
+    std::string roughness;
+    std::string scatter;
+    std::string cavity;
+    std::string displacement;
+};
+
+struct FaceTone {
+    float melanin = 0.25F;
+    float eumelanin = 0.7F;
+    float blood = 0.5F;
+};
+
+struct FaceIris {
+    float pupil = 0.35F;
+    float limbal_ring = 0.6F;
+    float veins = 0.3F;
+    std::string texture;
+    std::string sclera_texture;
+};
+
+struct FaceLashes {
+    float length_mm = 9.0F;
+    float curl = 0.4F;
+    float clumping = 0.3F;
+    float density = 1.0F;
+};
+
 struct CharacterFace {
+    std::string head = "procedural";
+    std::string baked;
+    std::string shape_space;
+    std::vector<std::pair<std::string, float>> identity;
+    std::vector<std::pair<std::string, float>> regions;
+    std::vector<FaceDrag> drags;
+    std::string sculpt;
+    FaceMaps maps;
+    FaceTone tone;
+    float age = 35.0F;
+    FaceIris iris;
+    FaceLashes lashes;
     Vec4 eyes{0.3F, 0.22F, 0.12F, 1.0F};
     float eye_size = 1.0F;
     float eye_spacing = 1.0F;
@@ -86,6 +143,7 @@ struct CharacterFace {
     std::vector<FaceMark> marks;
     float asymmetry = 0.0F;
     std::uint32_t seed = 0;
+    std::vector<std::string> warnings;
 
     [[nodiscard]] float control(std::size_t index) const;
     [[nodiscard]] float control(std::string_view name) const;
@@ -94,6 +152,8 @@ struct CharacterFace {
 [[nodiscard]] json::Value face_schema();
 [[nodiscard]] json::Value inline_face_schema();
 [[nodiscard]] std::vector<json::ValidationError> validate_face(const json::Value& doc);
+[[nodiscard]] std::vector<json::ValidationError>
+validate_face_semantics(const json::Value& doc, std::string_view prefix = "");
 
 [[nodiscard]] Result<CharacterFace> parse_face(const json::Value& doc, const FileReader& read_file);
 

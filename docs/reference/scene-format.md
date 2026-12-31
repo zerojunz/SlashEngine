@@ -6212,18 +6212,30 @@ draw it: a character's 3D head is the sculpt, and its 2D cut-out's head the scul
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `format` | required | `1` (files only) |
-| `extends` | | A `.face.json` file this one changes, as a JSON Merge Patch (objects merge, `carves` replace); at most 8 deep. A character's inline face says `from` instead |
+| `head` | `"procedural"` | `"procedural"` (today's sculpted sphere grid) or `"standard"` (the joined ICT + Momentum scan-based base head). With `"standard"`, own procedural-only fields (`eye_size`, `eye_spacing`, `nose`, `ears`, `style`, `controls`, `carves`) are validation errors; inherited ones from a procedural parent are dropped with one warning naming the parent file |
+| `baked` | `""` | Path to a baked `.head.glb` written by exports; valid only when `head` is `"standard"` |
+| `shape_space` | `""` | Optional `.shapes.json` learned shape space for a `"standard"` head |
+| `identity` | `{}` | Shape-mode weights in standard deviations (`ict_000..099`, `mhr_head_00..19` or `mode_00..`); values past ±3σ build with a warning |
+| `regions` | `{}` | Region slider values in each slider's real unit (`mm` or `deg`, 147 sliders in 11 families) or any of the 46 procedural control names as aliases (-1 to 1 mapped to ±3σ); values past ±3σ build with a warning |
+| `drags` | `[]` | Up to 64 `{"landmark", "offset_mm": [x, y, z]}` targets on the 76 standard landmarks, solved in shape-mode space (merged by landmark across `extends`) |
+| `sculpt` | `""` | Optional `.glb` carrying one morph target on the base vertex count for per-vertex offsets beyond the identity modes |
+| `maps` | `{}` | Optional texture overrides for a `"standard"` head: `albedo`, `normal`, `roughness`, `scatter`, `cavity`, `displacement` |
+| `tone` | `{}` | Painted skin pigment shares for a `"standard"` head, each 0 to 1: `melanin` (`0.25`), `eumelanin` (`0.7`), `blood` (`0.5`) |
+| `age` | `35` | Apparent age in years (18 to 90) for painted skin detail on a `"standard"` head |
+| `iris` | `{}` | Standard-head eye appearance: `pupil` (`0.35`), `limbal_ring` (`0.6`), `veins` (`0.3`), optional `texture` and `sclera_texture` |
+| `lashes` | `{}` | Standard-head lash groom: `length_mm` (`9`, 0 to 25), `curl` (`0.4`), `clumping` (`0.3`), `density` (`1`) |
+| `extends` | | A `.face.json` file this one changes, as a JSON Merge Patch (objects merge, `drags` merge by landmark, `carves` replace); at most 8 deep. A character's inline face says `from` instead |
 | `name` | `""` | What it is called |
-| `blend` | `[]` | Up to 8 `{"face", "weight"}` presets whose controls mix by weight (divided by their sum when over 1) under this face's own, which add to them |
-| `controls` | `{}` | Sculpt controls, each -1 to 1, 0 an average adult's (below) |
-| `carves` | `[]` | Up to 32: `kind` (`"dent"` or `"bump"` round a point, `"crease"` or `"ridge"` along a line), `at` (a landmark, below), `offset` (`[0, 0]`, across toward the face's left and up, in half the head's width and height), `radius` (`0.06`), `depth` (`0.5`, -1 to 1; 1 is 5% of the head's depth), `length` (`0`, a crease's or ridge's), `angle` (`0` degrees from across) and `mirror` (`false`) |
-| `style` | `"realistic"` | `"realistic"` (fine detail, 80 rings of 112 segments), `"stylized"` and `"painterly"` (controls exaggerated, smoother), `"toon"` (eyes half again as big, a small nose, little detail) or `"low_poly"` (14 rings of 20, flat shaded, the eyes set in the skin) |
+| `blend` | `[]` | Up to 8 `{"face", "weight"}` presets whose controls, `identity` and `regions` mix by weight (divided by their sum when over 1) under this face's own, which add to them |
+| `controls` | `{}` | Procedural sculpt controls, each -1 to 1, 0 an average adult's (below); use `regions` on `"standard"` heads |
+| `carves` | `[]` | Procedural only. Up to 32: `kind` (`"dent"` or `"bump"` round a point, `"crease"` or `"ridge"` along a line), `at` (a landmark, below), `offset` (`[0, 0]`, across toward the face's left and up, in half the head's width and height), `radius` (`0.06`), `depth` (`0.5`, -1 to 1; 1 is 5% of the head's depth), `length` (`0`, a crease's or ridge's), `angle` (`0` degrees from across) and `mirror` (`false`) |
+| `style` | `"realistic"` | Procedural only: `"realistic"` (fine detail, 80 rings of 112 segments), `"stylized"` and `"painterly"` (controls exaggerated, smoother), `"toon"` (eyes half again as big, a small nose, little detail) or `"low_poly"` (14 rings of 20, flat shaded, the eyes set in the skin) |
 | `eyes`, `lips` | | The irises' and lips' colors |
-| `eye_size`, `eye_spacing`, `nose`, `ears` | `1` | Overall sizes, 0.5 to 1.5 |
+| `eye_size`, `eye_spacing`, `nose`, `ears` | `1` | Procedural only. Overall sizes, 0.5 to 1.5 |
 | `brows` | | `color` (the hair's, darkened), `thickness` (`0.5`, 0 for none) and `shape` (`"soft"`, `"straight"`, `"arched"` or `"angled"`) |
 | `beard` | `"none"` | `"stubble"`, `"short"` or `"long"`, in the hair's color, grown out from the sculpt's jaw, chin and upper lip |
 | `asymmetry`, `seed` | `0`, `0` | How far the sides differ (0 to 1): eyes, brows, cheeks, the nose and mouth a little off, as `seed` picks |
-| `skin` | | The 3D head's skin detail, each 0 to 1: `pores`, `blotches` (uneven color and flush) and `oil` (a shine on the forehead, nose and chin), each the style's when left out, and `wrinkles` (`0`: the forehead's lines, crow's feet, the folds from the nose and under the eyes); `resolution` is the maps' width (`256`, `512`, `1024` or `2048`; their height is half), the style's when left out |
+| `skin` | | The 3D head's skin detail, each 0 to 1: `pores`, `blotches` (uneven color and flush) and `oil` (a shine on the forehead, nose and chin), each the style's when left out, and `wrinkles` (`0`: the forehead's lines, crow's feet, the folds from the nose and under the eyes); `resolution` is the maps' width (`256`, `512`, `1024`, `2048`, `4096` or `8192`; half height on procedural heads, square on standard heads), the style's when left out |
 | `marks` | `[]` | Up to 64 marks on the skin (below): `kind`, `at` (a landmark, `"cheek_left"`), `offset`, `size` and `length` (in half the head's width, `0` for the kind's own), `angle` (degrees from across), `color` (the kind's own when left out), `amount` (`1`, how strong), `age` (`0` fresh to `1` old), `pattern`, `mirror` (`false`) and `seed` |
 
 The controls: `head.width`, `head.length`, `head.height`, `forehead.height`, `forehead.slope`,

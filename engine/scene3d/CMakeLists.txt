@@ -46,6 +46,8 @@ add_library(slash_scene3d
     src/delight.cpp
     src/face_base.cpp
     src/face_join.cpp
+    src/face_sliders.cpp
+    src/standard_head.cpp
     src/geometry.cpp
     src/fbx.cpp
     src/gltf_writer.cpp

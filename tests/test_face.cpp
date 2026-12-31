@@ -583,3 +583,155 @@ TEST_CASE("face: 2D cut-outs show the marks on their profile's side") {
     CHECK(shape_count(marked, "head") > shape_count(bare, "head"));
     CHECK(shape_count(marked, "jaw") > shape_count(bare, "jaw"));
 }
+
+TEST_CASE("face: a standard face parses its layers") {
+    const std::string_view src =
+        R"({"format":1,"head":"standard","identity":{"ict_003":1.5},"regions":{"nose_bridge_height":2},"drags":[{"landmark":"nose_base_2","offset_mm":[0,0,1.5]}],"sculpt":"faces/a.sculpt.glb","tone":{"melanin":0.4,"eumelanin":0.6,"blood":0.3},"age":42,"iris":{"pupil":0.4,"limbal_ring":0.7,"veins":0.2},"lashes":{"length_mm":10,"curl":0.5,"clumping":0.2,"density":0.9},"skin":{"resolution":8192}})";
+    const json::Value doc = parse(src);
+    CHECK(world::validate_face(doc).empty());
+    const std::string formatted = json::write(doc);
+    CHECK(json::write(parse(formatted)) == formatted);
+    const world::CharacterFace face = face_of(src);
+    CHECK(face.head == "standard");
+    REQUIRE(face.identity.size() == 1);
+    CHECK(face.identity[0].first == "ict_003");
+    CHECK(face.identity[0].second == doctest::Approx(1.5));
+    REQUIRE(face.regions.size() == 1);
+    CHECK(face.regions[0].first == "nose_bridge_height");
+    CHECK(face.regions[0].second == doctest::Approx(2.0));
+    REQUIRE(face.drags.size() == 1);
+    CHECK(face.drags[0].landmark == "nose_base_2");
+    CHECK(face.drags[0].offset_mm.z == doctest::Approx(1.5));
+    CHECK(face.sculpt == "faces/a.sculpt.glb");
+    CHECK(face.tone.melanin == doctest::Approx(0.4));
+    CHECK(face.age == doctest::Approx(42.0));
+    CHECK(face.iris.pupil == doctest::Approx(0.4));
+    CHECK(face.lashes.length_mm == doctest::Approx(10.0));
+    CHECK(face.skin.resolution == 8192);
+}
+
+TEST_CASE("face: procedural-only fields on a standard head are refused with a hint") {
+    auto errs = world::validate_face(
+        parse(R"({"format": 1, "head": "standard", "carves": [{"kind": "dent", "at": "chin"}]})"));
+    REQUIRE_FALSE(errs.empty());
+    CHECK(errs.front().path == "/carves");
+
+    errs = world::validate_face(
+        parse(R"({"format": 1, "head": "standard", "controls": {"nose.length": 0.5}})"));
+    REQUIRE_FALSE(errs.empty());
+    CHECK(errs.front().path == "/controls");
+    CHECK(errs.front().message.find("regions") != std::string::npos);
+
+    errs = world::validate_face(parse(R"({"format": 1, "baked": "characters/mira.head.glb"})"));
+    REQUIRE_FALSE(errs.empty());
+    CHECK(errs.front().path == "/baked");
+
+    errs = world::validate_character(
+        parse(R"({"format": 1, "face": {"head": "standard", "controls": {"nose.length": 0.5}}})"));
+    REQUIRE_FALSE(errs.empty());
+    CHECK(errs.front().path == "/face/controls");
+}
+
+TEST_CASE("face: a standard face extending a procedural one drops inherited procedural fields with "
+          "one warning") {
+    const std::map<std::string, std::string_view> files{
+        {"parent.face.json",
+         R"({"format": 1, "eye_size": 1.25, "controls": {"nose.length": 0.6}, "carves": [{"kind": "dent", "at": "chin"}]})"},
+    };
+    const world::CharacterFace child = face_of(
+        R"({"format": 1, "extends": "parent.face.json", "head": "standard", "regions": {"mouth_width": 3}})",
+        files);
+    CHECK(child.head == "standard");
+    CHECK(child.controls.empty());
+    CHECK(child.carves.empty());
+    CHECK(child.eye_size == doctest::Approx(1.0));
+    REQUIRE(child.warnings.size() == 1);
+    CHECK(child.warnings[0].find("parent.face.json") != std::string::npos);
+    REQUIRE(child.regions.size() == 1);
+    CHECK(child.regions[0].first == "mouth_width");
+}
+
+TEST_CASE("face: control names work inside regions") {
+    const json::Value doc =
+        parse(R"({"format": 1, "head": "standard", "regions": {"nose.length": 0.5}})");
+    CHECK(world::validate_face(doc).empty());
+    const world::CharacterFace face =
+        face_of(R"({"format": 1, "head": "standard", "regions": {"nose.length": 0.5}})");
+    REQUIRE(face.regions.size() == 1);
+    CHECK(face.regions[0].first == "nose.length");
+    CHECK(face.regions[0].second == doctest::Approx(0.5));
+}
+
+TEST_CASE("face: misspelled sliders and landmarks get a closest match") {
+    auto errs = world::validate_face(
+        parse(R"({"format": 1, "head": "standard", "regions": {"nose_brige_height": 2}})"));
+    REQUIRE_FALSE(errs.empty());
+    CHECK(errs.front().path == "/regions/nose_brige_height");
+    CHECK(errs.front().message.find("nose_bridge_height") != std::string::npos);
+
+    errs = world::validate_face(parse(
+        R"({"format": 1, "head": "standard", "drags": [{"landmark": "nose_tipp", "offset_mm": [0, 0, 1]}]})"));
+    REQUIRE_FALSE(errs.empty());
+    CHECK(errs.front().path == "/drags/0/landmark");
+    CHECK(errs.front().message.find("nose_base_2") != std::string::npos);
+
+    errs = world::validate_face(parse(
+        R"({"format": 1, "head": "standard", "drags": [{"landmark": "nose_baze_2", "offset_mm": [0, 0, 1]}]})"));
+    REQUIRE_FALSE(errs.empty());
+    CHECK(errs.front().path == "/drags/0/landmark");
+    CHECK(errs.front().message.find("nose_base_2") != std::string::npos);
+
+    errs = world::validate_face(
+        parse(R"({"format": 1, "head": "standard", "identity": {"bad_mode": 1}})"));
+    REQUIRE_FALSE(errs.empty());
+    CHECK(errs.front().path == "/identity/bad_mode");
+}
+
+TEST_CASE("face: blend mixes regions and identity by weight") {
+    const std::map<std::string, std::string_view> files{
+        {"a.face.json",
+         R"({"format": 1, "head": "standard", "identity": {"ict_000": 2}, "regions": {"mouth_width": 4}, "drags": [{"landmark": "nose_base_2", "offset_mm": [0, 0, 2]}]})"},
+        {"b.face.json",
+         R"({"format": 1, "head": "standard", "identity": {"ict_000": -1, "ict_001": 1}, "regions": {"mouth_width": -2}})"},
+    };
+    const world::CharacterFace blended = face_of(
+        R"({"format": 1, "head": "standard", "identity": {"ict_000": 0.25}, "regions": {"mouth_width": 1}, "blend": [{"face": "a.face.json", "weight": 0.5}, {"face": "b.face.json", "weight": 0.5}]})",
+        files);
+    const auto find_val = [](const std::vector<std::pair<std::string, float>>& pairs,
+                             std::string_view name) {
+        for (const auto& [k, v] : pairs) {
+            if (k == name) {
+                return v;
+            }
+        }
+        return 0.0F;
+    };
+    CHECK(find_val(blended.identity, "ict_000") ==
+          doctest::Approx(0.25 + (0.5 * 2.0) + (0.5 * -1.0)));
+    CHECK(find_val(blended.identity, "ict_001") == doctest::Approx(0.5));
+    CHECK(find_val(blended.regions, "mouth_width") == doctest::Approx(1.0 + 2.0 - 1.0));
+
+    const world::CharacterFace extended = face_of(
+        R"({"format": 1, "extends": "a.face.json", "drags": [{"landmark": "nose_base_2", "offset_mm": [1, 0, 0]}, {"landmark": "jaw_08", "offset_mm": [0, -2, 0]}]})",
+        files);
+    REQUIRE(extended.drags.size() == 2);
+    CHECK(extended.drags[0].landmark == "nose_base_2");
+    CHECK(extended.drags[0].offset_mm.x == doctest::Approx(1.0));
+    CHECK(extended.drags[1].landmark == "jaw_08");
+}
+
+TEST_CASE("face: there are 147 sliders and every control has an alias") {
+    CHECK(world::face_sliders().size() == 147);
+    for (const auto& control : world::face_controls()) {
+        const auto alias = world::face_slider_alias(control.name);
+        CHECK_MESSAGE(alias.has_value(), control.name);
+        if (alias) {
+            CHECK_MESSAGE(world::face_slider_index(*alias).has_value(), *alias);
+        }
+        const auto targets = world::face_slider_alias_targets(control.name);
+        CHECK_FALSE(targets.empty());
+        for (const std::string_view t : targets) {
+            CHECK_MESSAGE(world::face_slider_index(t).has_value(), t);
+        }
+    }
+}

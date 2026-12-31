@@ -1,5 +1,6 @@
 #include "slash/core/math.hpp"
 #include "slash/scene3d/face_base.hpp"
+#include "slash/scene3d/face_sliders.hpp"
 #include "slash/world/face.hpp"
 
 #include <algorithm>
@@ -444,10 +445,11 @@ std::shared_ptr<const FaceBase> build_stand_in() {
             const float amp = kBumpMeters * weight;
             if (amp > 1e-7F) {
                 const Vec3& n = sculpt.normals[v];
+                const Vec3 dir = (m == 0 || m == 1) ? Vec3{0.0F, 0.0F, 1.0F} : n;
                 mode.vertices.push_back(static_cast<std::uint32_t>(v));
-                mode.offsets.push_back(Vec3{n.x * static_cast<real_t>(amp),
-                                            n.y * static_cast<real_t>(amp),
-                                            n.z * static_cast<real_t>(amp)});
+                mode.offsets.push_back(Vec3{dir.x * static_cast<real_t>(amp),
+                                            dir.y * static_cast<real_t>(amp),
+                                            dir.z * static_cast<real_t>(amp)});
             }
         }
         base->identity.push_back(std::move(mode));
@@ -487,6 +489,7 @@ std::shared_ptr<const FaceBase> build_stand_in() {
         base->expressions.push_back(std::move(mode));
     }
 
+    base->region_sliders = build_region_sliders(*base);
     return base;
 }
 

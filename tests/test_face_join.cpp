@@ -511,6 +511,26 @@ void check_face_base_bit_exact(const scene3d::FaceBase& a, const scene3d::FaceBa
     };
     check_modes(a.identity, b.identity);
     check_modes(a.expressions, b.expressions);
+    REQUIRE(a.region_sliders.size() == b.region_sliders.size());
+    for (std::size_t i = 0; i < a.region_sliders.size(); ++i) {
+        const auto& ra = a.region_sliders[i];
+        const auto& rb = b.region_sliders[i];
+        CHECK(ra.name == rb.name);
+        CHECK(ra.family == rb.family);
+        CHECK(ra.measure.kind == rb.measure.kind);
+        CHECK(ra.measure.landmarks == rb.measure.landmarks);
+        CHECK(std::memcmp(&ra.sigma, &rb.sigma, sizeof(double)) == 0);
+        REQUIRE(ra.direction.size() == rb.direction.size());
+        for (std::size_t j = 0; j < ra.direction.size(); ++j) {
+            CHECK(std::memcmp(&ra.direction[j], &rb.direction[j], sizeof(double)) == 0);
+        }
+        REQUIRE(ra.vertices.size() == rb.vertices.size());
+        CHECK(ra.vertices == rb.vertices);
+        REQUIRE(ra.falloff.size() == rb.falloff.size());
+        for (std::size_t j = 0; j < ra.falloff.size(); ++j) {
+            CHECK(std::memcmp(&ra.falloff[j], &rb.falloff[j], sizeof(float)) == 0);
+        }
+    }
 }
 
 }
