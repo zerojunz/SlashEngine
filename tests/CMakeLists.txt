@@ -108,6 +108,7 @@ add_executable(slash_tests
     test_expression.cpp
     test_face_base.cpp
     test_face_data.cpp
+    test_face_fit.cpp
     test_face_join.cpp
     test_face_sliders.cpp
     test_standard_head.cpp

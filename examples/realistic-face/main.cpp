@@ -184,6 +184,73 @@ int main() {
                 static_cast<double>(info.neck_radius));
     std::printf("bust_bones: Neck, Head, Jaw, LeftEye, RightEye\n");
 
+    slash::scene3d::StandInScanOptions scan_opts;
+    scan_opts.weights = {1.0F, -0.5F, 0.4F};
+    scan_opts.rotation_radians = {static_cast<slash::real_t>(0.1),
+                                  static_cast<slash::real_t>(-0.05),
+                                  static_cast<slash::real_t>(0.02)};
+    scan_opts.translation_mm = {static_cast<slash::real_t>(2.0), static_cast<slash::real_t>(-1.0),
+                                static_cast<slash::real_t>(3.0)};
+    scan_opts.scale = 1.02F;
+    scan_opts.noise_mm = 0.02F;
+    scan_opts.keep_triangles = 0.9F;
+    scan_opts.seed = 3;
+    const slash::scene3d::StandInScan scan = slash::scene3d::stand_in_scan(scan_opts);
+    const auto scan_glb = slash::scene3d::write_glb(
+        scan.scan, "scans/sample.glb", [](std::string_view /*p*/) -> slash::Result<std::string> {
+            return slash::make_error(slash::ErrorCode::NotFound, "none");
+        });
+    if (!scan_glb) {
+        std::fprintf(stderr, "write sample scan failed: %s\n", scan_glb.error().message.c_str());
+        std::filesystem::remove_all(project_dir, ec);
+        return 1;
+    }
+    std::filesystem::create_directories(project_dir / "scans", ec);
+    if (const auto w = slash::platform::write_file((project_dir / "scans" / "sample.glb").string(),
+                                                   scan_glb.value());
+        !w) {
+        std::fprintf(stderr, "save sample scan failed: %s\n", w.error().message.c_str());
+        std::filesystem::remove_all(project_dir, ec);
+        return 1;
+    }
+    const auto& lm_names = slash::world::standard_landmark_names();
+    slash::json::Value fit_lms = slash::json::Object{};
+    for (const std::size_t idx : {std::size_t{8}, std::size_t{30}, std::size_t{36}, std::size_t{45},
+                                  std::size_t{48}, std::size_t{54}}) {
+        const slash::Vec3 p = scan.landmark_points[idx];
+        fit_lms[std::string(lm_names[idx])] = slash::json::Array{
+            static_cast<double>(p.x), static_cast<double>(p.y), static_cast<double>(p.z)};
+    }
+    slash::json::Value fit_params = slash::json::Object{};
+    fit_params["scan"] = "scans/sample.glb";
+    fit_params["name"] = "Scanned";
+    fit_params["size"] = 128;
+    fit_params["delight"] = false;
+    fit_params["landmarks"] = std::move(fit_lms);
+    const slash::command::Reply fit_reply = session.call("face.fit", fit_params);
+    if (!fit_reply.ok) {
+        std::fprintf(stderr, "face.fit failed: %s\n", fit_reply.message.c_str());
+        std::filesystem::remove_all(project_dir, ec);
+        return 1;
+    }
+    const slash::json::Value& rep = *fit_reply.value.find("report");
+    std::printf("fit: files=%zu mean_mm=%.3f p95_mm=%.3f within_1mm=%.3f unfitted=%lld\n",
+                fit_reply.value.find("files")->as_array().size(), rep.find("mean_mm")->as_double(),
+                rep.find("p95_mm")->as_double(), rep.find("within_1mm")->as_double(),
+                static_cast<long long>(rep.find("unfitted")->as_int()));
+    const slash::command::Reply fit_inspect = session.call(
+        "face.inspect", slash::json::parse(R"({"face":"faces/scanned.face.json"})").value());
+    if (!fit_inspect.ok) {
+        std::fprintf(stderr, "face.inspect fitted failed: %s\n", fit_inspect.message.c_str());
+        std::filesystem::remove_all(project_dir, ec);
+        return 1;
+    }
+    const slash::json::Value& fit_id = *fit_inspect.value.find("identity");
+    std::printf("fit_inspect: mode_00=%.3f mode_01=%.3f mode_02=%.3f\n",
+                fit_id.find("mode_00") != nullptr ? fit_id.find("mode_00")->as_double() : 0.0,
+                fit_id.find("mode_01") != nullptr ? fit_id.find("mode_01")->as_double() : 0.0,
+                fit_id.find("mode_02") != nullptr ? fit_id.find("mode_02")->as_double() : 0.0);
+
     std::filesystem::remove_all(project_dir, ec);
     return 0;
 }

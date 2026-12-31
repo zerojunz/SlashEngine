@@ -1838,6 +1838,31 @@ the face sets plus any past 3σ. A misspelled slider name in `sliders` is `-3260
  "landmarks": true}
 ```
 
+### face.fit
+
+Fits a 3D head scan (`.glb`, `.gltf`, `.obj` or `.fbx`) onto the active standard head base:
+drops disconnected floating pieces smaller than 5% of the largest component, aligns the scan by
+given `landmarks` (`>= 5` points) or 24-orientation PCA plus trimmed ICP, solves shape-space
+`identity` weights (`rounds.shape`, default 8) and cotangent-Laplacian out-of-space refinement
+(`rounds.refine`, default 6, excluding unfitted vertices farther than 5 mm from the scan), bakes
+`albedo`, MikkTSpace tangent-space `normal`, `roughness` (from optional `specular`) and 16-bit
+`displacement` maps onto the base UV layout (`size`, power of two 16 to 8192, default 2048;
+`delight`, default `true`), and writes six files: `faces/<slug>.face.json`,
+`faces/<slug>.sculpt.glb`, `faces/<slug>.albedo.png`, `faces/<slug>.normal.png`,
+`faces/<slug>.roughness.png` and `faces/<slug>.displacement.png`. Optional `maps` names the scan's
+`albedo`, `specular`, `normal` and `displacement` textures plus `displacement_scale_mm` (positive
+number or `"from_normal_map"`, the default when both `normal` and `displacement` are given).
+Returns `face`, `files` and `report` (`mean_mm`, `p95_mm`, `max_mm`, `within_1mm`, per-landmark
+`landmarks` errors in millimetres, `unfitted` vertex count and `out_of_space_vertices`). Supports
+`dry_run` and `undo`. A misspelled landmark name in `landmarks` is `-32602` at
+`/landmarks/<name>`, with the closest match. Needs: `read`, `edit`, `filesystem`.
+
+```json
+{"scan": "scans/ada.glb", "name": "Ada",
+ "maps": {"albedo": "scans/ada_albedo.png", "normal": "scans/ada_normal.png",
+          "displacement": "scans/ada_disp.png", "displacement_scale_mm": "from_normal_map"}}
+```
+
 ## Creatures
 
 Placing, populating and working [creatures](scene-format.md#creatures).

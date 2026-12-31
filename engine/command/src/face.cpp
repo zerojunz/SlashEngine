@@ -14,8 +14,10 @@
 #include "slash/platform/process.hpp"
 #include "slash/render/image.hpp"
 #include "slash/scene3d/face_base.hpp"
+#include "slash/scene3d/face_fit.hpp"
 #include "slash/scene3d/face_sliders.hpp"
 #include "slash/scene3d/standard_head.hpp"
+#include "slash/scene3d/surface_tree.hpp"
 #include "slash/storyboard/storyboard.hpp"
 #include "slash/world/character.hpp"
 #include "slash/world/face.hpp"
@@ -2394,6 +2396,430 @@ Result<json::Value> wish_face_json(Session& session, const Wish& wish, std::stri
     return out;
 }
 
+Reply face_fit(Session& session, const json::Value& params) {
+    const std::string& scan_path = params.find("scan")->as_string();
+    const std::string& name = params.find("name")->as_string();
+    const std::string stem = slug(name);
+    if (stem.empty()) {
+        return param_error(code::kInvalidParams, "/name",
+                           "name must contain at least one letter or digit");
+    }
+
+    int shape_rounds = 8;
+    int refine_rounds = 6;
+    if (const json::Value* rounds = params.find("rounds");
+        rounds != nullptr && rounds->is_object()) {
+        if (const json::Value* sr = rounds->find("shape"); sr != nullptr) {
+            shape_rounds = static_cast<int>(sr->as_int());
+        }
+        if (const json::Value* rr = rounds->find("refine"); rr != nullptr) {
+            refine_rounds = static_cast<int>(rr->as_int());
+        }
+    }
+
+    scene3d::FaceBakeOptions bake_opts;
+    bake_opts.size = 2048;
+    bake_opts.delight = true;
+    if (const json::Value* sz = params.find("size"); sz != nullptr) {
+        bake_opts.size = static_cast<int>(sz->as_int());
+    }
+    if (bake_opts.size < 16 || bake_opts.size > 8192 ||
+        (bake_opts.size & (bake_opts.size - 1)) != 0) {
+        return param_error(code::kInvalidParams, "/size",
+                           "size must be a power of two between 16 and 8192");
+    }
+    if (const json::Value* dl = params.find("delight"); dl != nullptr) {
+        bake_opts.delight = dl->as_bool();
+    }
+
+    const auto& lm_names = world::standard_landmark_names();
+    std::vector<std::pair<std::string, Vec3>> given_lms;
+    if (const json::Value* lms = params.find("landmarks"); lms != nullptr && lms->is_object()) {
+        for (const auto& [k, v] : lms->as_object()) {
+            if (std::ranges::find(lm_names, k) == lm_names.end()) {
+                std::string_view hint = closest_match(k, lm_names);
+                if (hint.empty() && k.starts_with("nose_tip")) {
+                    hint = "nose_bridge_3";
+                }
+                std::string msg = "unknown landmark " + quoted(k);
+                if (!hint.empty()) {
+                    msg += "; did you mean " + std::string(hint) + "?";
+                }
+                return param_error(code::kInvalidParams, "/landmarks/" + k, msg);
+            }
+            const auto& arr = v.as_array();
+            given_lms.emplace_back(k, Vec3{static_cast<real_t>(arr[0].as_double()),
+                                           static_cast<real_t>(arr[1].as_double()),
+                                           static_cast<real_t>(arr[2].as_double())});
+        }
+    }
+
+    const world::FileReader reader = reader_of(session);
+    auto scan_bytes = reader(scan_path);
+    if (!scan_bytes) {
+        return Reply::failure(scan_bytes.error());
+    }
+    auto loaded_scan = scene3d::load_model(scan_bytes.value(), scan_path, reader);
+    if (!loaded_scan) {
+        return Reply::failure(loaded_scan.error());
+    }
+    auto prepared = scene3d::prepare_scan(loaded_scan.value(), reader);
+    if (!prepared) {
+        return Reply::failure(prepared.error());
+    }
+
+    scene3d::ScanMaps scan_maps;
+    bool scale_from_normal = false;
+    bool scale_explicit = false;
+    if (const json::Value* maps = params.find("maps"); maps != nullptr && maps->is_object()) {
+        const auto load_rgba = [&](std::string_view field, render::Image& dst) -> Result<void> {
+            const json::Value* f = maps->find(field);
+            if (f == nullptr || !f->is_string() || f->as_string().empty()) {
+                return {};
+            }
+            auto bytes = reader(f->as_string());
+            if (!bytes) {
+                return bytes.error();
+            }
+            auto img = render::decode_image(bytes.value());
+            if (!img) {
+                return img.error();
+            }
+            if (auto ensured = render::ensure_pixels(img.value()); !ensured) {
+                return ensured.error();
+            }
+            dst = std::move(img).value();
+            return {};
+        };
+        if (auto r = load_rgba("albedo", scan_maps.albedo); !r) {
+            return Reply::failure(r.error());
+        }
+        if (auto r = load_rgba("specular", scan_maps.specular); !r) {
+            return Reply::failure(r.error());
+        }
+        if (auto r = load_rgba("normal", scan_maps.normal); !r) {
+            return Reply::failure(r.error());
+        }
+        if (const json::Value* disp = maps->find("displacement");
+            disp != nullptr && disp->is_string() && !disp->as_string().empty()) {
+            auto bytes = reader(disp->as_string());
+            if (!bytes) {
+                return Reply::failure(bytes.error());
+            }
+            if (auto g16 = render::decode_gray16(bytes.value()); g16) {
+                scan_maps.displacement_16 = std::move(g16).value();
+            } else {
+                auto img = render::decode_image(bytes.value());
+                if (!img) {
+                    return Reply::failure(img.error());
+                }
+                if (auto ensured = render::ensure_pixels(img.value()); !ensured) {
+                    return Reply::failure(ensured.error());
+                }
+                scan_maps.displacement = std::move(img).value();
+            }
+        }
+        if (const json::Value* sc = maps->find("displacement_scale_mm"); sc != nullptr) {
+            if (sc->is_string()) {
+                if (sc->as_string() != "from_normal_map") {
+                    return param_error(code::kInvalidParams, "/maps/displacement_scale_mm",
+                                       "expected positive number or \"from_normal_map\"");
+                }
+                scale_from_normal = true;
+            } else if (sc->is_number()) {
+                const double mm = sc->as_double();
+                if (!(mm > 0.0) || !std::isfinite(mm)) {
+                    return param_error(code::kInvalidParams, "/maps/displacement_scale_mm",
+                                       "displacement_scale_mm must be positive");
+                }
+                scan_maps.displacement_scale_m = mm * 0.001;
+                scale_explicit = true;
+            }
+        }
+    }
+    if (scan_maps.albedo.pixels.empty() && !loaded_scan.value().images.empty()) {
+        render::Image embedded = loaded_scan.value().images[0].image;
+        if (render::ensure_pixels(embedded).ok()) {
+            scan_maps.albedo = std::move(embedded);
+        }
+    }
+
+    auto base_res = ensure_face_base(session);
+    if (!base_res) {
+        return Reply::failure(base_res.error());
+    }
+    const scene3d::FaceBase& base = *base_res.value();
+
+    auto aligned = scene3d::align_scan(base, prepared.value(), given_lms);
+    if (!aligned) {
+        return Reply::failure(aligned.error());
+    }
+    auto shape_fit = scene3d::fit_shape(base, prepared.value(), aligned.value(), shape_rounds);
+    if (!shape_fit) {
+        return Reply::failure(shape_fit.error());
+    }
+    auto refined = scene3d::refine_fit(base, prepared.value(), shape_fit.value(), refine_rounds);
+    if (!refined) {
+        return Reply::failure(refined.error());
+    }
+
+    scene3d::ScanMesh scan_in_base = prepared.value();
+    for (std::size_t i = 0; i < scan_in_base.positions.size(); ++i) {
+        scan_in_base.positions[i] = shape_fit.value().to_base.apply(scan_in_base.positions[i]);
+        if (i < scan_in_base.normals.size()) {
+            scan_in_base.normals[i] = shape_fit.value().to_base.rotate(scan_in_base.normals[i]);
+        }
+    }
+    const bool have_disp =
+        !scan_maps.displacement_16.values.empty() || !scan_maps.displacement.pixels.empty();
+    if (!scale_explicit && have_disp && !scan_maps.normal.pixels.empty()) {
+        scale_from_normal = true;
+    }
+    if (scale_from_normal && have_disp && !scan_maps.normal.pixels.empty()) {
+        scan_maps.displacement_scale_m =
+            scene3d::estimate_displacement_scale(scan_in_base, scan_maps);
+    }
+
+    const scene3d::ModelSurface& skin = base.rest.meshes[0].surfaces[0];
+    const std::size_t skin_count = skin.vertices.size();
+    std::vector<Vec3> fitted_skin(skin_count);
+    for (std::size_t v = 0; v < skin_count; ++v) {
+        fitted_skin[v] = {static_cast<real_t>(skin.vertices[v].position[0]),
+                          static_cast<real_t>(skin.vertices[v].position[1]),
+                          static_cast<real_t>(skin.vertices[v].position[2])};
+    }
+    const std::size_t mode_count = std::min(shape_fit.value().weights.size(), base.identity.size());
+    for (std::size_t m = 0; m < mode_count; ++m) {
+        const double w = shape_fit.value().weights[m];
+        if (w == 0.0) {
+            continue;
+        }
+        const scene3d::FaceMode& fm = base.identity[m];
+        const double ws = w * static_cast<double>(fm.sigma);
+        const std::size_t n = std::min(fm.vertices.size(), fm.offsets.size());
+        for (std::size_t k = 0; k < n; ++k) {
+            const std::uint32_t v = fm.vertices[k];
+            if (v < skin_count) {
+                fitted_skin[v].x += static_cast<real_t>(static_cast<double>(fm.offsets[k].x) * ws);
+                fitted_skin[v].y += static_cast<real_t>(static_cast<double>(fm.offsets[k].y) * ws);
+                fitted_skin[v].z += static_cast<real_t>(static_cast<double>(fm.offsets[k].z) * ws);
+            }
+        }
+    }
+    std::size_t out_of_space_vertices = 0;
+    for (std::size_t v = 0; v < skin_count; ++v) {
+        const Vec3 off = refined.value().offsets[v];
+        const double len = std::sqrt((static_cast<double>(off.x) * static_cast<double>(off.x)) +
+                                     (static_cast<double>(off.y) * static_cast<double>(off.y)) +
+                                     (static_cast<double>(off.z) * static_cast<double>(off.z)));
+        if (len > 1e-5) {
+            ++out_of_space_vertices;
+        }
+        fitted_skin[v].x += off.x;
+        fitted_skin[v].y += off.y;
+        fitted_skin[v].z += off.z;
+    }
+
+    auto baked =
+        scene3d::bake_face_maps(base, fitted_skin, scan_in_base, scan_maps, bake_opts, nullptr);
+    if (!baked) {
+        return Reply::failure(baked.error());
+    }
+
+    scene3d::ScanMesh eval_scan = scan_in_base;
+    if (have_disp && scan_maps.displacement_scale_m > 0.0 &&
+        eval_scan.uvs.size() == eval_scan.positions.size()) {
+        const int levels = (eval_scan.indices.size() / 3U) > 60000U ? 1 : 2;
+        auto sub = !scan_maps.displacement_16.values.empty()
+                       ? scene3d::displace_scan(eval_scan, scan_maps.displacement_16,
+                                                scan_maps.displacement_scale_m,
+                                                scan_maps.displacement_mid, levels)
+                       : scene3d::displace_scan(eval_scan, scan_maps.displacement,
+                                                scan_maps.displacement_scale_m,
+                                                scan_maps.displacement_mid, levels);
+        if (sub) {
+            eval_scan = std::move(sub).value();
+        }
+    }
+    const scene3d::SurfaceTree eval_tree(eval_scan.positions, eval_scan.indices);
+    std::vector<std::uint8_t> unfitted_mask(skin_count, 0);
+    for (const std::uint32_t u : refined.value().unfitted) {
+        if (u < skin_count) {
+            unfitted_mask[u] = 1;
+        }
+    }
+    std::vector<double> dists_mm;
+    dists_mm.reserve(skin_count);
+    std::size_t within_1mm_count = 0;
+    for (std::size_t v = 0; v < skin_count; ++v) {
+        if (unfitted_mask[v] != 0) {
+            continue;
+        }
+        const auto hit = eval_tree.closest(fitted_skin[v]);
+        if (!hit) {
+            continue;
+        }
+        const double d_mm = hit->distance * 1000.0;
+        dists_mm.push_back(d_mm);
+        if (d_mm <= 1.0) {
+            ++within_1mm_count;
+        }
+    }
+    std::sort(dists_mm.begin(), dists_mm.end());
+    double mean_mm = 0.0;
+    double p95_mm = 0.0;
+    double max_mm = 0.0;
+    double within_1mm = 1.0;
+    if (!dists_mm.empty()) {
+        double sum = 0.0;
+        for (const double d : dists_mm) {
+            sum += d;
+        }
+        mean_mm = sum / static_cast<double>(dists_mm.size());
+        p95_mm = dists_mm[(dists_mm.size() * 95U) / 100U];
+        max_mm = dists_mm.back();
+        within_1mm = static_cast<double>(within_1mm_count) / static_cast<double>(dists_mm.size());
+    }
+
+    json::Value lm_report = json::Object{};
+    for (std::size_t i = 0;
+         i < base.landmarks.size() && i < lm_names.size() && i < aligned.value().landmarks.size();
+         ++i) {
+        const std::uint32_t bv = base.landmarks[i];
+        if (bv >= skin_count) {
+            continue;
+        }
+        const Vec3 target = shape_fit.value().to_base.apply(aligned.value().landmarks[i]);
+        const double dx = static_cast<double>(fitted_skin[bv].x) - static_cast<double>(target.x);
+        const double dy = static_cast<double>(fitted_skin[bv].y) - static_cast<double>(target.y);
+        const double dz = static_cast<double>(fitted_skin[bv].z) - static_cast<double>(target.z);
+        lm_report[std::string(lm_names[i])] = std::sqrt((dx * dx) + (dy * dy) + (dz * dz)) * 1000.0;
+    }
+
+    const std::string face_path = "faces/" + stem + std::string(world::kFaceSuffix);
+    const std::string sculpt_path = "faces/" + stem + ".sculpt.glb";
+    const std::string albedo_path = "faces/" + stem + ".albedo.png";
+    const std::string normal_path = "faces/" + stem + ".normal.png";
+    const std::string rough_path = "faces/" + stem + ".roughness.png";
+    const std::string disp_path = "faces/" + stem + ".displacement.png";
+
+    scene3d::Model sculpt_model;
+    scene3d::ModelMaterial smat;
+    smat.name = "sculpt";
+    sculpt_model.materials.push_back(std::move(smat));
+    scene3d::ModelMesh smesh;
+    smesh.name = "sculpt";
+    smesh.blend_shapes = {"sculpt"};
+    std::size_t v_off = 0;
+    for (const scene3d::ModelSurface& src_surf : base.rest.meshes[0].surfaces) {
+        scene3d::ModelSurface dst_surf;
+        dst_surf.material = 0;
+        dst_surf.vertices = src_surf.vertices;
+        dst_surf.indices = src_surf.indices;
+        scene3d::SurfaceBlendShape target;
+        target.positions.resize(src_surf.vertices.size(), {0.0F, 0.0F, 0.0F});
+        for (std::size_t i = 0; i < src_surf.vertices.size(); ++i) {
+            if (v_off + i < refined.value().offsets.size()) {
+                const Vec3 d = refined.value().offsets[v_off + i];
+                target.positions[i] = {to_float(d.x), to_float(d.y), to_float(d.z)};
+            }
+        }
+        v_off += src_surf.vertices.size();
+        dst_surf.blend_shapes.push_back(std::move(target));
+        smesh.surfaces.push_back(std::move(dst_surf));
+    }
+    sculpt_model.meshes.push_back(std::move(smesh));
+    scene3d::ModelNode snode;
+    snode.name = "sculpt";
+    sculpt_model.nodes.push_back(std::move(snode));
+    scene3d::ModelPart spart;
+    spart.node = "sculpt";
+    spart.mesh = 0;
+    spart.node_index = 0;
+    sculpt_model.parts.push_back(std::move(spart));
+
+    auto sculpt_glb = scene3d::write_glb(sculpt_model, sculpt_path, reader);
+    if (!sculpt_glb) {
+        return Reply::failure(sculpt_glb.error());
+    }
+    auto albedo_png = render::encode_png(baked.value().albedo);
+    if (!albedo_png) {
+        return Reply::failure(albedo_png.error());
+    }
+    auto normal_png = render::encode_png(baked.value().normal);
+    if (!normal_png) {
+        return Reply::failure(normal_png.error());
+    }
+    auto rough_png = render::encode_png(baked.value().roughness);
+    if (!rough_png) {
+        return Reply::failure(rough_png.error());
+    }
+    auto disp_png = render::encode_gray16_png(baked.value().displacement);
+    if (!disp_png) {
+        return Reply::failure(disp_png.error());
+    }
+
+    json::Value identity_obj = json::Object{};
+    for (std::size_t m = 0; m < mode_count; ++m) {
+        const double w = shape_fit.value().weights[m];
+        if (std::abs(w) > 1e-6) {
+            identity_obj[base.identity[m].name] = w;
+        }
+    }
+    json::Value face_doc = json::Object{};
+    face_doc["format"] = 1;
+    face_doc["head"] = "standard";
+    face_doc["identity"] = std::move(identity_obj);
+    face_doc["sculpt"] = sculpt_path;
+    face_doc["maps"] = json::Object{
+        {"albedo", albedo_path},
+        {"normal", normal_path},
+        {"roughness", rough_path},
+        {"displacement", disp_path},
+    };
+    std::string face_text = json::write(face_doc, json::Style::Pretty) + "\n";
+
+    std::vector<std::pair<std::string, std::string>> writes;
+    writes.emplace_back(face_path, std::move(face_text));
+    writes.emplace_back(sculpt_path, std::move(sculpt_glb).value());
+    writes.emplace_back(albedo_path, std::move(albedo_png).value());
+    writes.emplace_back(normal_path, std::move(normal_png).value());
+    writes.emplace_back(rough_path, std::move(rough_png).value());
+    writes.emplace_back(disp_path, std::move(disp_png).value());
+
+    json::Array written_files;
+    written_files.reserve(writes.size());
+    for (auto& [path, bytes] : writes) {
+        written_files.emplace_back(path);
+        auto before = session.read_project_file(path);
+        if (!before) {
+            return Reply::failure(before.error());
+        }
+        if (before.value() == bytes) {
+            continue;
+        }
+        if (auto staged = session.stage_file(path, bytes); !staged) {
+            return Reply::failure(staged.error());
+        }
+        session.add_undo_file(path, std::move(before).value(), std::move(bytes));
+    }
+
+    json::Value report = json::Object{};
+    report["mean_mm"] = mean_mm;
+    report["p95_mm"] = p95_mm;
+    report["max_mm"] = max_mm;
+    report["within_1mm"] = within_1mm;
+    report["landmarks"] = std::move(lm_report);
+    report["unfitted"] = static_cast<std::int64_t>(refined.value().unfitted.size());
+    report["out_of_space_vertices"] = static_cast<std::int64_t>(out_of_space_vertices);
+
+    json::Value result = json::Object{};
+    result["face"] = face_path;
+    result["files"] = std::move(written_files);
+    result["report"] = std::move(report);
+    return Reply::success(std::move(result));
+}
+
 Result<std::shared_ptr<const scene3d::FaceBase>> ensure_face_base(Session& session) {
     const std::string& mode = session.options().face_data;
     const bool force_stand_in =
@@ -2526,6 +2952,71 @@ void register_face_commands(Registry& registry) {
                                                "millimetres. Default false.")}},
             {"face"}),
         .handler = face_inspect,
+    });
+    json::Value fit_maps = property(
+        "object", "Optional scan texture paths (albedo, specular, normal, displacement) and "
+                  "displacement_scale_mm (number or \"from_normal_map\").");
+    json::Value disp_scale = property(
+        "string", "Displacement map scale in millimetres per unit, or \"from_normal_map\".");
+    disp_scale.as_object().erase("type");
+    disp_scale["oneOf"] = json::Array{
+        json::Object{{"type", "number"}, {"exclusiveMinimum", 0}},
+        json::Object{{"type", "string"}, {"enum", json::Array{"from_normal_map"}}},
+    };
+    fit_maps["properties"] = json::Object{
+        {"albedo", text_property("Scan albedo texture path.")},
+        {"specular", text_property("Scan specular texture path.")},
+        {"normal", text_property("Scan tangent-space normal map path.")},
+        {"displacement", text_property("Scan displacement map path.")},
+        {"displacement_scale_mm", std::move(disp_scale)},
+    };
+    fit_maps["additionalProperties"] = false;
+    json::Value fit_lms = property("object", "Optional scan-space landmarks {<name>: [x, y, z]}.");
+    fit_lms["additionalProperties"] = json::Object{
+        {"type", "array"},
+        {"items", json::Object{{"type", "number"}}},
+        {"minItems", 3},
+        {"maxItems", 3},
+    };
+    json::Value fit_rounds = property("object", "Optional solver round counts {shape, refine}.");
+    fit_rounds["properties"] = json::Object{
+        {"shape",
+         json::Object{{"type", "integer"},
+                      {"minimum", 1},
+                      {"maximum", 64},
+                      {"description", "Number of shape-space fitting rounds. Default 8."}}},
+        {"refine",
+         json::Object{{"type", "integer"},
+                      {"minimum", 1},
+                      {"maximum", 64},
+                      {"description", "Number of Laplacian refinement rounds. Default 6."}}},
+    };
+    fit_rounds["additionalProperties"] = false;
+    json::Value fit_size =
+        property("integer", "Baked map size in pixels (power of two, 16 to 8192). Default 2048.");
+    fit_size["minimum"] = 16;
+    fit_size["maximum"] = 8192;
+    registry.add({
+        .name = "face.fit",
+        .description =
+            "Fits a 3D head scan onto the standard head base: cleans floating pieces, "
+            "aligns by given landmarks or 24-orientation PCA + ICP, solves shape-space "
+            "identity weights and Laplacian refinement, bakes albedo/normal/roughness/"
+            "displacement maps onto the base UV layout, and writes faces/<slug>.face.json, "
+            ".sculpt.glb and the four PNG maps with a fit-accuracy report.",
+        .capabilities = {Read, Edit, Filesystem},
+        .effect = Effect::Edit,
+        .params = params_schema(
+            {{"scan", text_property("Scan mesh path (.glb, .gltf, .obj or .fbx).")},
+             {"name", text_property("Output face name (slugified into faces/<slug>.*).")},
+             {"maps", std::move(fit_maps)},
+             {"landmarks", std::move(fit_lms)},
+             {"rounds", std::move(fit_rounds)},
+             {"size", std::move(fit_size)},
+             {"delight",
+              property("boolean", "Delight scan albedo before transfer. Default true.")}},
+            {"scan", "name"}),
+        .handler = face_fit,
     });
 }
 
