@@ -1750,15 +1750,18 @@ designed faces of character recipes. [examples/face-tools](../../examples/face-t
 ### face.check
 
 Checks the project's faces (or `paths`, each against every other): every `.face.json` file and
-every character recipe whose `face` is designed (it has `from`, `controls`, `carves`, `blend` or
-`style`), but the files another face extends, blends or comes `from`, whose fields those faces
-take. Each face is sculpted on the same head and measured along 990 rays over its front, from
-under the chin to the forehead and ear to ear, and its side profile's front along 96 rows; two
-are too alike where they differ most (the mean of the largest tenth of the differences) by less
-than the [`face_rules`](storyboard-format.md#fields)' `shape_difference` (default 0.5, in percent
-of the head's size), or, when the rules set `profile_difference`, their profiles by less than it
-(in percent of the head's depth), reported once a pair. A wider face tells apart from the front
-and hardly from the side; a nose or a chin from both.
+every character recipe whose `face` is designed (it has `from`, `controls`, `carves`, `blend`,
+`style`, `head`, `identity`, `regions`, `drags`, `sculpt` or `baked`), but the files another face
+extends, blends or comes `from`, whose fields those faces take. Procedural faces are sculpted on
+the same head and measured along 990 rays over the front, from under the chin to the forehead and
+ear to ear, and the side profile's front along 96 rows; standard faces (`head: "standard"`) are
+measured both by `measure_face` (peak region distance across sliders in `σ` units) and by mesh
+rays and side profile. Two are too alike where they differ most by less than the
+[`face_rules`](storyboard-format.md#fields)' `shape_difference` (default 0.5, in percent of head
+size for procedural faces or in `σ` units for standard faces), or, when the rules set
+`profile_difference`, their profiles by less than it (in percent of the head's depth), reported
+once a pair. A wider face tells apart from the front and hardly from the side; a nose or a chin
+from both.
 A face whose `style` the rules' `styles` lack, whose sculpt controls leave their `controls`
 ranges, with more marks than `max_marks` or a kind of mark not in `marks`, or whose eyes, lips,
 brows or marks' colors are off the rules' palette is an error at its JSON Pointer (under
@@ -1773,22 +1776,26 @@ with their `shape` and `profile` differences. `test.run` runs it. Needs: `read`,
 ### face.generate
 
 Writes a `.face.json` face for a `name` from a `brief` in words, such as "a stern old soldier
-with a scar and a hooked nose". The brief's words lean its sculpt controls and the rest of the
-face: traits of the whole face (old, young, child, stern, kind, sly, tired, tough, noble, gaunt,
-round, weathered and words like them), a size or shape before a feature (big nose, thin lips,
-strong jaw, high cheekbones, deep-set eyes), shapes by themselves (hooked, button, cleft,
-hooded, protruding), marks (scar, freckles, mole, tattoo, warpaint, burn, bruise, wound,
-birthmark, rash), beards (beard, stubble, clean-shaven), brows (arched, bushy) and styles (toon,
-cartoon, stylized, painterly, low poly, realistic). `controls` are kept as given. The `style` is
-the param's, else the brief's, else the first of the covering `face_rules`' `styles`. It makes
-`candidates` faces (default 12, at most 64) from `seed`, each control near what the brief leans
-it to and within the rules' ranges, with the marks the rules allow, and keeps the first as far
-from every other face as the rules ask, else the farthest, writing it to `out` (default
-`faces/<name>.face.json`) with undo. Returns `out`, its `style`, the words it `understood` and
-`ignored`, `marks_left_out` when the rules allowed fewer, and its `nearest` face with how far
+with a scar and a hooked nose". `head` picks `"procedural"` (default) or `"standard"`. For
+`"standard"`, the brief's words map to region sliders (including `"hooked"` -> `dorsum_hump`
+`+2σ`, `"full lips"` -> `upper_lip_fullness` and `lower_lip_fullness` `+1.5σ`, plus all 46 control
+aliases) and each candidate samples identity weights from `N(0, 1)` via splitmix64 clipped to
+`±2σ`, scored against the cast with `face.check`. For `"procedural"`, the brief's words lean its
+sculpt controls and the rest of the face: traits of the whole face (old, young, child, stern, kind,
+sly, tired, tough, noble, gaunt, round, weathered and words like them), a size or shape before a
+feature (big nose, thin lips, strong jaw, high cheekbones, deep-set eyes), shapes by themselves
+(hooked, button, cleft, hooded, protruding), marks (scar, freckles, mole, tattoo, warpaint, burn,
+bruise, wound, birthmark, rash), beards (beard, stubble, clean-shaven), brows (arched, bushy) and
+styles (toon, cartoon, stylized, painterly, low poly, realistic). `controls` are kept as given. The
+`style` is the param's, else the brief's, else the first of the covering `face_rules`' `styles`. It
+makes `candidates` faces (default 12, at most 64) from `seed`, each control near what the brief
+leans it to and within the rules' ranges, with the marks the rules allow, and keeps the first as
+far from every other face as the rules ask, else the farthest, writing it to `out` (default
+`faces/<name>.face.json`) with undo. Returns `out`, `head`, its `style`, the words it `understood`
+and `ignored`, `marks_left_out` when the rules allowed fewer, and its `nearest` face with how far
 apart their `shape` and `profile` are; a `warning` says none was as far apart as the rules ask.
-A misspelled control is `-32602` at `/controls/<name>`, with the one meant. The same name,
-brief, seed and project make the same file. Needs: `read`, `edit`, `filesystem`.
+A misspelled control is `-32602` at `/controls/<name>`, with the one meant. The same name, brief,
+seed and project make the same file. Needs: `read`, `edit`, `filesystem`.
 
 ```json
 {"name": "Old Brann", "brief": "a stern old soldier with a scar and a hooked nose"}

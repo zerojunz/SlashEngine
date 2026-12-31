@@ -23,7 +23,15 @@ font, sound, `.frames.json`, `.material.json`, `.particles.json`, `.audio.json` 
 `export/CMakeLists.txt` with the engine sources, builds, signs and installs into
 `<project>/build/export/<preset>`. The data carries the engine's notices in
 `licenses/slashengine/` (its license, `THIRD_PARTY.md` and each dependency's license file,
-`cmake/stage_notices.cmake`) and each SDK package's in `licenses/<package>/`. Its work folder
+`cmake/stage_notices.cmake`) and each SDK package's in `licenses/<package>/`. When the project
+contains any `.character.json` or `.face.json` using `"head": "standard"`, staging bakes each
+standard head into `<stem>.head.glb`, sets `"baked"` in the staged recipe so the exported game
+loads it directly with no face-base cache, copies the `ict-facekit-light` and `momentum-human-rig`
+licence files into `licenses/<package>/`, and adds their notice lines to `licenses/NOTICES.txt`
+(if real face data is missing and `SLASH_FACE_DATA=stand_in` is not set, export fails at the
+`validate` step naming `slash-cli data install face`; projects with only procedural heads stage no
+face licence files; `$cli project validate` checks standard faces against the stand-in when face
+data is absent). Its work folder
 and full build log are in `<project>/.slash/export/<preset>/`; a failure reports the step and the
 end of the log. A Mac builds every platform: macOS and iOS with Xcode's tools, Windows and Linux
 with llvm-mingw and a glibc 2.31 Debian sysroot that the first such export downloads

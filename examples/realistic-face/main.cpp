@@ -4,8 +4,11 @@
 #include "slash/core/json.hpp"
 #include "slash/exporter/commands.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/scene3d/character.hpp"
 #include "slash/scene3d/face_base.hpp"
 #include "slash/scene3d/face_join.hpp"
+#include "slash/scene3d/standard_head.hpp"
+#include "slash/world/character.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/face.hpp"
@@ -33,6 +36,8 @@ int main() {
         std::filesystem::temp_directory_path() / ("slash-example-realistic-face-proj-" + tag);
     std::error_code ec;
     std::filesystem::create_directories(project_dir / "faces", ec);
+    std::filesystem::create_directories(project_dir / "characters", ec);
+    slash::scene3d::install_standard_head_source();
 
     slash::command::SessionOptions options;
     options.project_root = project_dir.string();
@@ -61,6 +66,10 @@ int main() {
         std::filesystem::remove_all(project_dir, ec);
         return 1;
     }
+    slash::scene3d::set_face_base_source(
+        [b = base.value()]() -> slash::Result<std::shared_ptr<const slash::scene3d::FaceBase>> {
+            return b;
+        });
     std::string surfaces;
     for (const slash::scene3d::ModelMaterial& mat : base.value()->rest.materials) {
         surfaces += (surfaces.empty() ? "" : ", ") + mat.name;
@@ -138,6 +147,42 @@ int main() {
         std::printf("warning: %s %s\n", w.find("pointer")->as_string().c_str(),
                     w.find("message")->as_string().c_str());
     }
+
+    const std::string hero_char =
+        R"({"format":1,"name":"Hero","face":{"head":"standard","regions":{"mouth_width":4}}})";
+    const std::filesystem::path char_path = project_dir / "characters" / "hero.character.json";
+    if (const auto w = slash::platform::write_file(char_path.string(), hero_char); !w) {
+        std::fprintf(stderr, "write hero character failed: %s\n", w.error().message.c_str());
+        std::filesystem::remove_all(project_dir, ec);
+        return 1;
+    }
+    const slash::command::Reply placed =
+        session.call("character.place",
+                     slash::json::parse(
+                         R"({"recipe":"characters/hero.character.json","id":"hero","at":[0,0,0]})")
+                         .value());
+    if (!placed.ok) {
+        std::fprintf(stderr, "character.place failed: %s\n", placed.message.c_str());
+        std::filesystem::remove_all(project_dir, ec);
+        return 1;
+    }
+    const slash::command::Reply checked = session.call("character.check", slash::json::Object{});
+    if (!checked.ok) {
+        std::fprintf(stderr, "character.check failed: %s\n", checked.message.c_str());
+        std::filesystem::remove_all(project_dir, ec);
+        return 1;
+    }
+    const auto parsed_char =
+        slash::world::parse_character(slash::json::parse(hero_char).value(), {});
+    const auto built_head =
+        slash::scene3d::build_standard_head(*base.value(), parsed_char.value().face, {});
+    const slash::world::StandardHeadInfo info =
+        slash::scene3d::standard_head_info(built_head.value());
+    std::printf("character: placed=hero check_errors=%zu head=%.3fx%.3fx%.3f neck=%.3f\n",
+                checked.value.find("errors")->as_array().size(), static_cast<double>(info.width),
+                static_cast<double>(info.height), static_cast<double>(info.depth),
+                static_cast<double>(info.neck_radius));
+    std::printf("bust_bones: Neck, Head, Jaw, LeftEye, RightEye\n");
 
     std::filesystem::remove_all(project_dir, ec);
     return 0;
