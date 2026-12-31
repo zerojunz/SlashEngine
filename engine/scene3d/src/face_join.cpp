@@ -1623,11 +1623,11 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
             const Vec3d ty = cross_d(n, tx);
             int escaped = 0;
             constexpr int kRays = 64;
-            for (int r = 0; r < kRays; ++r) {
-                const std::uint64_t h1 =
-                    splitmix64((vi * 131ULL) + (static_cast<std::uint64_t>(r) * 2ULL) + 1ULL);
-                const std::uint64_t h2 =
-                    splitmix64((vi * 131ULL) + (static_cast<std::uint64_t>(r) * 2ULL) + 2ULL);
+            for (std::uint64_t r = 0; r < static_cast<std::uint64_t>(kRays); ++r) {
+                const auto base_seed =
+                    (static_cast<std::uint64_t>(vi) * std::uint64_t{131}) + (r * std::uint64_t{2});
+                const std::uint64_t h1 = splitmix64(base_seed + std::uint64_t{1});
+                const std::uint64_t h2 = splitmix64(base_seed + std::uint64_t{2});
                 const double u1 = static_cast<double>(h1 >> 11U) * (1.0 / 9007199254740992.0);
                 const double u2 = static_cast<double>(h2 >> 11U) * (1.0 / 9007199254740992.0);
                 const double cos_theta = std::sqrt(u1);
