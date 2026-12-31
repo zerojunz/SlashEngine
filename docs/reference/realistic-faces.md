@@ -138,10 +138,13 @@ warnings and optional 76 standard landmarks.
 
 **Control aliases:** All 46 procedural control names (`head.width`, `eyes.size`, `nose.length`,
 `mouth.width`, `jaw.angle`, `brow.tilt`, `definition`, etc.) are accepted inside `regions` in
-their `-1..1` units, mapped to `±safe_limit` (the verified both-sign decoupled and float32
-non-inverting operating range, capped at `±3σ`) of the corresponding slider(s) on both sides when
-paired (`brow.tilt` raises the outer brow ends while keeping the brow-height difference).
-`face.inspect` reports both statistical `range` (`±3σ`) and `safe_range` (`±safe_limit`).
+their `-1..1` units, mapped to `±safe_limit` (capped at `±3σ`) of each target slider on both sides
+when paired (`brow.tilt` raises the outer brow ends over its constrained safe span while keeping
+the brow-height difference). The ≤ 0.2 sibling decoupling guarantee applies to individual sliders
+within their own family over `±safe_limit`; composite and cross-family aliases (such as
+`definition`, `eyes.size`, paired `_l/_r` aliases and `brow.tilt`) combine their target sliders
+without a cross-family decoupling guarantee, while keeping skin triangles non-inverted in float32.
+`face.inspect` reports both statistical `range` (`±3σ`) and verified `safe_range` (`±safe_limit`).
 
 ## Rendering
 

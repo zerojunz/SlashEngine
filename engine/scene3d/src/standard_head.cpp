@@ -174,11 +174,11 @@ double scale_non_inverting_delta(std::span<const Vec3> base_pos, const SkinCheck
     return lo;
 }
 
-void add_brow_tilt_delta(const FaceBase& base, std::span<const Vec3> base_pos, double alias_val,
-                         std::span<Vec3d> out_delta) {
+double add_brow_tilt_delta(const FaceBase& base, std::span<const Vec3> base_pos, double alias_val,
+                           std::span<Vec3d> out_delta) {
     if (alias_val == 0.0 || base.identity.empty() || base.rest.meshes.empty() ||
         base.rest.meshes[0].surfaces.empty()) {
-        return;
+        return 0.0;
     }
     const auto& names = world::standard_landmark_names();
     const auto find_lm = [&](std::string_view key) -> std::optional<std::uint32_t> {
@@ -194,7 +194,7 @@ void add_brow_tilt_delta(const FaceBase& base, std::span<const Vec3> base_pos, d
     const auto bl2 = find_lm("brow_l_2");
     const auto br2 = find_lm("brow_r_2");
     if (!bl4 || !br4 || !bl2 || !br2) {
-        return;
+        return 0.0;
     }
     const std::size_t skin_count = base.rest.meshes[0].surfaces[0].vertices.size();
     const Vec3d p_bl4 = to_d(base_pos[*bl4]);
@@ -225,7 +225,7 @@ void add_brow_tilt_delta(const FaceBase& base, std::span<const Vec3> base_pos, d
     }
     const double raw_sq = ordered_dot(grad, grad);
     if (raw_sq < 1e-6) {
-        return;
+        return 0.0;
     }
     const double sigma_mm = std::sqrt(raw_sq);
     DenseMatrix a;
@@ -241,15 +241,24 @@ void add_brow_tilt_delta(const FaceBase& base, std::span<const Vec3> base_pos, d
     }
     const auto solved = solve_spd(std::move(a), grad);
     if (!solved) {
-        return;
+        return 0.0;
     }
     const double resp = ordered_dot(grad, solved.value());
     if (resp <= 1e-9 || !std::isfinite(resp)) {
-        return;
+        return 0.0;
     }
-    const double target_mm = alias_val * 3.0 * sigma_mm;
+    std::vector<double> dir(n_modes, 0.0);
     for (std::size_t m = 0; m < n_modes; ++m) {
-        const double wm = (solved.value()[m] / resp) * target_mm;
+        dir[m] = solved.value()[m] / resp;
+    }
+    const double dir_norm = std::sqrt(std::max(0.0, ordered_dot(dir, dir)));
+    if (dir_norm <= 1e-9 || !std::isfinite(dir_norm)) {
+        return 0.0;
+    }
+    const double safe_span = std::min(3.0 * sigma_mm, 3.0 / dir_norm);
+    const double target_mm = alias_val * safe_span;
+    for (std::size_t m = 0; m < n_modes; ++m) {
+        const double wm = dir[m] * target_mm;
         if (wm == 0.0) {
             continue;
         }
@@ -264,6 +273,7 @@ void add_brow_tilt_delta(const FaceBase& base, std::span<const Vec3> base_pos, d
             }
         }
     }
+    return std::abs(target_mm) / sigma_mm;
 }
 
 void add_slider_deltas(const FaceBase& base, const std::vector<RegionSlider>& sliders,
@@ -444,22 +454,27 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
             if (name == "brow.tilt") {
                 brow_tilt_val += v;
             } else {
+                double max_sigs = 0.0;
                 for (const std::string_view tname : targets) {
                     if (const auto tidx = world::face_slider_index(tname);
                         tidx && *tidx < local_sliders.size() && local_sliders[*tidx].sigma > 0.0) {
                         const double span = local_sliders[*tidx].safe_limit > 0.0
                                                 ? local_sliders[*tidx].safe_limit
                                                 : (3.0 * local_sliders[*tidx].sigma);
-                        slider_vals[*tidx] += v * span;
+                        const double delta_val = v * span;
+                        slider_vals[*tidx] += delta_val;
+                        max_sigs =
+                            std::max(max_sigs, std::abs(delta_val) / local_sliders[*tidx].sigma);
                     }
                 }
-            }
-            if (std::abs(v) > 1.0) {
-                const double sigs = std::abs(v) * 3.0;
-                out.warnings.push_back({.pointer = "/regions/" + name,
-                                        .message = name + " is " + format_sigmas(sigs) +
-                                                   " sigma from the mean (range +/-3 sigma)",
-                                        .sigmas = sigs});
+                if (std::abs(v) > 1.0) {
+                    out.warnings.push_back({.pointer = "/regions/" + name,
+                                            .message = name + " exceeds alias range [-1, 1] (" +
+                                                       format_sigmas(std::abs(v)) +
+                                                       "x safe_limit, " + format_sigmas(max_sigs) +
+                                                       " sigma from the mean)",
+                                            .sigmas = max_sigs});
+                }
             }
         }
     }
@@ -491,7 +506,16 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
         std::vector<Vec3d> region_delta(vcount, Vec3d{});
         add_slider_deltas(base, local_sliders, slider_vals, vcount, region_delta);
         if (brow_tilt_val != 0.0) {
-            add_brow_tilt_delta(base, base_pos, brow_tilt_val, region_delta);
+            const double brow_sigs =
+                add_brow_tilt_delta(base, base_pos, brow_tilt_val, region_delta);
+            if (std::abs(brow_tilt_val) > 1.0) {
+                out.warnings.push_back({.pointer = "/regions/brow.tilt",
+                                        .message = "brow.tilt exceeds alias range [-1, 1] (" +
+                                                   format_sigmas(std::abs(brow_tilt_val)) +
+                                                   "x safe_limit, " + format_sigmas(brow_sigs) +
+                                                   " sigma from the mean)",
+                                        .sigmas = brow_sigs});
+            }
         }
         const double region_scale =
             scale_non_inverting_delta(base_pos, skin_check, accum_delta, region_delta);

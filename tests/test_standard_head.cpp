@@ -266,6 +266,22 @@ TEST_CASE("standard head: identity, regions, drags, sculpt and asymmetry layers 
     }
 
     {
+        const auto mw_idx = world::face_slider_index("mouth_width");
+        REQUIRE(mw_idx.has_value());
+        const auto& mw = base->region_sliders[*mw_idx];
+        REQUIRE(mw.sigma > 0.0);
+        REQUIRE(mw.safe_limit > 0.0);
+        const world::CharacterFace over_alias = parse_face_json(
+            R"({"format": 1, "head": "standard", "regions": {"mouth.width": 1.2}})");
+        const auto built = scene3d::build_standard_head(*base, over_alias, no_files());
+        REQUIRE_MESSAGE(built.ok(), built.error().message);
+        REQUIRE(built.value().warnings.size() == 1);
+        CHECK(built.value().warnings[0].pointer == "/regions/mouth.width");
+        CHECK(built.value().warnings[0].sigmas ==
+              doctest::Approx((1.2 * mw.safe_limit) / mw.sigma).epsilon(1e-4));
+    }
+
+    {
         const world::CharacterFace face = parse_face_json(
             R"({"format": 1, "head": "standard", "shape_space": "faces/studio.shapes.json"})");
         const auto built = scene3d::build_standard_head(*base, face, no_files());
