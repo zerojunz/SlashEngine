@@ -340,18 +340,27 @@ Measures measure_standard_head(const scene3d::FaceBase& base, const scene3d::Sta
     return out;
 }
 
-Measures measure(Session& session, const world::CharacterFace& face,
-                 const world::FileReader& read) {
+Result<Measures> measure(Session& session, const world::CharacterFace& face,
+                         const world::FileReader& read) {
     if (face.head == "standard") {
-        if (auto ensured = ensure_face_base(session); ensured) {
-            const scene3d::ModelReader model_read =
-                read ? scene3d::ModelReader([&read](std::string_view p) { return read(p); })
-                     : scene3d::ModelReader{};
-            if (auto built = scene3d::build_standard_head(*ensured.value(), face, model_read);
-                built) {
-                return measure_standard_head(*ensured.value(), built.value());
-            }
+        const scene3d::ModelReader model_read =
+            read ? scene3d::ModelReader([&read](std::string_view p) { return read(p); })
+                 : scene3d::ModelReader{};
+        auto ensured = ensure_face_base(session);
+        if (!ensured) {
+            return ensured.error();
         }
+        auto built = face.baked.empty()
+                         ? scene3d::build_standard_head(*ensured.value(), face, model_read)
+                         : scene3d::resolve_standard_head(face, model_read);
+        if (!built) {
+            return built.error();
+        }
+        if (built.value().measures.empty() &&
+            built.value().rest.size() == ensured.value()->vertex_count()) {
+            built.value().measures = scene3d::measure_face(*ensured.value(), built.value().rest);
+        }
+        return measure_standard_head(*ensured.value(), built.value());
     }
     const world::HeadShape head;
     Measures out;
@@ -647,11 +656,15 @@ Cast read_cast(Session& session, const std::vector<std::string>& files) {
             }
             face = std::move(recipe.value().face);
         }
+        auto measured = measure(session, face, read);
+        if (!measured) {
+            out.problems.push_back(failure(item.path, item.pointer, measured.error().message));
+            continue;
+        }
         Face entry{.path = std::move(item.path),
                    .pointer = std::move(item.pointer),
                    .face = std::move(face),
-                   .measures = {}};
-        entry.measures = measure(session, entry.face, read);
+                   .measures = std::move(measured).value()};
         out.faces.push_back(std::move(entry));
     }
     return out;
@@ -1825,20 +1838,24 @@ Reply face_generate(Session& session, const json::Value& params) {
         world::CharacterFace face =
             use_standard ? standard_candidate(*base, allowed, brief_sigmas, style, random, fixed)
                          : candidate(allowed, covering, style, random, fixed);
-        const Measures measures = measure(session, face, read);
+        auto measured = measure(session, face, read);
+        if (!measured) {
+            return Reply::failure(measured.error());
+        }
+        const Measures& measures = measured.value();
         real_t score = cast.faces.empty() ? 0.0F : 1e9F;
         std::size_t nearest = 0;
         Apart nearest_apart;
         for (std::size_t o = 0; o < cast.faces.size(); ++o) {
-            const Apart measured = apart(measures, cast.faces[o].measures);
-            real_t s = measured.shape / asks.shape;
+            const Apart gap = apart(measures, cast.faces[o].measures);
+            real_t s = gap.shape / asks.shape;
             if (asks.profile > 0.0F) {
-                s = std::min(s, measured.profile / asks.profile);
+                s = std::min(s, gap.profile / asks.profile);
             }
             if (s < score) {
                 score = s;
                 nearest = o;
-                nearest_apart = measured;
+                nearest_apart = gap;
             }
         }
         if (score > best_score && (best_score < 1.0F || !have_best)) {

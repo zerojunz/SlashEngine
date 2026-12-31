@@ -98,6 +98,8 @@ struct CharacterMeasures {
     float neck_radius = 0.0F;
 };
 [[nodiscard]] CharacterMeasures character_measures(const CharacterRecipe& recipe);
+[[nodiscard]] CharacterMeasures character_measures(const CharacterRecipe& recipe,
+                                                   const FileReader& read);
 [[nodiscard]] HeadShape character_head(const CharacterMeasures& measures);
 
 struct StandardHeadInfo {
@@ -159,7 +161,8 @@ struct CutoutBone {
     std::vector<CutoutShape> shapes;
 };
 [[nodiscard]] std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
-                                                       std::span<const float> expressions = {});
+                                                       std::span<const float> expressions = {},
+                                                       const FileReader& read = {});
 
 struct CycleSide {
     float upper_leg = 0.0F;

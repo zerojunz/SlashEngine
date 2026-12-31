@@ -1304,17 +1304,75 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
                                        {}};
                             return false;
                         }
+                        auto strip_baked_face = [&](json::Value& face_obj, bool inline_face) {
+                            if (!face_obj.is_object()) {
+                                face_obj = json::Object{};
+                            }
+                            auto& obj = face_obj.as_object();
+                            for (const std::string_view drop :
+                                 {"from", "extends", "blend", "identity", "regions", "drags",
+                                  "sculpt", "shape_space", "controls", "carves", "style",
+                                  "eye_size", "eye_spacing", "nose", "ears"}) {
+                                obj.erase(std::string(drop));
+                            }
+                            if (inline_face) {
+                                obj.erase("format");
+                            }
+                            face_obj["head"] = "standard";
+                            face_obj["baked"] = baked_rel;
+                        };
+                        std::function<json::Value(const json::Value&, int)> resolve_face_doc =
+                            [&](const json::Value& doc, int depth) -> json::Value {
+                            if (!doc.is_object() || depth > 8) {
+                                return doc;
+                            }
+                            std::string parent_path;
+                            if (const json::Value* ext = doc.find("extends");
+                                ext != nullptr && ext->is_string()) {
+                                parent_path = ext->as_string();
+                            } else if (const json::Value* frm = doc.find("from");
+                                       frm != nullptr && frm->is_string()) {
+                                parent_path = frm->as_string();
+                            }
+                            if (parent_path.empty()) {
+                                return doc;
+                            }
+                            auto parent_text = reader(parent_path);
+                            if (!parent_text) {
+                                return doc;
+                            }
+                            auto parent_parsed = json::parse(parent_text.value());
+                            if (!parent_parsed || !parent_parsed.value().is_object()) {
+                                return doc;
+                            }
+                            json::Value merged = resolve_face_doc(parent_parsed.value(), depth + 1);
+                            if (!merged.is_object()) {
+                                return doc;
+                            }
+                            for (const auto& [k, v] : doc.as_object()) {
+                                if (k == "extends" || k == "from") {
+                                    continue;
+                                }
+                                merged[k] = v;
+                            }
+                            return merged;
+                        };
                         json::Value updated = rec.doc;
                         if (rec.is_character) {
+                            if (auto resolved = world::resolve_character(rec.doc, reader);
+                                resolved) {
+                                updated = std::move(resolved).value();
+                                updated.as_object().erase("extends");
+                            }
                             if (updated.find("face") == nullptr ||
                                 !updated.find("face")->is_object()) {
                                 updated["face"] = json::Object{};
                             }
-                            updated["face"]["head"] = "standard";
-                            updated["face"]["baked"] = baked_rel;
+                            updated["face"] = resolve_face_doc(updated["face"], 0);
+                            strip_baked_face(updated["face"], true);
                         } else {
-                            updated["head"] = "standard";
-                            updated["baked"] = baked_rel;
+                            updated = resolve_face_doc(rec.doc, 0);
+                            strip_baked_face(updated, false);
                         }
                         if (auto written = platform::write_file(
                                 (data / rec.file).string(),
@@ -1353,7 +1411,7 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
                                    {}};
                         return false;
                     }
-                } else {
+                } else if (stand_in) {
                     const std::string stub = pkg->notice + "\nLicense: " + pkg->license +
                                              "\nSource: " + pkg->download.url + "\n";
                     if (auto written = platform::write_file(dst.string(), stub); !written) {
@@ -1363,6 +1421,13 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
                                    {}};
                         return false;
                     }
+                } else {
+                    failure = {"stage",
+                               "missing license file " + pkg->license_file + " for " +
+                                   pkg->download.name +
+                                   "; reinstall with slash-cli data install face",
+                               {}};
+                    return false;
                 }
                 if (!pkg->notice.empty() && notices.find(pkg->notice) == std::string::npos) {
                     if (!notices.empty() && notices.back() != '\n') {

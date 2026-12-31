@@ -3169,4 +3169,120 @@ TEST_CASE("exports bake standard heads, stage licenses and notices, and require 
         CHECK(contains(err->find("errors")->as_array()[0].find("message")->as_string(),
                        "slash-cli data install face"));
     }
+
+    {
+        const ScopedVariable stand_in("SLASH_FACE_DATA", "stand_in");
+        const fs::path folder = fs::temp_directory_path() / "slash_exporter_inherited_std_head";
+        fs::remove_all(folder);
+        struct Cleanup {
+            fs::path p;
+            ~Cleanup() { fs::remove_all(p); }
+        } cleanup{folder};
+        fs::create_directories(folder / "characters");
+        fs::create_directories(folder / "faces");
+        REQUIRE(slash::platform::write_file(
+                    (folder / "project.json").string(),
+                    R"({"format": 1, "name": "Inherited", "main_scene": "main.scene.json"})")
+                    .ok());
+        REQUIRE(slash::platform::write_file(
+                    (folder / "main.scene.json").string(),
+                    R"({"format": 1, "entities": {"bad": {"components": {"Bogus": {}}}}})")
+                    .ok());
+        REQUIRE(slash::platform::write_file(
+                    (folder / "faces" / "base.face.json").string(),
+                    R"({"format": 1, "head": "standard", "regions": {"mouth_width": 4}})")
+                    .ok());
+        REQUIRE(
+            slash::platform::write_file(
+                (folder / "characters" / "inherited.character.json").string(),
+                R"({"format": 1, "name": "Inherited", "face": {"from": "faces/base.face.json"}})")
+                .ok());
+
+        exporter::ExportOptions options;
+        options.target = host;
+        options.project = folder.string();
+        (void)exporter::export_game(options);
+        const fs::path data = folder / ".slash" / "export" / host / "data";
+        REQUIRE(fs::exists(data / "characters" / "inherited.head.glb"));
+        auto staged_char =
+            slash::platform::read_file((data / "characters" / "inherited.character.json").string());
+        REQUIRE(staged_char.ok());
+        const json::Value staged_doc = parse(staged_char.value());
+        const json::Value* staged_face = staged_doc.find("face");
+        REQUIRE(staged_face != nullptr);
+        CHECK(staged_face->find("baked")->as_string() == "characters/inherited.head.glb");
+        CHECK(staged_face->find("from") == nullptr);
+        CHECK(staged_face->find("format") == nullptr);
+
+        const ScopedVariable unset_stand_in("SLASH_FACE_DATA", "");
+        slash::scene3d::set_face_base_source({});
+        bool saw_missing = false;
+        const slash::log::Sink prev_sink = slash::log::sink();
+        slash::log::set_sink([&](slash::log::Level /*level*/, std::string_view line) {
+            if (line.find("face_data_missing") != std::string_view::npos) {
+                saw_missing = true;
+            }
+        });
+        const slash::scene3d::ModelReader only_baked_reader =
+            [&](std::string_view rel) -> slash::Result<std::string> {
+            if (rel == "characters/inherited.head.glb") {
+                return slash::platform::read_file((data / std::string(rel)).string());
+            }
+            return slash::make_error(slash::ErrorCode::NotFound, "parent intentionally absent");
+        };
+        auto loaded = slash::scene3d::load_model(
+            staged_char.value(), "characters/inherited.character.json", only_baked_reader);
+        slash::log::set_sink(prev_sink);
+        REQUIRE_MESSAGE(loaded.ok(), loaded.error().message);
+        CHECK_FALSE(saw_missing);
+        CHECK(loaded.value().meshes[0].blend_shapes.size() == 56);
+    }
+
+    {
+        const fs::path fake_data = fs::temp_directory_path() / "slash_exporter_missing_lic_data";
+        const fs::path folder = fs::temp_directory_path() / "slash_exporter_missing_lic_proj";
+        fs::remove_all(fake_data);
+        fs::remove_all(folder);
+        struct Cleanup {
+            fs::path a;
+            fs::path b;
+            ~Cleanup() {
+                fs::remove_all(a);
+                fs::remove_all(b);
+            }
+        } cleanup{fake_data, folder};
+        for (const exporter::DataPackage& pkg : exporter::data_packages()) {
+            const fs::path dir = fake_data / pkg.download.name;
+            fs::create_directories(dir);
+            REQUIRE(slash::platform::write_file((dir / ".slash-installed").string(),
+                                                std::string("{\"sha256\":\"") +
+                                                    pkg.download.sha256 + "\"}")
+                        .ok());
+        }
+        fs::create_directories(folder / "characters");
+        REQUIRE(slash::platform::write_file(
+                    (folder / "project.json").string(),
+                    R"({"format": 1, "name": "MissingLic", "main_scene": "main.scene.json"})")
+                    .ok());
+        REQUIRE(slash::platform::write_file((folder / "main.scene.json").string(),
+                                            R"({"format": 1, "entities": {}})")
+                    .ok());
+        REQUIRE(
+            slash::platform::write_file(
+                (folder / "characters" / "mira.character.json").string(),
+                R"({"format": 1, "name": "Mira", "face": {"head": "standard", "baked": "characters/mira.head.glb"}})")
+                .ok());
+
+        const ScopedVariable no_stand_in("SLASH_FACE_DATA", "");
+        const ScopedVariable data_dir_env("SLASH_DATA_DIR", fake_data.string());
+        exporter::ExportOptions options;
+        options.target = host;
+        options.project = folder.string();
+        const exporter::ExportResult result = exporter::export_game(options);
+        CHECK_FALSE(result.ok);
+        const json::Value* err = result.json.find("error");
+        REQUIRE(err != nullptr);
+        CHECK(err->find("step")->as_string() == "stage");
+        CHECK(contains(err->find("message")->as_string(), "missing license file"));
+    }
 }

@@ -178,30 +178,8 @@ StandardHeadPlacement compute_standard_head_placement(const StandardHead& head,
                                                       const CharacterMeasures& m) {
     StandardHeadPlacement out;
     const ModelSurface& skin = head.model.meshes[0].surfaces[0];
-    float min_y = std::numeric_limits<float>::infinity();
-    for (const render::Vertex3D& v : skin.vertices) {
-        min_y = std::min(min_y, v.position[1]);
-    }
-    if (!std::isfinite(min_y)) {
-        min_y = 0.0F;
-    }
-    const float collar_band = min_y + 0.012F;
-    double cx_sum = 0.0;
-    double cz_sum = 0.0;
-    std::size_t collar_count = 0;
-    for (const render::Vertex3D& v : skin.vertices) {
-        if (v.position[1] <= collar_band) {
-            cx_sum += static_cast<double>(v.position[0]);
-            cz_sum += static_cast<double>(v.position[2]);
-            ++collar_count;
-        }
-    }
-    const real_t collar_cx =
-        collar_count > 0 ? static_cast<real_t>(cx_sum / static_cast<double>(collar_count)) : 0.0F;
-    const real_t collar_cz =
-        collar_count > 0 ? static_cast<real_t>(cz_sum / static_cast<double>(collar_count)) : 0.0F;
-    out.offset = {-collar_cx, static_cast<real_t>(m.shoulder) - static_cast<real_t>(min_y),
-                  -collar_cz};
+    const Vec3 collar = standard_head_collar_center(head);
+    out.offset = {-collar.x, static_cast<real_t>(m.shoulder) - collar.y, -collar.z};
     out.neck = {0.0F, m.shoulder, 0.0F};
 
     const auto eye_l_c = head.model.meshes[0].surfaces.size() > 1
@@ -1085,13 +1063,15 @@ void add_standard_head(const StandardHead& head, const StandardHeadPlacement& pl
                 const double r = std::sqrt((dx * dx) + (dz * dz));
                 const double ux = r > 1e-6 ? dx / r : 1.0;
                 const double uz = r > 1e-6 ? dz / r : 0.0;
-                const double rx = std::clamp(r * 1.04, static_cast<double>(m.neck_radius * 0.75F),
-                                             static_cast<double>(m.chest_half_width * 0.92F));
-                const double rz = std::clamp(r * 1.04, static_cast<double>(m.neck_radius * 0.75F),
-                                             static_cast<double>(m.chest_depth * 0.92F));
-                const Vec3 bot{static_cast<real_t>(ux * rx),
-                               std::min<real_t>(node.pos.y - (0.015F * m.scale), m.shoulder - drop),
-                               static_cast<real_t>(uz * rz)};
+                const double hi_x = std::max(0.01, static_cast<double>(m.chest_half_width * 0.92F));
+                const double hi_z = std::max(0.01, static_cast<double>(m.chest_depth * 0.92F));
+                const double lo_x = std::min(static_cast<double>(m.neck_radius * 0.75F), hi_x);
+                const double lo_z = std::min(static_cast<double>(m.neck_radius * 0.75F), hi_z);
+                const double rx = std::clamp(r * 1.04, lo_x, hi_x);
+                const double rz = std::clamp(r * 1.04, lo_z, hi_z);
+                const real_t bot_y = std::max<real_t>(
+                    m.waist, node.pos.y - std::max<real_t>(0.015F * m.scale, drop));
+                const Vec3 bot{static_cast<real_t>(ux * rx), bot_y, static_cast<real_t>(uz * rz)};
                 body_ring.push_back(bot);
                 body_w.push_back(body.trunk_at(bot.y));
             }

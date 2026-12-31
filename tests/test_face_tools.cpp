@@ -516,4 +516,14 @@ TEST_CASE(
         REQUIRE(ok_check["pairs"].as_array().size() == 1);
         CHECK(ok_check["pairs"].as_array()[0]["silhouette"].as_double() > 0.05);
     }
+
+    {
+        Project bad_sculpt(
+            "face_check_bad_sculpt_proj",
+            {{"faces/broken.face.json",
+              R"({"format": 1, "head": "standard", "sculpt": "faces/does_not_exist.glb"})"}});
+        json::Value checked = bad_sculpt.ok("face.check", R"({})");
+        REQUIRE_FALSE(checked["errors"].as_array().empty());
+        CHECK(checked["errors"].as_array()[0]["file"].as_string() == "faces/broken.face.json");
+    }
 }

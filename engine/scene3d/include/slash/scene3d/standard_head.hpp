@@ -46,6 +46,7 @@ struct StandardHead {
                                                          const ModelReader& read);
 
 [[nodiscard]] world::StandardHeadInfo standard_head_info(const StandardHead& head);
+[[nodiscard]] Vec3 standard_head_collar_center(const StandardHead& head);
 
 [[nodiscard]] std::string baked_head_path(std::string_view recipe_path);
 [[nodiscard]] Model exportable_head_model(const StandardHead& head);
