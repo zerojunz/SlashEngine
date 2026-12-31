@@ -1812,6 +1812,25 @@ misspelled expression is `-32602` at `/expressions/<name>`, with the one meant. 
  "expressions": {"mouthSmileLeft": 0.6, "mouthSmileRight": 0.6}}
 ```
 
+### face.inspect
+
+Inspects a `.face.json` or `.character.json`'s `face`. For a `"standard"` head, builds the head
+on the active face base and returns `head: "standard"`, `measures` (each slider's current `value`,
+`unit`, statistical `range: [mean - 3σ, mean + 3σ]`, and verified decoupled non-inverting
+`safe_range: [mean - safe_limit, mean + safe_limit]`, plus `unavailable: true` if its region has
+no active mode on the base), `drags` (`landmark`, `target_mm`, `remaining_mm`), non-zero `identity` weights,
+out-of-range `warnings` (`pointer`, `message`, optional `sigmas`), `out_of_space_mm` (the sculpt
+layer's 95th-percentile residual orthogonal to the identity modes), and optionally all 76 standard
+`landmarks` in millimetres when `landmarks: true`. Without `sliders`, `measures` lists the sliders
+the face sets plus any past 3σ. A misspelled slider name in `sliders` is `-32602` at
+`/sliders/<i>` with a closest match. For a `"procedural"` head, returns `head: "procedural"`,
+`style`, non-zero `controls`, `asymmetry` and `seed`. Needs: `read`, `filesystem`.
+
+```json
+{"face": "faces/hero.face.json", "sliders": ["mouth_width", "nose_bridge_height"],
+ "landmarks": true}
+```
+
 ## Creatures
 
 Placing, populating and working [creatures](scene-format.md#creatures).

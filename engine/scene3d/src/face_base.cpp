@@ -325,7 +325,49 @@ Result<void> write_face_base(const FaceBase& base, std::string_view folder_path)
     meta["regions"] = std::move(reg_json);
 
     const std::string meta_text = json::write(meta, json::Style::Compact);
-    const std::string regions_text = "[]";
+    json::Array slider_arr;
+    slider_arr.reserve(base.region_sliders.size());
+    for (const RegionSlider& slider : base.region_sliders) {
+        json::Value entry = json::Object{};
+        entry["name"] = slider.name;
+        entry["family"] = slider.family;
+        const char* kind_str = "distance";
+        if (slider.measure.kind == FaceMeasure::Kind::Angle) {
+            kind_str = "angle";
+        } else if (slider.measure.kind == FaceMeasure::Kind::Projection) {
+            kind_str = "projection";
+        }
+        entry["kind"] = kind_str;
+        entry["landmarks"] = json::Array{static_cast<std::int64_t>(slider.measure.landmarks[0]),
+                                         static_cast<std::int64_t>(slider.measure.landmarks[1]),
+                                         static_cast<std::int64_t>(slider.measure.landmarks[2])};
+        entry["axis"] = json::Array{static_cast<double>(to_float(slider.measure.axis.x)),
+                                    static_cast<double>(to_float(slider.measure.axis.y)),
+                                    static_cast<double>(to_float(slider.measure.axis.z))};
+        entry["sigma"] = slider.sigma;
+        entry["safe_limit"] = slider.safe_limit;
+        json::Array dir_arr;
+        dir_arr.reserve(slider.direction.size());
+        for (const double d : slider.direction) {
+            dir_arr.emplace_back(d);
+        }
+        entry["direction"] = std::move(dir_arr);
+        json::Array verts_arr;
+        verts_arr.reserve(slider.vertices.size());
+        for (const std::uint32_t v : slider.vertices) {
+            verts_arr.emplace_back(static_cast<std::int64_t>(v));
+        }
+        entry["vertices"] = std::move(verts_arr);
+        json::Array fall_arr;
+        fall_arr.reserve(slider.falloff.size());
+        for (const float f : slider.falloff) {
+            fall_arr.emplace_back(static_cast<double>(f));
+        }
+        entry["falloff"] = std::move(fall_arr);
+        slider_arr.push_back(std::move(entry));
+    }
+    const std::string regions_text =
+        json::write(json::Value(std::move(slider_arr)), json::Style::Compact);
 
     std::error_code ec;
     const fs::path parent = folder.parent_path();
@@ -638,6 +680,112 @@ Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_p
             return make_error(ErrorCode::InvalidArgument, "base.shapes.json invalid region value");
         }
         out->regions.push_back(static_cast<FaceRegion>(static_cast<std::uint8_t>(r.as_int())));
+    }
+
+    const auto& slider_defs = world::face_sliders();
+    const auto& rs_arr = parsed_regions.value().as_array();
+    if (rs_arr.size() != slider_defs.size()) {
+        return make_error(ErrorCode::InvalidArgument, "regions.json wrong slider count");
+    }
+    out->region_sliders.reserve(rs_arr.size());
+    for (std::size_t i = 0; i < rs_arr.size(); ++i) {
+        const json::Value& item = rs_arr[i];
+        if (!item.is_object()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "regions.json slider entry is not an object");
+        }
+        const json::Value* sname = item.find("name");
+        const json::Value* sfam = item.find("family");
+        const json::Value* skind = item.find("kind");
+        const json::Value* slms = item.find("landmarks");
+        const json::Value* saxis = item.find("axis");
+        const json::Value* ssigma = item.find("sigma");
+        const json::Value* ssafe = item.find("safe_limit");
+        const json::Value* sdir = item.find("direction");
+        const json::Value* sverts = item.find("vertices");
+        const json::Value* sfall = item.find("falloff");
+        if (sname == nullptr || !sname->is_string() || sname->as_string() != slider_defs[i].name ||
+            sfam == nullptr || !sfam->is_string() || sfam->as_string() != slider_defs[i].family ||
+            skind == nullptr || !skind->is_string() || slms == nullptr || !slms->is_array() ||
+            slms->as_array().size() != 3 || saxis == nullptr || !saxis->is_array() ||
+            saxis->as_array().size() != 3 || ssigma == nullptr || !ssigma->is_number() ||
+            !std::isfinite(ssigma->as_double()) || ssigma->as_double() < 0.0 || ssafe == nullptr ||
+            !ssafe->is_number() || !std::isfinite(ssafe->as_double()) || ssafe->as_double() < 0.0 ||
+            sdir == nullptr || !sdir->is_array() || sverts == nullptr || !sverts->is_array() ||
+            sfall == nullptr || !sfall->is_array() ||
+            sverts->as_array().size() != sfall->as_array().size()) {
+            return make_error(ErrorCode::InvalidArgument, "regions.json invalid slider entry");
+        }
+        RegionSlider rs;
+        rs.name = sname->as_string();
+        rs.family = sfam->as_string();
+        if (skind->as_string() == "distance") {
+            rs.measure.kind = FaceMeasure::Kind::Distance;
+        } else if (skind->as_string() == "angle") {
+            rs.measure.kind = FaceMeasure::Kind::Angle;
+        } else if (skind->as_string() == "projection") {
+            rs.measure.kind = FaceMeasure::Kind::Projection;
+        } else {
+            return make_error(ErrorCode::InvalidArgument, "regions.json invalid measure kind");
+        }
+        for (std::size_t k = 0; k < 3; ++k) {
+            const json::Value& lv = slms->as_array()[k];
+            if (!lv.is_int() || lv.as_int() < 0 ||
+                static_cast<std::size_t>(lv.as_int()) >= out->landmarks.size()) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "regions.json invalid landmark index");
+            }
+            rs.measure.landmarks[k] = static_cast<std::uint32_t>(lv.as_int());
+        }
+        for (std::size_t k = 0; k < 3; ++k) {
+            const json::Value& av = saxis->as_array()[k];
+            if (!av.is_number() || !std::isfinite(av.as_double()) ||
+                !std::isfinite(static_cast<float>(av.as_double()))) {
+                return make_error(ErrorCode::InvalidArgument, "regions.json invalid measure axis");
+            }
+        }
+        rs.measure.axis = {static_cast<real_t>(saxis->as_array()[0].as_double()),
+                           static_cast<real_t>(saxis->as_array()[1].as_double()),
+                           static_cast<real_t>(saxis->as_array()[2].as_double())};
+        rs.sigma = ssigma->as_double();
+        rs.safe_limit = ssafe->as_double();
+        if ((rs.sigma > 0.0) != (rs.safe_limit > 0.0) || rs.safe_limit > (3.0 * rs.sigma) + 1e-9) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "regions.json inconsistent sigma and safe_limit");
+        }
+        const auto& d_arr = sdir->as_array();
+        if (rs.sigma > 0.0 && d_arr.size() != out->identity.size()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "regions.json slider direction length mismatch");
+        }
+        if (rs.sigma == 0.0 && !d_arr.empty()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "regions.json unavailable slider has non-empty direction");
+        }
+        rs.direction.reserve(d_arr.size());
+        for (const json::Value& dv : d_arr) {
+            if (!dv.is_number() || !std::isfinite(dv.as_double())) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "regions.json invalid direction value");
+            }
+            rs.direction.push_back(dv.as_double());
+        }
+        const auto& v_arr = sverts->as_array();
+        const auto& f_arr = sfall->as_array();
+        rs.vertices.reserve(v_arr.size());
+        rs.falloff.reserve(f_arr.size());
+        for (std::size_t k = 0; k < v_arr.size(); ++k) {
+            if (!v_arr[k].is_int() || v_arr[k].as_int() < 0 ||
+                static_cast<std::size_t>(v_arr[k].as_int()) >= vcount || !f_arr[k].is_number() ||
+                !std::isfinite(f_arr[k].as_double()) || f_arr[k].as_double() < 0.0 ||
+                f_arr[k].as_double() > 1.0) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "regions.json invalid vertex falloff");
+            }
+            rs.vertices.push_back(static_cast<std::uint32_t>(v_arr[k].as_int()));
+            rs.falloff.push_back(static_cast<float>(f_arr[k].as_double()));
+        }
+        out->region_sliders.push_back(std::move(rs));
     }
     return std::shared_ptr<const FaceBase>(std::move(out));
 }

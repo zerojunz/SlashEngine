@@ -3,6 +3,7 @@
 #include "slash/core/json.hpp"
 #include "slash/core/linear.hpp"
 #include "slash/core/math.hpp"
+#include "slash/scene3d/face_sliders.hpp"
 #include "slash/scene3d/surface_tree.hpp"
 #include "slash/world/face.hpp"
 
@@ -2668,6 +2669,26 @@ Result<Joined> join_heads(const IctData& ict, const MhrData& mhr) {
     return out;
 }
 
+std::size_t remap_ibug_landmark(std::size_t i, bool ibug_viewer_lr) {
+    if (!ibug_viewer_lr) {
+        return i;
+    }
+    if (i >= 17 && i <= 21) {
+        return 22 + (i - 17);
+    }
+    if (i >= 22 && i <= 26) {
+        return 21 - (i - 22);
+    }
+    if (i >= 36 && i <= 41) {
+        return 42 + (i - 36);
+    }
+    if (i >= 42 && i <= 47) {
+        static constexpr std::array<std::size_t, 6> kEyeR = {39, 38, 37, 36, 41, 40};
+        return kEyeR[i - 42];
+    }
+    return i;
+}
+
 Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::Pool* pool) {
     auto joined_res = join_heads(ict, mhr);
     if (!joined_res) {
@@ -3151,8 +3172,9 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
     base.rest.meshes.push_back(std::move(mesh));
 
     base.landmarks.reserve(76);
+    const bool ibug_viewer_lr = lm_pos_joined(36, eye_r).x < lm_pos_joined(42, eye_l).x;
     for (std::size_t i = 0; i < 68; ++i) {
-        const std::uint32_t raw = ict.multipie[i];
+        const std::uint32_t raw = ict.multipie[remap_ibug_landmark(i, ibug_viewer_lr)];
         const std::uint32_t local =
             (raw >= f_begin && raw < f_begin + ict_n) ? (raw - f_begin) : 0U;
         base.landmarks.push_back(joined_first_skin[joined.from_ict[local]]);
@@ -3516,6 +3538,7 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
         base.regions.insert(base.regions.end(), base.rest.meshes[0].surfaces[s].vertices.size(), r);
     }
 
+    base.region_sliders = build_region_sliders(base, pool);
     return base;
 }
 

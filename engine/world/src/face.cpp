@@ -3,12 +3,14 @@
 #include "extends_chain.hpp"
 #include "json_fields.hpp"
 
+#include "slash/core/text.hpp"
 #include "slash/world/ragdoll.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <numbers>
 #include <utility>
 
@@ -69,6 +71,256 @@ const std::vector<FaceControl> kControls = {
     {"neck.width", "A thicker neck where it meets the head."},
 };
 
+const std::vector<FaceSliderDef> kSliders = {
+    {"forehead_height", "forehead", "mm"},
+    {"forehead_slope", "forehead", "deg"},
+    {"forehead_width", "forehead", "mm"},
+    {"forehead_curve", "forehead", "mm"},
+    {"brow_ridge_projection", "brow_ridge", "mm"},
+    {"brow_ridge_height_l", "brow_ridge", "mm"},
+    {"brow_ridge_height_r", "brow_ridge", "mm"},
+    {"glabella_projection", "brow_ridge", "mm"},
+    {"brow_ridge_width", "brow_ridge", "mm"},
+    {"temple_hollow_l", "temples", "mm"},
+    {"temple_hollow_r", "temples", "mm"},
+    {"temple_width_l", "temples", "mm"},
+    {"temple_width_r", "temples", "mm"},
+    {"eye_spacing", "eyes", "mm"},
+    {"eye_height_l", "eyes", "mm"},
+    {"eye_height_r", "eyes", "mm"},
+    {"eye_depth_l", "eyes", "mm"},
+    {"eye_depth_r", "eyes", "mm"},
+    {"eye_width_l", "eyes", "mm"},
+    {"eye_width_r", "eyes", "mm"},
+    {"eye_opening_l", "eyes", "mm"},
+    {"eye_opening_r", "eyes", "mm"},
+    {"canthal_tilt_l", "eyes", "deg"},
+    {"canthal_tilt_r", "eyes", "deg"},
+    {"lid_fold_l", "eyes", "mm"},
+    {"lid_fold_r", "eyes", "mm"},
+    {"lid_hood_l", "eyes", "mm"},
+    {"lid_hood_r", "eyes", "mm"},
+    {"lid_crease_height_l", "eyes", "mm"},
+    {"lid_crease_height_r", "eyes", "mm"},
+    {"lower_lid_fullness_l", "eyes", "mm"},
+    {"lower_lid_fullness_r", "eyes", "mm"},
+    {"inner_corner_height_l", "eyes", "mm"},
+    {"inner_corner_height_r", "eyes", "mm"},
+    {"tear_trough_depth_l", "eyes", "mm"},
+    {"tear_trough_depth_r", "eyes", "mm"},
+    {"nose_bridge_height", "nose", "mm"},
+    {"nose_bridge_width", "nose", "mm"},
+    {"nasion_height", "nose", "mm"},
+    {"nose_root_width", "nose", "mm"},
+    {"dorsum_hump", "nose", "mm"},
+    {"dorsum_width", "nose", "mm"},
+    {"nose_length", "nose", "mm"},
+    {"tip_projection", "nose", "mm"},
+    {"tip_rotation", "nose", "deg"},
+    {"tip_width", "nose", "mm"},
+    {"tip_bulb", "nose", "mm"},
+    {"supratip_break", "nose", "mm"},
+    {"infratip_lobule", "nose", "mm"},
+    {"columella_show", "nose", "mm"},
+    {"nostril_width", "nose", "mm"},
+    {"alar_crease_depth", "nose", "mm"},
+    {"nose_deviation", "nose", "mm"},
+    {"nostril_flare_l", "nose", "mm"},
+    {"nostril_flare_r", "nose", "mm"},
+    {"nostril_size_l", "nose", "mm"},
+    {"nostril_size_r", "nose", "mm"},
+    {"cheekbone_height_l", "cheeks", "mm"},
+    {"cheekbone_height_r", "cheeks", "mm"},
+    {"cheekbone_width_l", "cheeks", "mm"},
+    {"cheekbone_width_r", "cheeks", "mm"},
+    {"cheekbone_projection_l", "cheeks", "mm"},
+    {"cheekbone_projection_r", "cheeks", "mm"},
+    {"cheek_hollow_l", "cheeks", "mm"},
+    {"cheek_hollow_r", "cheeks", "mm"},
+    {"cheek_fullness_l", "cheeks", "mm"},
+    {"cheek_fullness_r", "cheeks", "mm"},
+    {"malar_fat_l", "cheeks", "mm"},
+    {"malar_fat_r", "cheeks", "mm"},
+    {"nasolabial_depth_l", "cheeks", "mm"},
+    {"nasolabial_depth_r", "cheeks", "mm"},
+    {"nostril_angle_l", "cheeks", "deg"},
+    {"nostril_angle_r", "cheeks", "deg"},
+    {"mouth_width", "mouth", "mm"},
+    {"mouth_height", "mouth", "mm"},
+    {"mouth_protrusion", "mouth", "mm"},
+    {"upper_lip_fullness", "mouth", "mm"},
+    {"lower_lip_fullness", "mouth", "mm"},
+    {"upper_lip_projection", "mouth", "mm"},
+    {"lower_lip_projection", "mouth", "mm"},
+    {"cupids_bow_height", "mouth", "mm"},
+    {"cupids_bow_width", "mouth", "mm"},
+    {"lip_tubercle", "mouth", "mm"},
+    {"philtrum_depth", "mouth", "mm"},
+    {"philtrum_width", "mouth", "mm"},
+    {"philtrum_length", "mouth", "mm"},
+    {"mentolabial_depth", "mouth", "mm"},
+    {"mouth_corner_tilt_l", "mouth", "deg"},
+    {"mouth_corner_tilt_r", "mouth", "deg"},
+    {"mouth_corner_depth_l", "mouth", "mm"},
+    {"mouth_corner_depth_r", "mouth", "mm"},
+    {"marionette_depth_l", "mouth", "mm"},
+    {"marionette_depth_r", "mouth", "mm"},
+    {"jaw_width", "jaw", "mm"},
+    {"jaw_length", "jaw", "mm"},
+    {"chin_projection", "jaw", "mm"},
+    {"chin_width", "jaw", "mm"},
+    {"chin_height", "jaw", "mm"},
+    {"chin_cleft", "jaw", "mm"},
+    {"chin_squareness", "jaw", "mm"},
+    {"chin_offset", "jaw", "mm"},
+    {"submental_fullness", "jaw", "mm"},
+    {"jaw_angle_l", "jaw", "deg"},
+    {"jaw_angle_r", "jaw", "deg"},
+    {"jaw_angle_height_l", "jaw", "mm"},
+    {"jaw_angle_height_r", "jaw", "mm"},
+    {"jaw_flare_l", "jaw", "mm"},
+    {"jaw_flare_r", "jaw", "mm"},
+    {"jowl_l", "jaw", "mm"},
+    {"jowl_r", "jaw", "mm"},
+    {"ear_size_l", "ears", "mm"},
+    {"ear_size_r", "ears", "mm"},
+    {"ear_angle_l", "ears", "deg"},
+    {"ear_angle_r", "ears", "deg"},
+    {"ear_rotation_l", "ears", "deg"},
+    {"ear_rotation_r", "ears", "deg"},
+    {"ear_height_l", "ears", "mm"},
+    {"ear_height_r", "ears", "mm"},
+    {"ear_width_l", "ears", "mm"},
+    {"ear_width_r", "ears", "mm"},
+    {"lobe_size_l", "ears", "mm"},
+    {"lobe_size_r", "ears", "mm"},
+    {"lobe_attachment_l", "ears", "mm"},
+    {"lobe_attachment_r", "ears", "mm"},
+    {"helix_roll_l", "ears", "mm"},
+    {"helix_roll_r", "ears", "mm"},
+    {"tragus_size_l", "ears", "mm"},
+    {"tragus_size_r", "ears", "mm"},
+    {"antihelix_fold_l", "ears", "mm"},
+    {"antihelix_fold_r", "ears", "mm"},
+    {"concha_depth_l", "ears", "mm"},
+    {"concha_depth_r", "ears", "mm"},
+    {"neck_width", "neck", "mm"},
+    {"neck_depth", "neck", "mm"},
+    {"neck_length", "neck", "mm"},
+    {"adams_apple", "neck", "mm"},
+    {"neck_slope", "neck", "deg"},
+    {"neck_taper", "neck", "mm"},
+    {"head_width", "head", "mm"},
+    {"head_length", "head", "mm"},
+    {"head_height", "head", "mm"},
+    {"crown_height", "head", "mm"},
+    {"occiput_projection", "head", "mm"},
+    {"face_height", "head", "mm"},
+    {"face_width", "head", "mm"},
+    {"midface_length", "head", "mm"},
+    {"lower_face_height", "head", "mm"},
+};
+
+struct SliderAliasEntry {
+    std::string_view control;
+    std::string_view primary;
+    std::array<std::string_view, 4> targets;
+    std::size_t count = 0;
+};
+
+constexpr std::array<SliderAliasEntry, 46> kSliderAliases = {{
+    {"head.width", "head_width", {"head_width"}, 1},
+    {"head.length", "head_length", {"head_length"}, 1},
+    {"head.height", "head_height", {"head_height"}, 1},
+    {"forehead.height", "forehead_height", {"forehead_height"}, 1},
+    {"forehead.slope", "forehead_slope", {"forehead_slope"}, 1},
+    {"brow.height", "brow_ridge_height_l", {"brow_ridge_height_l", "brow_ridge_height_r"}, 2},
+    {"brow.ridge", "brow_ridge_projection", {"brow_ridge_projection"}, 1},
+    {"brow.tilt", "brow_ridge_height_l", {"brow_ridge_height_l", "brow_ridge_height_r"}, 2},
+    {"eyes.size",
+     "eye_width_l",
+     {"eye_width_l", "eye_width_r", "eye_opening_l", "eye_opening_r"},
+     4},
+    {"eyes.spacing", "eye_spacing", {"eye_spacing"}, 1},
+    {"eyes.height", "eye_height_l", {"eye_height_l", "eye_height_r"}, 2},
+    {"eyes.depth", "eye_depth_l", {"eye_depth_l", "eye_depth_r"}, 2},
+    {"eyes.tilt", "canthal_tilt_l", {"canthal_tilt_l", "canthal_tilt_r"}, 2},
+    {"eyes.openness", "eye_opening_l", {"eye_opening_l", "eye_opening_r"}, 2},
+    {"eyes.hooded", "lid_hood_l", {"lid_hood_l", "lid_hood_r"}, 2},
+    {"nose.length", "nose_length", {"nose_length"}, 1},
+    {"nose.width", "nostril_width", {"nostril_width"}, 1},
+    {"nose.bridge", "nose_bridge_height", {"nose_bridge_height"}, 1},
+    {"nose.tip", "tip_bulb", {"tip_bulb"}, 1},
+    {"nose.upturn", "tip_rotation", {"tip_rotation"}, 1},
+    {"nose.nostrils", "nostril_size_l", {"nostril_size_l", "nostril_size_r"}, 2},
+    {"nose.hook", "dorsum_hump", {"dorsum_hump"}, 1},
+    {"cheeks.bones",
+     "cheekbone_projection_l",
+     {"cheekbone_projection_l", "cheekbone_projection_r"},
+     2},
+    {"cheeks.fullness", "cheek_fullness_l", {"cheek_fullness_l", "cheek_fullness_r"}, 2},
+    {"cheeks.hollow", "cheek_hollow_l", {"cheek_hollow_l", "cheek_hollow_r"}, 2},
+    {"mouth.width", "mouth_width", {"mouth_width"}, 1},
+    {"mouth.height", "mouth_height", {"mouth_height"}, 1},
+    {"mouth.corners", "mouth_corner_tilt_l", {"mouth_corner_tilt_l", "mouth_corner_tilt_r"}, 2},
+    {"lips.upper", "upper_lip_fullness", {"upper_lip_fullness"}, 1},
+    {"lips.lower", "lower_lip_fullness", {"lower_lip_fullness"}, 1},
+    {"lips.protrusion", "mouth_protrusion", {"mouth_protrusion"}, 1},
+    {"philtrum.depth", "philtrum_depth", {"philtrum_depth"}, 1},
+    {"jaw.width", "jaw_width", {"jaw_width"}, 1},
+    {"jaw.angle", "jaw_angle_l", {"jaw_angle_l", "jaw_angle_r"}, 2},
+    {"chin.length", "chin_height", {"chin_height"}, 1},
+    {"chin.width", "chin_width", {"chin_width"}, 1},
+    {"chin.protrusion", "chin_projection", {"chin_projection"}, 1},
+    {"chin.cleft", "chin_cleft", {"chin_cleft"}, 1},
+    {"ears.size", "ear_size_l", {"ear_size_l", "ear_size_r"}, 2},
+    {"ears.angle", "ear_angle_l", {"ear_angle_l", "ear_angle_r"}, 2},
+    {"ears.height", "ear_height_l", {"ear_height_l", "ear_height_r"}, 2},
+    {"face.length", "face_height", {"face_height"}, 1},
+    {"face.width", "face_width", {"face_width"}, 1},
+    {"temples", "temple_hollow_l", {"temple_hollow_l", "temple_hollow_r"}, 2},
+    {"definition",
+     "jaw_angle_height_l",
+     {"jaw_angle_height_l", "jaw_angle_height_r", "cheek_hollow_l", "cheek_hollow_r"},
+     4},
+    {"neck.width", "neck_width", {"neck_width"}, 1},
+}};
+
+bool is_valid_identity_mode_name(std::string_view name) {
+    const auto all_digits = [](std::string_view s) {
+        return !s.empty() && std::ranges::all_of(s, [](char c) { return c >= '0' && c <= '9'; });
+    };
+    if (name.starts_with("ict_") && name.size() == 7) {
+        return all_digits(name.substr(4));
+    }
+    if (name.starts_with("mhr_head_") && name.size() == 11) {
+        return all_digits(name.substr(9));
+    }
+    if (name.starts_with("mode_") && name.size() == 7) {
+        return all_digits(name.substr(5));
+    }
+    return false;
+}
+
+const std::vector<std::string_view>& all_region_slider_names() {
+    static const std::vector<std::string_view> names = [] {
+        std::vector<std::string_view> out;
+        out.reserve(kSliders.size() + kSliderAliases.size());
+        for (const FaceSliderDef& s : kSliders) {
+            out.push_back(s.name);
+        }
+        for (const SliderAliasEntry& a : kSliderAliases) {
+            out.push_back(a.control);
+        }
+        return out;
+    }();
+    return names;
+}
+
+constexpr std::array<std::string_view, 7> kProceduralOnlyFields = {
+    "eye_size", "eye_spacing", "nose", "ears", "style", "controls", "carves",
+};
+
 const std::vector<std::string_view> kLandmarks = {
     "crown",         "forehead",          "glabella",
     "brow_left",     "brow_right",        "eye_left",
@@ -117,6 +369,75 @@ std::string face_fields() {
         landmarks += (landmarks.empty() ? "\"" : ", \"") + std::string(name) + "\"";
     }
     return R"(
+    "head": {"enum": ["procedural", "standard"], "description": "Head mesh kind: procedural (sculpted sphere grid, default) or standard (joined ICT+Momentum base head)."},
+    "baked": {"type": "string", "pattern": "\\.glb$", "description": "Baked standard head .glb written by exports; valid only with head standard."},
+    "shape_space": {"type": "string", "pattern": "\\.shapes\\.json$", "description": "Optional learned .shapes.json identity space for a standard head."},
+    "identity": {
+      "type": "object",
+      "additionalProperties": {"type": "number"},
+      "description": "Shape-mode weights in standard deviations (ict_000..099, mhr_head_00..19, or mode_00..)."
+    },
+    "regions": {
+      "type": "object",
+      "additionalProperties": {"type": "number"},
+      "description": "Region slider values in each slider's unit (mm or deg), or procedural control aliases in -1..1."
+    },
+    "drags": {
+      "type": "array", "maxItems": 64,
+      "description": "Landmark drag targets solved in shape-mode space.",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["landmark", "offset_mm"],
+        "properties": {
+          "landmark": {"type": "string", "description": "A standard landmark name."},
+          "offset_mm": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "Target offset [x, y, z] in millimetres."}
+        }
+      }
+    },
+    "sculpt": {"type": "string", "pattern": "\\.glb$", "description": "Optional free-sculpt .glb holding one morph target over the base mesh."},
+    "maps": {
+      "type": "object", "additionalProperties": false,
+      "description": "Optional skin texture map overrides for a standard head.",
+      "properties": {
+        "albedo": {"type": "string", "description": "Albedo image path."},
+        "normal": {"type": "string", "description": "Tangent-space normal image path."},
+        "roughness": {"type": "string", "description": "Roughness image path."},
+        "scatter": {"type": "string", "description": "Subsurface scatter distance image path."},
+        "cavity": {"type": "string", "description": "Cavity image path."},
+        "displacement": {"type": "string", "description": "Displacement image path."}
+      }
+    },
+    "tone": {
+      "type": "object", "additionalProperties": false,
+      "description": "Pigment parameters for painted standard-head skin.",
+      "properties": {
+        "melanin": {"$ref": "#/$defs/share", "description": "Melanin share, 0 to 1. Default 0.25."},
+        "eumelanin": {"$ref": "#/$defs/share", "description": "Eumelanin share of melanin, 0 to 1. Default 0.7."},
+        "blood": {"$ref": "#/$defs/share", "description": "Haemoglobin share, 0 to 1. Default 0.5."}
+      }
+    },
+    "age": {"type": "number", "minimum": 18, "maximum": 90, "description": "Apparent age in years for painted skin detail, 18 to 90. Default 35."},
+    "iris": {
+      "type": "object", "additionalProperties": false,
+      "description": "Standard-head iris and sclera parameters.",
+      "properties": {
+        "pupil": {"$ref": "#/$defs/share", "description": "Resting pupil size, 0 to 1. Default 0.35."},
+        "limbal_ring": {"$ref": "#/$defs/share", "description": "Limbal ring strength, 0 to 1. Default 0.6."},
+        "veins": {"$ref": "#/$defs/share", "description": "Sclera vein strength, 0 to 1. Default 0.3."},
+        "texture": {"type": "string", "description": "Optional iris texture path."},
+        "sclera_texture": {"type": "string", "description": "Optional sclera texture path."}
+      }
+    },
+    "lashes": {
+      "type": "object", "additionalProperties": false,
+      "description": "Standard-head lash groom parameters.",
+      "properties": {
+        "length_mm": {"type": "number", "minimum": 0, "maximum": 25, "description": "Lash length in millimetres. Default 9."},
+        "curl": {"$ref": "#/$defs/share", "description": "Lash curl, 0 to 1. Default 0.4."},
+        "clumping": {"$ref": "#/$defs/share", "description": "Lash clumping, 0 to 1. Default 0.3."},
+        "density": {"$ref": "#/$defs/share", "description": "Lash density, 0 to 1. Default 1."}
+      }
+    },
     "eyes": {"$ref": "#/$defs/color", "description": "The irises. Default [0.3, 0.22, 0.12]."},
     "eye_size": {"$ref": "#/$defs/scale", "description": "Default 1."},
     "eye_spacing": {"$ref": "#/$defs/scale", "description": "Default 1."},
@@ -160,7 +481,7 @@ std::string face_fields() {
         "wrinkles": {"$ref": "#/$defs/share", "description": "Lines across the forehead, crow's feet, frown lines and the folds from the nose and under the eyes. Default 0."},
         "blotches": {"$ref": "#/$defs/share", "description": "Uneven color: flush on the cheeks, nose and ears, and blotches."},
         "oil": {"$ref": "#/$defs/share", "description": "A shine over the forehead, nose and chin."},
-        "resolution": {"enum": [256, 512, 1024, 2048], "description": "The maps' width; their height is half. Default the style's: 1024 realistic, 512 stylized and painterly, 256 toon and low_poly."}
+        "resolution": {"enum": [256, 512, 1024, 2048, 4096, 8192], "description": "The maps' width; their height is half on procedural heads and square on standard heads. Default the style's: 1024 realistic, 512 stylized and painterly, 256 toon and low_poly."}
       }
     },
     "marks": {
@@ -257,20 +578,167 @@ Result<json::Value> read_face_file(const std::string& path, const FileReader& re
                                       [](const json::Value& file) { return validate_face(file); });
 }
 
-Result<json::Value> resolve(const json::Value& doc, const FileReader& read_file,
-                            std::vector<std::string>& chain) {
-    return detail::resolve_extends(doc, read_file, chain, "faces", "a face", true,
-                                   [](const json::Value& file) { return validate_face(file); });
+Result<json::Value> resolve_face_doc(const json::Value& doc, const FileReader& read_file,
+                                     std::vector<std::string>& chain,
+                                     std::vector<std::string>& warnings) {
+    const json::Value* parent_path = doc.find("extends");
+    std::string_view key = "extends";
+    if (parent_path == nullptr) {
+        parent_path = doc.find("from");
+        key = "from";
+    }
+    if (parent_path == nullptr) {
+        return doc;
+    }
+    const std::string& path = parent_path->as_string();
+    if (std::ranges::find(chain, path) != chain.end()) {
+        return make_error(ErrorCode::InvalidArgument, "\"" + path + "\" extends itself");
+    }
+    if (chain.size() >= detail::kMaxExtends) {
+        return make_error(ErrorCode::InvalidArgument, "faces extend others at most " +
+                                                          std::to_string(detail::kMaxExtends) +
+                                                          " deep");
+    }
+    auto parsed = read_face_file(path, read_file);
+    if (!parsed) {
+        return parsed.error();
+    }
+    chain.push_back(path);
+    auto parent = resolve_face_doc(parsed.value(), read_file, chain, warnings);
+    if (!parent) {
+        return parent.error();
+    }
+    json::Value base_doc = std::move(parent).value();
+    json::Value patch = doc;
+    patch.as_object().erase(std::string(key));
+
+    const json::Value* child_head = patch.find("head");
+    const bool child_is_standard = child_head != nullptr && child_head->as_string() == "standard";
+    const json::Value* parent_head = base_doc.find("head");
+    const bool parent_is_standard =
+        parent_head != nullptr && parent_head->as_string() == "standard";
+    if (child_is_standard && !parent_is_standard) {
+        bool dropped_any = false;
+        for (const std::string_view field : kProceduralOnlyFields) {
+            if (base_doc.as_object().erase(std::string(field)) > 0) {
+                dropped_any = true;
+            }
+        }
+        if (dropped_any) {
+            warnings.push_back("dropped inherited procedural fields from \"" + path +
+                               R"(" because head is "standard")");
+        }
+    }
+
+    const json::Value* parent_drags = base_doc.find("drags");
+    const json::Value* child_drags = patch.find("drags");
+    json::Array merged_drags;
+    const bool merge_drags = parent_drags != nullptr && parent_drags->is_array() &&
+                             child_drags != nullptr && child_drags->is_array();
+    if (merge_drags) {
+        merged_drags = parent_drags->as_array();
+        for (const json::Value& cd : child_drags->as_array()) {
+            const std::string& lm = cd.find("landmark")->as_string();
+            bool replaced = false;
+            for (json::Value& existing : merged_drags) {
+                if (existing.find("landmark")->as_string() == lm) {
+                    existing = cd;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                merged_drags.push_back(cd);
+            }
+        }
+    }
+
+    json::Value merged = merge_patch(base_doc, patch);
+    if (merge_drags) {
+        merged["drags"] = std::move(merged_drags);
+    }
+    return merged;
 }
 
 Result<CharacterFace> parse_resolved(const json::Value& source, const FileReader& read_file,
                                      std::vector<std::string>& chain) {
-    auto resolved = resolve(source, read_file, chain);
+    if (const auto own_errors = validate_face_semantics(source); !own_errors.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          (own_errors.front().path.empty() ? "root" : own_errors.front().path) +
+                              ": " + own_errors.front().message);
+    }
+    std::vector<std::string> warnings;
+    auto resolved = resolve_face_doc(source, read_file, chain, warnings);
     if (!resolved) {
         return resolved.error();
     }
     const json::Value& doc = resolved.value();
+    if (const auto resolved_errors = validate_face_semantics(doc); !resolved_errors.empty()) {
+        return make_error(
+            ErrorCode::InvalidArgument,
+            (resolved_errors.front().path.empty() ? "root" : resolved_errors.front().path) + ": " +
+                resolved_errors.front().message);
+    }
     CharacterFace face;
+    face.warnings = std::move(warnings);
+    read(doc, "head", face.head);
+    read(doc, "baked", face.baked);
+    read(doc, "shape_space", face.shape_space);
+    read(doc, "sculpt", face.sculpt);
+    read(doc, "age", face.age);
+    if (const json::Value* identity = doc.find("identity"); identity != nullptr) {
+        for (const auto& [name, value] : identity->as_object()) {
+            face.identity.emplace_back(name, static_cast<float>(value.as_double()));
+        }
+        std::ranges::sort(face.identity,
+                          [](const auto& a, const auto& b) { return a.first < b.first; });
+    }
+    if (const json::Value* regions = doc.find("regions"); regions != nullptr) {
+        for (const auto& [name, value] : regions->as_object()) {
+            face.regions.emplace_back(name, static_cast<float>(value.as_double()));
+        }
+        std::ranges::sort(face.regions,
+                          [](const auto& a, const auto& b) { return a.first < b.first; });
+    }
+    if (const json::Value* drags = doc.find("drags"); drags != nullptr) {
+        face.drags.reserve(drags->as_array().size());
+        for (const json::Value& item : drags->as_array()) {
+            FaceDrag drag;
+            read(item, "landmark", drag.landmark);
+            if (const json::Value* off = item.find("offset_mm"); off != nullptr) {
+                drag.offset_mm = {static_cast<real_t>(off->as_array()[0].as_double()),
+                                  static_cast<real_t>(off->as_array()[1].as_double()),
+                                  static_cast<real_t>(off->as_array()[2].as_double())};
+            }
+            face.drags.push_back(std::move(drag));
+        }
+    }
+    if (const json::Value* maps = doc.find("maps"); maps != nullptr) {
+        read(*maps, "albedo", face.maps.albedo);
+        read(*maps, "normal", face.maps.normal);
+        read(*maps, "roughness", face.maps.roughness);
+        read(*maps, "scatter", face.maps.scatter);
+        read(*maps, "cavity", face.maps.cavity);
+        read(*maps, "displacement", face.maps.displacement);
+    }
+    if (const json::Value* tone = doc.find("tone"); tone != nullptr) {
+        read(*tone, "melanin", face.tone.melanin);
+        read(*tone, "eumelanin", face.tone.eumelanin);
+        read(*tone, "blood", face.tone.blood);
+    }
+    if (const json::Value* iris = doc.find("iris"); iris != nullptr) {
+        read(*iris, "pupil", face.iris.pupil);
+        read(*iris, "limbal_ring", face.iris.limbal_ring);
+        read(*iris, "veins", face.iris.veins);
+        read(*iris, "texture", face.iris.texture);
+        read(*iris, "sclera_texture", face.iris.sclera_texture);
+    }
+    if (const json::Value* lashes = doc.find("lashes"); lashes != nullptr) {
+        read(*lashes, "length_mm", face.lashes.length_mm);
+        read(*lashes, "curl", face.lashes.curl);
+        read(*lashes, "clumping", face.lashes.clumping);
+        read(*lashes, "density", face.lashes.density);
+    }
     read(doc, "eyes", face.eyes);
     read(doc, "eye_size", face.eye_size);
     read(doc, "eye_spacing", face.eye_spacing);
@@ -283,11 +751,13 @@ Result<CharacterFace> parse_resolved(const json::Value& source, const FileReader
     if (const json::Value* seed = doc.find("seed"); seed != nullptr) {
         face.seed = static_cast<std::uint32_t>(seed->as_double());
     }
-    face.controls.assign(kControls.size(), 0.0F);
-    if (const json::Value* controls = doc.find("controls"); controls != nullptr) {
-        for (const auto& [name, value] : controls->as_object()) {
-            if (const auto index = face_control_index(name)) {
-                face.controls[*index] = static_cast<float>(value.as_double());
+    if (face.head != "standard") {
+        face.controls.assign(kControls.size(), 0.0F);
+        if (const json::Value* controls = doc.find("controls"); controls != nullptr) {
+            for (const auto& [name, value] : controls->as_object()) {
+                if (const auto index = face_control_index(name)) {
+                    face.controls[*index] = static_cast<float>(value.as_double());
+                }
             }
         }
     }
@@ -353,6 +823,8 @@ Result<CharacterFace> parse_resolved(const json::Value& source, const FileReader
     }
     if (const json::Value* blend = doc.find("blend"); blend != nullptr) {
         std::vector<float> mixed(kControls.size(), 0.0F);
+        std::map<std::string, float> mixed_identity;
+        std::map<std::string, float> mixed_regions;
         float total = 0.0F;
         for (const json::Value& item : blend->as_array()) {
             const std::string& path = item.find("face")->as_string();
@@ -373,11 +845,45 @@ Result<CharacterFace> parse_resolved(const json::Value& source, const FileReader
             for (std::size_t i = 0; i < mixed.size(); ++i) {
                 mixed[i] += weight * preset.value().control(i);
             }
+            for (const auto& [name, val] : preset.value().identity) {
+                mixed_identity[name] += weight * val;
+            }
+            for (const auto& [name, val] : preset.value().regions) {
+                mixed_regions[name] += weight * val;
+            }
             total += weight;
         }
         const float divide = total > 1.0F ? 1.0F / total : 1.0F;
-        for (std::size_t i = 0; i < mixed.size(); ++i) {
-            face.controls[i] = std::clamp(face.controls[i] + (mixed[i] * divide), -1.0F, 1.0F);
+        if (face.head != "standard") {
+            for (std::size_t i = 0; i < mixed.size(); ++i) {
+                face.controls[i] = std::clamp(face.controls[i] + (mixed[i] * divide), -1.0F, 1.0F);
+            }
+        }
+        if (!mixed_identity.empty()) {
+            std::map<std::string, float> combined;
+            for (const auto& [name, val] : mixed_identity) {
+                combined[name] = val * divide;
+            }
+            for (const auto& [name, val] : face.identity) {
+                combined[name] += val;
+            }
+            face.identity.clear();
+            for (const auto& [name, val] : combined) {
+                face.identity.emplace_back(name, val);
+            }
+        }
+        if (!mixed_regions.empty()) {
+            std::map<std::string, float> combined;
+            for (const auto& [name, val] : mixed_regions) {
+                combined[name] = val * divide;
+            }
+            for (const auto& [name, val] : face.regions) {
+                combined[name] += val;
+            }
+            face.regions.clear();
+            for (const auto& [name, val] : combined) {
+                face.regions.emplace_back(name, val);
+            }
         }
     }
     return face;
@@ -1805,6 +2311,38 @@ std::optional<std::size_t> face_control_index(std::string_view name) {
     return std::nullopt;
 }
 
+const std::vector<FaceSliderDef>& face_sliders() {
+    return kSliders;
+}
+
+std::optional<std::size_t> face_slider_index(std::string_view name) {
+    for (std::size_t i = 0; i < kSliders.size(); ++i) {
+        if (kSliders[i].name == name) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string_view> face_slider_alias(std::string_view control) {
+    for (const SliderAliasEntry& entry : kSliderAliases) {
+        if (entry.control == control) {
+            return entry.primary;
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<std::string_view> face_slider_alias_targets(std::string_view control) {
+    for (const SliderAliasEntry& entry : kSliderAliases) {
+        if (entry.control == control) {
+            return {entry.targets.begin(),
+                    entry.targets.begin() + static_cast<std::ptrdiff_t>(entry.count)};
+        }
+    }
+    return {};
+}
+
 const std::vector<std::string_view>& face_landmark_names() {
     return kLandmarks;
 }
@@ -1850,8 +2388,102 @@ json::Value inline_face_schema() {
     return schema;
 }
 
+std::vector<json::ValidationError> validate_face_semantics(const json::Value& doc,
+                                                           std::string_view prefix) {
+    std::vector<json::ValidationError> errors;
+    if (!doc.is_object()) {
+        return errors;
+    }
+    const auto ptr = [&](std::string_view tail) { return std::string(prefix) + std::string(tail); };
+    const json::Value* head = doc.find("head");
+    const bool is_standard =
+        head != nullptr && head->is_string() && head->as_string() == "standard";
+    const bool inherits_head =
+        head == nullptr && (doc.find("extends") != nullptr || doc.find("from") != nullptr);
+    if (is_standard) {
+        for (const std::string_view field : kProceduralOnlyFields) {
+            if (doc.find(field) != nullptr) {
+                std::string msg = std::string(field) +
+                                  " is only valid on a procedural head, not head \"standard\"";
+                if (field == "controls") {
+                    msg += "; use regions (control names work there)";
+                }
+                errors.push_back({ptr("/" + std::string(field)), std::move(msg)});
+            }
+        }
+    } else if (!inherits_head) {
+        if (doc.find("baked") != nullptr) {
+            errors.push_back({ptr("/baked"), "baked is only valid when head is \"standard\""});
+        }
+    }
+    if (const json::Value* identity = doc.find("identity");
+        identity != nullptr && identity->is_object()) {
+        for (const auto& [name, value] : identity->as_object()) {
+            (void)value;
+            if (!is_valid_identity_mode_name(name)) {
+                errors.push_back({ptr("/identity/" + name),
+                                  "\"" + name +
+                                      "\" is not a valid identity mode name (expected ict_NNN, "
+                                      "mhr_head_NN, or mode_NN)"});
+            }
+        }
+    }
+    if (const json::Value* regions = doc.find("regions");
+        regions != nullptr && regions->is_object()) {
+        for (const auto& [name, value] : regions->as_object()) {
+            (void)value;
+            if (!face_slider_index(name).has_value() && !face_slider_alias(name).has_value()) {
+                std::string msg = "\"" + name + "\" is not a known region slider or control alias";
+                if (const std::string_view hint = closest_match(name, all_region_slider_names());
+                    !hint.empty()) {
+                    msg += "; did you mean " + std::string(hint) + "?";
+                }
+                errors.push_back({ptr("/regions/" + name), std::move(msg)});
+            }
+        }
+    }
+    if (const json::Value* drags = doc.find("drags"); drags != nullptr && drags->is_array()) {
+        const auto& lm_names = standard_landmark_names();
+        const auto& arr = drags->as_array();
+        for (std::size_t i = 0; i < arr.size(); ++i) {
+            if (!arr[i].is_object()) {
+                continue;
+            }
+            const json::Value* lm = arr[i].find("landmark");
+            if (lm != nullptr && lm->is_string()) {
+                const std::string& name = lm->as_string();
+                if (std::ranges::find(lm_names, name) == lm_names.end()) {
+                    std::string msg = "\"" + name + "\" is not a known standard landmark";
+                    std::string_view hint = closest_match(name, lm_names);
+                    if (hint.empty()) {
+                        if (name.starts_with("nose_tip")) {
+                            hint = "nose_base_2";
+                        } else if (name == "chin") {
+                            hint = "jaw_08";
+                        } else if (name.starts_with("mouth_corner_left")) {
+                            hint = "lip_outer_6";
+                        } else if (name.starts_with("mouth_corner_right")) {
+                            hint = "lip_outer_0";
+                        }
+                    }
+                    if (!hint.empty()) {
+                        msg += "; did you mean " + std::string(hint) + "?";
+                    }
+                    errors.push_back(
+                        {ptr("/drags/" + std::to_string(i) + "/landmark"), std::move(msg)});
+                }
+            }
+        }
+    }
+    return errors;
+}
+
 std::vector<json::ValidationError> validate_face(const json::Value& doc) {
-    return json::validate(doc, file_schema());
+    std::vector<json::ValidationError> errors = json::validate(doc, file_schema());
+    if (!errors.empty()) {
+        return errors;
+    }
+    return validate_face_semantics(doc);
 }
 
 Result<CharacterFace> parse_face(const json::Value& doc, const FileReader& read_file) {

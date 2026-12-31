@@ -4,6 +4,7 @@
 #include "slash/core/result.hpp"
 #include "slash/scene3d/model.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -14,7 +15,7 @@
 
 namespace slash::scene3d {
 
-inline constexpr int kStandardHeadVersion = 2;
+inline constexpr int kStandardHeadVersion = 4;
 inline constexpr std::string_view kFaceDataMissing =
     "face data is not installed; run slash-cli data install face";
 
@@ -41,6 +42,24 @@ struct FaceMode {
     std::vector<Vec3> offsets;
 };
 
+struct FaceMeasure {
+    enum class Kind : std::uint8_t { Distance, Angle, Projection };
+    Kind kind = Kind::Distance;
+    std::array<std::uint32_t, 3> landmarks{};
+    Vec3 axis{0.0F, 0.0F, 1.0F};
+};
+
+struct RegionSlider {
+    std::string name;
+    std::string family;
+    FaceMeasure measure;
+    std::vector<std::uint32_t> vertices;
+    std::vector<float> falloff;
+    std::vector<double> direction;
+    double sigma = 0.0;
+    double safe_limit = 0.0;
+};
+
 struct FaceBase {
     std::string key;
     Model rest;
@@ -48,6 +67,7 @@ struct FaceBase {
     std::vector<FaceMode> expressions;
     std::vector<std::uint32_t> landmarks;
     std::vector<FaceRegion> regions;
+    std::vector<RegionSlider> region_sliders;
     bool stand_in = false;
 
     [[nodiscard]] std::size_t vertex_count() const;

@@ -95,7 +95,56 @@ resolution, 8-texel padding, no rotation).
 
 ## Sliders
 
-*(Added in the standard head layers milestone.)*
+A `"standard"` `.face.json` builds its rest head in four additive layers (`scene3d::build_standard_head`),
+then attaches the 56 live expression shapes:
+
+1. **`identity`:** Weights in standard deviations (`σ`) over the base's 120 identity modes
+   (`ict_000..099`, `mhr_head_00..19`, or `mode_00..07` on the stand-in).
+2. **`regions`:** 147 anatomical sliders across 11 families in real units (`mm` or `deg`), computed
+   once per head base by `scene3d::build_region_sliders` and cached in `regions.json`. Each slider
+   solves for the minimum-norm mode direction that moves its measurement by 1 unit while holding
+   sibling measurements in its family still (within 0.2 units over its verified `±safe_limit`
+   operating bound), masked to its region with a 15 mm cosine falloff. `sigma` stores the
+   statistical Jacobian norm `sqrt(Σ (∂m/∂w_i)²)` in the slider's unit; `safe_limit` stores the
+   verified both-sign decoupled and float32 non-inverting bound separately. Sliders whose region
+   has no active mode on the base (such as ears on the stand-in) have `sigma = 0` and report
+   `unavailable: true`.
+3. **`drags`:** Landmark targets `{"landmark", "offset_mm": [x, y, z]}` solved by regularized
+   least squares (`+ 0.01 |w|²`) in shape-mode space and clamped to keep skin triangles
+   non-inverted in float32; unreachable drags report `remaining_mm`.
+4. **`sculpt`:** A `.glb` holding one morph target per surface on the base vertex count. Its
+   95th-percentile residual orthogonal to the identity modes is reported as `out_of_space_mm`.
+5. **`asymmetry`:** Deterministic splitmix64 `±0.5σ` offsets on paired left/right sliders applied
+   after `drags` and `sculpt`.
+
+Every slider and identity mode has a nominal range of **±3σ** (`[mean - 3σ, mean + 3σ]`). Pushing
+past ±3σ still builds and emits one warning per offending control naming its JSON Pointer and
+distance in `σ`. Use `face.inspect` to read real-unit measurements, ranges, drag residuals,
+warnings and optional 76 standard landmarks.
+
+| Family | Count | Sliders (mm unless marked `deg`; `_l`/`_r` pairs count two) |
+| --- | ---: | --- |
+| `forehead` | 4 | `forehead_height`, `forehead_slope` (`deg`), `forehead_width`, `forehead_curve` |
+| `brow_ridge` | 5 | `brow_ridge_projection`, `brow_ridge_height_l/_r`, `glabella_projection`, `brow_ridge_width` |
+| `temples` | 4 | `temple_hollow_l/_r`, `temple_width_l/_r` |
+| `eyes` | 23 | `eye_spacing`, plus `_l/_r`: `eye_height`, `eye_depth`, `eye_width`, `eye_opening`, `canthal_tilt` (`deg`), `lid_fold`, `lid_hood`, `lid_crease_height`, `lower_lid_fullness`, `inner_corner_height`, `tear_trough_depth` |
+| `nose` | 21 | `nose_bridge_height`, `nose_bridge_width`, `nasion_height`, `nose_root_width`, `dorsum_hump`, `dorsum_width`, `nose_length`, `tip_projection`, `tip_rotation` (`deg`), `tip_width`, `tip_bulb`, `supratip_break`, `infratip_lobule`, `columella_show`, `nostril_width`, `alar_crease_depth`, `nose_deviation`, plus `_l/_r`: `nostril_flare`, `nostril_size` |
+| `cheeks` | 16 | `_l/_r`: `cheekbone_height`, `cheekbone_width`, `cheekbone_projection`, `cheek_hollow`, `cheek_fullness`, `malar_fat`, `nasolabial_depth`, `nostril_angle` (`deg`) |
+| `mouth` | 20 | `mouth_width`, `mouth_height`, `mouth_protrusion`, `upper_lip_fullness`, `lower_lip_fullness`, `upper_lip_projection`, `lower_lip_projection`, `cupids_bow_height`, `cupids_bow_width`, `lip_tubercle`, `philtrum_depth`, `philtrum_width`, `philtrum_length`, `mentolabial_depth`, plus `_l/_r`: `mouth_corner_tilt` (`deg`), `mouth_corner_depth`, `marionette_depth` |
+| `jaw` | 17 | `jaw_width`, `jaw_length`, `chin_projection`, `chin_width`, `chin_height`, `chin_cleft`, `chin_squareness`, `chin_offset`, `submental_fullness`, plus `_l/_r`: `jaw_angle` (`deg`), `jaw_angle_height`, `jaw_flare`, `jowl` |
+| `ears` | 22 | `_l/_r`: `ear_size`, `ear_angle` (`deg`), `ear_rotation` (`deg`), `ear_height`, `ear_width`, `lobe_size`, `lobe_attachment`, `helix_roll`, `tragus_size`, `antihelix_fold`, `concha_depth` |
+| `neck` | 6 | `neck_width`, `neck_depth`, `neck_length`, `adams_apple`, `neck_slope` (`deg`), `neck_taper` |
+| `head` | 9 | `head_width`, `head_length`, `head_height`, `crown_height`, `occiput_projection`, `face_height`, `face_width`, `midface_length`, `lower_face_height` |
+
+**Control aliases:** All 46 procedural control names (`head.width`, `eyes.size`, `nose.length`,
+`mouth.width`, `jaw.angle`, `brow.tilt`, `definition`, etc.) are accepted inside `regions` in
+their `-1..1` units, mapped to `±safe_limit` (capped at `±3σ`) of each target slider on both sides
+when paired (`brow.tilt` raises the outer brow ends over its constrained safe span while keeping
+the brow-height difference). The ≤ 0.2 sibling decoupling guarantee applies to individual sliders
+within their own family over `±safe_limit`; composite and cross-family aliases (such as
+`definition`, `eyes.size`, paired `_l/_r` aliases and `brow.tilt`) combine their target sliders
+without a cross-family decoupling guarantee, while keeping skin triangles non-inverted in float32.
+`face.inspect` reports both statistical `range` (`±3σ`) and verified `safe_range` (`±safe_limit`).
 
 ## Rendering
 

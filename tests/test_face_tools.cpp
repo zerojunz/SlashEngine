@@ -4,8 +4,11 @@
 #include "slash/core/json.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/render/image.hpp"
+#include "slash/scene3d/face_base.hpp"
+#include "slash/scene3d/face_sliders.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
+#include "slash/world/face.hpp"
 
 #include <doctest/doctest.h>
 
@@ -55,6 +58,7 @@ struct Project {
         command::SessionOptions options;
         options.project_root = root;
         options.capture_logs = false;
+        options.face_data = "stand_in";
         session = std::make_unique<command::Session>(components, commands, std::move(options));
         ok("scene.open", R"({"path": "main.scene.json"})");
     }
@@ -272,4 +276,107 @@ TEST_CASE("face tools: face.portrait draws a face in 3D and as its 2D cut-out") 
                      R"({"face": "faces/beak.face.json", "expressions": {"mouthSmilLeft": 1}})");
     CHECK_FALSE(wrong.ok);
     CHECK(wrong.message.find("did you mean \"mouthSmileLeft\"") != std::string::npos);
+}
+
+TEST_CASE("face tools: face.inspect reports standard head measures, drags, warnings and errors") {
+    const auto base = slash::scene3d::stand_in_base();
+    const auto rest = slash::scene3d::base_rest_positions(*base);
+    const auto mean = slash::scene3d::measure_face(*base, rest);
+    const auto mw_idx = slash::world::face_slider_index("mouth_width");
+    const auto cp_idx = slash::world::face_slider_index("chin_projection");
+    REQUIRE(mw_idx.has_value());
+    REQUIRE(cp_idx.has_value());
+    const double mw_sigma = base->region_sliders[*mw_idx].sigma;
+    const double mw_safe = base->region_sliders[*mw_idx].safe_limit;
+    const double cp_sigma = base->region_sliders[*cp_idx].sigma;
+    REQUIRE(mw_sigma > 0.0);
+    REQUIRE(mw_safe > 0.0);
+    REQUIRE(cp_sigma > 0.0);
+
+    const std::string std_face =
+        R"({"format": 1, "head": "standard", "regions": {"mouth_width": 4}, "drags": [{"landmark": "nose_base_2", "offset_mm": [0, 0, 2]}]})";
+    const std::string extreme_face =
+        std::string(R"({"format": 1, "head": "standard", "regions": {"chin_projection": )") +
+        std::to_string(4.0 * cp_sigma) + "}}";
+
+    Project project(
+        "face_inspect_test_project",
+        {{"faces/std.face.json", std_face},
+         {"faces/extreme.face.json", extreme_face},
+         {"faces/proc.face.json", R"({"format": 1, "controls": {"nose.length": 0.5}})"}});
+
+    json::Value inspected =
+        project.ok("face.inspect", R"({"face": "faces/std.face.json", "landmarks": true})");
+    CHECK(inspected["head"].as_string() == "standard");
+    REQUIRE(inspected["measures"].find("mouth_width") != nullptr);
+    json::Value& mw = inspected["measures"]["mouth_width"];
+    CHECK(mw["value"].as_double() == doctest::Approx(mean[*mw_idx] + 4.0).epsilon(0.03));
+    CHECK(mw["unit"].as_string() == "mm");
+    CHECK(mw["range"].as_array()[0].as_double() ==
+          doctest::Approx(mean[*mw_idx] - (3.0 * mw_sigma)));
+    CHECK(mw["range"].as_array()[1].as_double() ==
+          doctest::Approx(mean[*mw_idx] + (3.0 * mw_sigma)));
+    CHECK(mw["safe_range"].as_array()[0].as_double() == doctest::Approx(mean[*mw_idx] - mw_safe));
+    CHECK(mw["safe_range"].as_array()[1].as_double() == doctest::Approx(mean[*mw_idx] + mw_safe));
+    REQUIRE(inspected["drags"].as_array().size() == 1);
+    CHECK(inspected["drags"].as_array()[0]["remaining_mm"].as_double() < 0.1);
+    CHECK(inspected["out_of_space_mm"].as_double() == doctest::Approx(0.0));
+    REQUIRE(inspected.find("landmarks") != nullptr);
+    CHECK(inspected["landmarks"].as_object().size() == 76);
+
+    command::Reply bad_slider = project.call(
+        "face.inspect", R"({"face": "faces/std.face.json", "sliders": ["nose_lenght"]})");
+    CHECK_FALSE(bad_slider.ok);
+    CHECK(bad_slider.message.find("nose_length") != std::string::npos);
+    REQUIRE(bad_slider.data.find("path") != nullptr);
+    CHECK(bad_slider.data["path"].as_string() == "/sliders/0");
+
+    json::Value warned = project.ok("face.inspect", R"({"face": "faces/extreme.face.json"})");
+    REQUIRE_FALSE(warned["warnings"].as_array().empty());
+    CHECK(warned["warnings"].as_array()[0]["pointer"].as_string() == "/regions/chin_projection");
+
+    json::Value proc = project.ok("face.inspect", R"({"face": "faces/proc.face.json"})");
+    CHECK(proc["head"].as_string() == "procedural");
+    CHECK(proc["controls"]["nose.length"].as_double() == doctest::Approx(0.5));
+}
+
+TEST_CASE(
+    "face tools: face.portrait resolves inherited standard heads and character standard faces") {
+    Project project(
+        "face_portrait_inherited_std_project",
+        {{"faces/std_parent.face.json", R"({"format": 1, "head": "standard"})"},
+         {"faces/std_child.face.json",
+          R"({"format": 1, "extends": "faces/std_parent.face.json", "regions": {"mouth_width": 4}})"},
+         {"characters/std_hero.character.json",
+          R"({"format": 1, "name": "StdHero", "face": {"from": "faces/std_parent.face.json", "regions": {"mouth_width": 2}}})"}});
+
+    auto read_img = [&](std::string_view rel) {
+        auto bytes = slash::platform::read_file(project.root + "/" + std::string(rel));
+        REQUIRE(bytes.ok());
+        auto img = slash::render::decode_image(bytes.value());
+        REQUIRE(img.ok());
+        return std::move(img).value();
+    };
+    auto drawn_count = [](const slash::render::Image& img) {
+        int count = 0;
+        for (std::size_t i = 0; i + 3 < img.pixels.size(); i += 4) {
+            if (img.pixels[i] != img.pixels[0] || img.pixels[i + 1] != img.pixels[1] ||
+                img.pixels[i + 2] != img.pixels[2]) {
+                ++count;
+            }
+        }
+        return count;
+    };
+
+    json::Value child_p = project.ok(
+        "face.portrait",
+        R"({"face": "faces/std_child.face.json", "out": "child.png", "size": [64, 64]})");
+    CHECK(child_p["head"].as_string() == "standard");
+    CHECK(drawn_count(read_img("child.png")) > 64 * 64 / 6);
+
+    json::Value char_p = project.ok(
+        "face.portrait",
+        R"({"face": "characters/std_hero.character.json", "out": "char.png", "size": [64, 64]})");
+    CHECK(char_p["head"].as_string() == "standard");
+    CHECK(drawn_count(read_img("char.png")) > 64 * 64 / 6);
 }

@@ -544,6 +544,11 @@ std::vector<json::ValidationError> validate_character(const json::Value& doc) {
             }
         }
     }
+    if (const json::Value* face = doc.find("face"); face != nullptr) {
+        auto face_errors = validate_face_semantics(*face, "/face");
+        errors.insert(errors.end(), std::make_move_iterator(face_errors.begin()),
+                      std::make_move_iterator(face_errors.end()));
+    }
     if (const json::Value* props = doc.find("props"); props != nullptr) {
         std::set<std::string_view> points;
         const json::Array& items = props->as_array();

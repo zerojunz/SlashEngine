@@ -14,6 +14,8 @@
 #include "slash/platform/process.hpp"
 #include "slash/render/image.hpp"
 #include "slash/scene3d/face_base.hpp"
+#include "slash/scene3d/face_sliders.hpp"
+#include "slash/scene3d/standard_head.hpp"
 #include "slash/storyboard/storyboard.hpp"
 #include "slash/world/character.hpp"
 #include "slash/world/face.hpp"
@@ -1602,43 +1604,51 @@ Reply face_portrait(Session& session, const json::Value& params) {
     }
     std::string recipe_path = path;
     std::string recipe_text = text.value();
-    std::shared_ptr<const scene3d::FaceBase> standard_base;
+    auto input_doc = json::parse(text.value());
+    if (!input_doc) {
+        return param_error(code::kInvalidParams, "/face", input_doc.error().message);
+    }
+    world::CharacterFace resolved_face;
     if (face_file) {
-        auto doc = json::parse(text.value());
-        if (!doc) {
-            return param_error(code::kInvalidParams, "/face", doc.error().message);
-        }
-        bool is_standard = false;
-        if (const json::Value* head_field = doc.value().find("head");
-            head_field != nullptr && head_field->is_string() &&
-            head_field->as_string() == "standard") {
-            is_standard = true;
-            auto ensured = ensure_face_base(session);
-            if (!ensured) {
-                return Reply::failure(code::kPlatformFailure, ensured.error().message);
-            }
-            standard_base = std::move(ensured).value();
-        }
-        json::Value check_doc = doc.value();
-        if (is_standard) {
-            check_doc.as_object().erase("head");
-        }
-        if (const auto problems = world::validate_face(check_doc); !problems.empty()) {
+        if (const auto problems = world::validate_face(input_doc.value()); !problems.empty()) {
             return param_error(code::kInvalidParams, "/face",
                                quoted(path) + problems.front().path + ": " +
                                    problems.front().message);
         }
-        if (!is_standard) {
-            json::Value recipe;
-            recipe["format"] = 1;
-            recipe["name"] = "Portrait";
-            recipe["face"]["from"] = path;
-            recipe["hair"]["style"] = "none";
-            recipe["clothing"] = json::Array{
-                json::Object{{"kind", "shirt"}, {"color", json::Array{0.3, 0.32, 0.36}}}};
-            recipe_text = json::write(recipe);
-            recipe_path = ".slash/portrait/" + slug(path) + std::string(world::kCharacterSuffix);
+        auto parsed = world::parse_face(input_doc.value(), read);
+        if (!parsed) {
+            return param_error(code::kInvalidParams, "/face", parsed.error().message);
         }
+        resolved_face = std::move(parsed).value();
+    } else {
+        if (const auto problems = world::validate_character(input_doc.value()); !problems.empty()) {
+            return param_error(code::kInvalidParams, "/face",
+                               quoted(path) + problems.front().path + ": " +
+                                   problems.front().message);
+        }
+        auto parsed = world::parse_character(input_doc.value(), read);
+        if (!parsed) {
+            return param_error(code::kInvalidParams, "/face", parsed.error().message);
+        }
+        resolved_face = std::move(parsed.value().face);
+    }
+    std::shared_ptr<const scene3d::FaceBase> standard_base;
+    if (resolved_face.head == "standard") {
+        auto ensured = ensure_face_base(session);
+        if (!ensured) {
+            return Reply::failure(code::kPlatformFailure, ensured.error().message);
+        }
+        standard_base = std::move(ensured).value();
+    } else if (face_file) {
+        json::Value recipe;
+        recipe["format"] = 1;
+        recipe["name"] = "Portrait";
+        recipe["face"]["from"] = path;
+        recipe["hair"]["style"] = "none";
+        recipe["clothing"] =
+            json::Array{json::Object{{"kind", "shirt"}, {"color", json::Array{0.3, 0.32, 0.36}}}};
+        recipe_text = json::write(recipe);
+        recipe_path = ".slash/portrait/" + slug(path) + std::string(world::kCharacterSuffix);
     }
     std::vector<std::pair<std::string, float>> expressions;
     if (const json::Value* given = params.find("expressions"); given != nullptr) {
@@ -1685,43 +1695,14 @@ Reply face_portrait(Session& session, const json::Value& params) {
             return param_error(code::kInvalidParams, "/view",
                                "cutout view is not supported for standard heads yet");
         }
-        scene3d::Model model = standard_base->rest;
-        if (!model.meshes.empty() && !standard_base->expressions.empty()) {
-            scene3d::ModelMesh& mesh = model.meshes[0];
-            std::vector<std::size_t> surf_base(mesh.surfaces.size(), 0);
-            std::size_t running = 0;
-            for (std::size_t s = 0; s < mesh.surfaces.size(); ++s) {
-                surf_base[s] = running;
-                running += mesh.surfaces[s].vertices.size();
-            }
-            mesh.blend_shapes.clear();
-            for (auto& s : mesh.surfaces) {
-                s.blend_shapes.clear();
-            }
-            for (const scene3d::FaceMode& mode : standard_base->expressions) {
-                mesh.blend_shapes.push_back(mode.name);
-                for (auto& surface : mesh.surfaces) {
-                    scene3d::SurfaceBlendShape target;
-                    target.positions.assign(surface.vertices.size(), {0.0F, 0.0F, 0.0F});
-                    surface.blend_shapes.push_back(std::move(target));
-                }
-                const std::size_t idx = mesh.blend_shapes.size() - 1;
-                const std::size_t count = std::min(mode.vertices.size(), mode.offsets.size());
-                for (std::size_t i = 0; i < count; ++i) {
-                    const std::uint32_t v = mode.vertices[i];
-                    for (std::size_t s = 0; s < mesh.surfaces.size(); ++s) {
-                        const std::size_t start = surf_base[s];
-                        const std::size_t end = start + mesh.surfaces[s].vertices.size();
-                        if (v >= start && v < end) {
-                            mesh.surfaces[s].blend_shapes[idx].positions[v - start] = {
-                                to_float(mode.offsets[i].x), to_float(mode.offsets[i].y),
-                                to_float(mode.offsets[i].z)};
-                            break;
-                        }
-                    }
-                }
-            }
+        const scene3d::ModelReader model_read = [&](std::string_view p) -> Result<std::string> {
+            return read(p);
+        };
+        auto built_head = scene3d::build_standard_head(*standard_base, resolved_face, model_read);
+        if (!built_head) {
+            return param_error(code::kInvalidParams, "/face", built_head.error().message);
         }
+        const scene3d::Model model = std::move(built_head.value().model);
         const std::string model_path = ".slash/portrait/" + slug(path) + ".glb";
         auto glb = scene3d::write_glb(
             model, model_path, [](std::string_view /*p*/) -> Result<std::string> {
@@ -1827,6 +1808,225 @@ Reply face_portrait(Session& session, const json::Value& params) {
     result["out"] = out;
     result["width"] = static_cast<std::int64_t>(image.value().width);
     result["height"] = static_cast<std::int64_t>(image.value().height);
+    return Reply::success(std::move(result));
+}
+
+Reply face_inspect(Session& session, const json::Value& params) {
+    const std::string& path = params.find("face")->as_string();
+    const bool face_file = world::is_face_path(path);
+    const bool char_file = world::is_character_path(path);
+    if (!face_file && !char_file) {
+        return param_error(code::kInvalidParams, "/face",
+                           quoted(path) + " must end in .face.json or .character.json");
+    }
+    const world::FileReader read = [&](std::string_view p) -> Result<std::string> {
+        auto resolved = session.resolve_path(p);
+        if (!resolved) {
+            return resolved.error();
+        }
+        return platform::read_file(resolved.value());
+    };
+    auto text = read(path);
+    if (!text) {
+        return param_error(code::kNotFound, "/face", text.error().message);
+    }
+    auto doc = json::parse(text.value());
+    if (!doc) {
+        return param_error(code::kInvalidParams, "/face", doc.error().message);
+    }
+
+    world::CharacterFace face;
+    if (face_file) {
+        if (const auto problems = world::validate_face(doc.value()); !problems.empty()) {
+            return param_error(code::kInvalidParams, "/face",
+                               quoted(path) + problems.front().path + ": " +
+                                   problems.front().message);
+        }
+        auto parsed = world::parse_face(doc.value(), read);
+        if (!parsed) {
+            return param_error(code::kInvalidParams, "/face", parsed.error().message);
+        }
+        face = std::move(parsed).value();
+    } else {
+        if (const auto problems = world::validate_character(doc.value()); !problems.empty()) {
+            return param_error(code::kInvalidParams, "/face",
+                               quoted(path) + problems.front().path + ": " +
+                                   problems.front().message);
+        }
+        auto parsed = world::parse_character(doc.value(), read);
+        if (!parsed) {
+            return param_error(code::kInvalidParams, "/face", parsed.error().message);
+        }
+        face = std::move(parsed.value().face);
+    }
+
+    if (face.head != "standard") {
+        json::Value result = json::Object{};
+        result["head"] = "procedural";
+        result["style"] = face.style;
+        json::Value controls = json::Object{};
+        const auto& all_controls = world::face_controls();
+        for (std::size_t i = 0; i < all_controls.size(); ++i) {
+            const float v = face.control(i);
+            if (v != 0.0F) {
+                controls[std::string(all_controls[i].name)] = static_cast<double>(v);
+            }
+        }
+        result["controls"] = std::move(controls);
+        result["asymmetry"] = static_cast<double>(face.asymmetry);
+        result["seed"] = static_cast<std::int64_t>(face.seed);
+        return Reply::success(std::move(result));
+    }
+
+    const auto& slider_defs = world::face_sliders();
+    std::vector<std::string_view> slider_names;
+    slider_names.reserve(slider_defs.size());
+    for (const world::FaceSliderDef& def : slider_defs) {
+        slider_names.push_back(def.name);
+    }
+
+    std::vector<std::size_t> requested_sliders;
+    bool has_explicit_sliders = false;
+    if (const json::Value* given = params.find("sliders"); given != nullptr) {
+        has_explicit_sliders = true;
+        const auto& arr = given->as_array();
+        for (std::size_t i = 0; i < arr.size(); ++i) {
+            const std::string& sname = arr[i].as_string();
+            if (const auto idx = world::face_slider_index(sname)) {
+                requested_sliders.push_back(*idx);
+            } else {
+                const auto targets = world::face_slider_alias_targets(sname);
+                if (!targets.empty()) {
+                    for (const std::string_view t : targets) {
+                        if (const auto tidx = world::face_slider_index(t)) {
+                            requested_sliders.push_back(*tidx);
+                        }
+                    }
+                } else {
+                    std::string msg = quoted(sname) + " is not a known region slider";
+                    if (const std::string_view hint = closest_match(sname, slider_names);
+                        !hint.empty()) {
+                        msg += "; did you mean " + std::string(hint) + "?";
+                    }
+                    return param_error(code::kInvalidParams, "/sliders/" + std::to_string(i), msg);
+                }
+            }
+        }
+    }
+
+    auto ensured = ensure_face_base(session);
+    if (!ensured) {
+        return Reply::failure(code::kPlatformFailure, ensured.error().message);
+    }
+    const auto& base = *ensured.value();
+    const scene3d::ModelReader model_read = [&](std::string_view p) -> Result<std::string> {
+        return read(p);
+    };
+    auto built = scene3d::build_standard_head(base, face, model_read);
+    if (!built) {
+        return param_error(code::kInvalidParams, "/face", built.error().message);
+    }
+
+    const std::vector<Vec3> rest_pos = scene3d::base_rest_positions(base);
+    const std::vector<double> mean = scene3d::measure_face(base, rest_pos);
+    const auto& base_sliders = base.region_sliders;
+
+    std::set<std::size_t> to_report;
+    if (has_explicit_sliders) {
+        to_report.insert(requested_sliders.begin(), requested_sliders.end());
+    } else {
+        for (const auto& [rname, rval] : face.regions) {
+            (void)rval;
+            if (const auto idx = world::face_slider_index(rname)) {
+                to_report.insert(*idx);
+            } else {
+                for (const std::string_view t : world::face_slider_alias_targets(rname)) {
+                    if (const auto tidx = world::face_slider_index(t)) {
+                        to_report.insert(*tidx);
+                    }
+                }
+            }
+        }
+        for (std::size_t i = 0; i < slider_defs.size() && i < base_sliders.size(); ++i) {
+            if (base_sliders[i].sigma > 0.0 &&
+                std::abs(built.value().measures[i] - mean[i]) > 3.0 * base_sliders[i].sigma) {
+                to_report.insert(i);
+            }
+        }
+    }
+
+    json::Value measures = json::Object{};
+    for (const std::size_t idx : to_report) {
+        json::Value entry = json::Object{};
+        entry["value"] = built.value().measures[idx];
+        entry["unit"] = std::string(slider_defs[idx].unit);
+        const double sig = idx < base_sliders.size() ? base_sliders[idx].sigma : 0.0;
+        const double safe = idx < base_sliders.size() ? base_sliders[idx].safe_limit : 0.0;
+        if (sig > 0.0) {
+            entry["range"] = json::Array{mean[idx] - (3.0 * sig), mean[idx] + (3.0 * sig)};
+            entry["safe_range"] = json::Array{mean[idx] - safe, mean[idx] + safe};
+        } else {
+            entry["range"] = json::Array{mean[idx], mean[idx]};
+            entry["safe_range"] = json::Array{mean[idx], mean[idx]};
+            entry["unavailable"] = true;
+        }
+        measures[std::string(slider_defs[idx].name)] = std::move(entry);
+    }
+
+    json::Array drags;
+    for (const scene3d::DragResult& dr : built.value().drags) {
+        json::Value item = json::Object{};
+        item["landmark"] = dr.landmark;
+        item["target_mm"] = json::Array{static_cast<double>(to_float(dr.target_mm.x)),
+                                        static_cast<double>(to_float(dr.target_mm.y)),
+                                        static_cast<double>(to_float(dr.target_mm.z))};
+        item["remaining_mm"] = dr.remaining_mm;
+        drags.push_back(std::move(item));
+    }
+
+    json::Value identity = json::Object{};
+    for (std::size_t m = 0; m < base.identity.size() && m < built.value().weights.size(); ++m) {
+        if (std::abs(built.value().weights[m]) > 1e-9) {
+            identity[base.identity[m].name] = built.value().weights[m];
+        }
+    }
+
+    json::Array warnings;
+    for (const scene3d::FaceWarning& w : built.value().warnings) {
+        json::Value item = json::Object{};
+        item["pointer"] = w.pointer;
+        item["message"] = w.message;
+        if (w.sigmas > 0.0) {
+            item["sigmas"] = w.sigmas;
+        }
+        warnings.push_back(std::move(item));
+    }
+
+    json::Value result = json::Object{};
+    result["head"] = "standard";
+    result["measures"] = std::move(measures);
+    result["drags"] = std::move(drags);
+    result["identity"] = std::move(identity);
+    result["warnings"] = std::move(warnings);
+    result["out_of_space_mm"] = built.value().out_of_space_mm;
+
+    if (const json::Value* want_lm = params.find("landmarks");
+        want_lm != nullptr && want_lm->as_bool()) {
+        json::Value lms = json::Object{};
+        const auto& lm_names = world::standard_landmark_names();
+        for (std::size_t i = 0; i < lm_names.size() && i < base.landmarks.size(); ++i) {
+            const std::uint32_t v = base.landmarks[i];
+            if (v < built.value().rest.size()) {
+                const Vec3& p = built.value().rest[v];
+                lms[std::string(lm_names[i])] =
+                    json::Array{static_cast<double>(to_float(p.x)) * 1000.0,
+                                static_cast<double>(to_float(p.y)) * 1000.0,
+                                static_cast<double>(to_float(p.z)) * 1000.0};
+            }
+        }
+        result["landmarks"] = std::move(lms);
+    }
+
     return Reply::success(std::move(result));
 }
 
@@ -1981,6 +2181,27 @@ void register_face_commands(Registry& registry) {
                                  {"expressions", std::move(expressions)}},
                                 {"face"}),
         .handler = face_portrait,
+    });
+    json::Value inspect_sliders =
+        property("array", "Region slider names to report in measures. Default: sliders the face "
+                          "sets plus those past 3 sigma.");
+    inspect_sliders["items"] = text_property("A region slider name or control alias.");
+    registry.add({
+        .name = "face.inspect",
+        .description = "Inspects a .face.json or .character.json face: for a standard head, "
+                       "returns real-unit measurements and +/-3 sigma ranges, drag residuals, "
+                       "non-zero identity weights, out-of-range warnings, sculpt out_of_space_mm "
+                       "and optional 76 standard landmarks in millimetres; for a procedural head, "
+                       "returns its style and non-zero controls.",
+        .capabilities = {Read, Filesystem},
+        .effect = Effect::Read,
+        .params = params_schema(
+            {{"face", text_property("A .face.json or .character.json file.")},
+             {"sliders", std::move(inspect_sliders)},
+             {"landmarks", property("boolean", "Also return all 76 standard landmarks in "
+                                               "millimetres. Default false.")}},
+            {"face"}),
+        .handler = face_inspect,
     });
 }
 
