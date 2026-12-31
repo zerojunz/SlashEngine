@@ -9,8 +9,10 @@
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
+#include "slash/core/log.hpp"
 #include "slash/exporter/android.hpp"
 #include "slash/exporter/commands.hpp"
+#include "slash/exporter/data.hpp"
 #include "slash/exporter/export.hpp"
 #include "slash/exporter/ios.hpp"
 #include "slash/exporter/presets.hpp"
@@ -18,6 +20,9 @@
 #include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
 #include "slash/render/image.hpp"
+#include "slash/scene3d/face_base.hpp"
+#include "slash/scene3d/model.hpp"
+#include "slash/scene3d/standard_head.hpp"
 #include "slash/text/text.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
@@ -3000,3 +3005,168 @@ TEST_CASE("fix_install_names rewrites framework target and preserves symlink") {
     CHECK_FALSE(contains(linked, "/opt/x/"));
 }
 #endif
+
+TEST_CASE("exports bake standard heads, stage licenses and notices, and require face data") {
+    namespace fs = std::filesystem;
+    CHECK(slash::scene3d::baked_head_path("characters/mira.character.json") ==
+          "characters/mira.head.glb");
+    CHECK(slash::scene3d::baked_head_path("faces/hero.face.json") == "faces/hero.head.glb");
+
+#if defined(__APPLE__)
+    const std::string host = "macos";
+#elif defined(_WIN32)
+    const std::string host = "windows";
+#else
+    const std::string host = "linux";
+#endif
+
+    {
+        const ScopedVariable stand_in("SLASH_FACE_DATA", "stand_in");
+        const fs::path folder = fs::temp_directory_path() / "slash_exporter_std_head_bake";
+        fs::remove_all(folder);
+        struct Cleanup {
+            fs::path p;
+            ~Cleanup() { fs::remove_all(p); }
+        } cleanup{folder};
+        fs::create_directories(folder / "characters");
+        REQUIRE(slash::platform::write_file(
+                    (folder / "project.json").string(),
+                    R"({"format": 1, "name": "Heads", "main_scene": "main.scene.json"})")
+                    .ok());
+        REQUIRE(slash::platform::write_file(
+                    (folder / "main.scene.json").string(),
+                    R"({"format": 1, "entities": {"bad": {"components": {"Bogus": {}}}}})")
+                    .ok());
+        REQUIRE(
+            slash::platform::write_file(
+                (folder / "characters" / "mira.character.json").string(),
+                R"({"format": 1, "name": "Mira", "face": {"head": "standard", "regions": {"mouth_width": 4}}})")
+                .ok());
+
+        exporter::ExportOptions options;
+        options.target = host;
+        options.project = folder.string();
+        const exporter::ExportResult result = exporter::export_game(options);
+        CHECK_FALSE(result.ok);
+
+        const fs::path data = folder / ".slash" / "export" / host / "data";
+        const fs::path baked_glb = data / "characters" / "mira.head.glb";
+        REQUIRE(fs::exists(baked_glb));
+        auto glb_bytes = slash::platform::read_file(baked_glb.string());
+        REQUIRE(glb_bytes.ok());
+        auto head_model =
+            slash::scene3d::load_model(glb_bytes.value(), "characters/mira.head.glb", {});
+        REQUIRE_MESSAGE(head_model.ok(), head_model.error().message);
+        REQUIRE_FALSE(head_model.value().meshes.empty());
+        CHECK(head_model.value().meshes[0].blend_shapes.size() == 56);
+        CHECK(head_model.value().meshes[0].surfaces.size() == 11);
+
+        CHECK(fs::exists(data / "licenses" / "ict-facekit-light" / "LICENSE"));
+        CHECK(fs::exists(data / "licenses" / "momentum-human-rig" / "LICENSE.txt"));
+        auto notices = slash::platform::read_file((data / "licenses" / "NOTICES.txt").string());
+        REQUIRE(notices.ok());
+        CHECK(contains(notices.value(), "ICT FaceKit Light"));
+        CHECK(contains(notices.value(), "Momentum Human Rig"));
+
+        auto staged_char =
+            slash::platform::read_file((data / "characters" / "mira.character.json").string());
+        REQUIRE(staged_char.ok());
+        const json::Value staged_doc = parse(staged_char.value());
+        CHECK(staged_doc.find("face")->find("baked")->as_string() == "characters/mira.head.glb");
+
+        const ScopedVariable unset_stand_in("SLASH_FACE_DATA", "");
+        slash::scene3d::set_face_base_source({});
+        bool saw_missing = false;
+        const slash::log::Sink prev_sink = slash::log::sink();
+        slash::log::set_sink([&](slash::log::Level /*level*/, std::string_view line) {
+            if (line.find("face_data_missing") != std::string_view::npos) {
+                saw_missing = true;
+            }
+        });
+        const slash::scene3d::ModelReader staged_reader =
+            [&](std::string_view rel) -> slash::Result<std::string> {
+            return slash::platform::read_file((data / std::string(rel)).string());
+        };
+        auto loaded = slash::scene3d::load_model(staged_char.value(),
+                                                 "characters/mira.character.json", staged_reader);
+        slash::log::set_sink(prev_sink);
+        REQUIRE_MESSAGE(loaded.ok(), loaded.error().message);
+        CHECK_FALSE(saw_missing);
+        CHECK(loaded.value().meshes[0].blend_shapes.size() == 56);
+    }
+
+    {
+        const ScopedVariable stand_in("SLASH_FACE_DATA", "stand_in");
+        const fs::path folder = fs::temp_directory_path() / "slash_exporter_proc_only_heads";
+        fs::remove_all(folder);
+        struct Cleanup {
+            fs::path p;
+            ~Cleanup() { fs::remove_all(p); }
+        } cleanup{folder};
+        fs::create_directories(folder / "characters");
+        REQUIRE(slash::platform::write_file(
+                    (folder / "project.json").string(),
+                    R"({"format": 1, "name": "ProcOnly", "main_scene": "main.scene.json"})")
+                    .ok());
+        REQUIRE(slash::platform::write_file(
+                    (folder / "main.scene.json").string(),
+                    R"({"format": 1, "entities": {"bad": {"components": {"Bogus": {}}}}})")
+                    .ok());
+        REQUIRE(slash::platform::write_file(
+                    (folder / "characters" / "proc.character.json").string(),
+                    R"({"format": 1, "name": "Proc", "face": {"controls": {"nose.length": 0.3}}})")
+                    .ok());
+
+        exporter::ExportOptions options;
+        options.target = host;
+        options.project = folder.string();
+        (void)exporter::export_game(options);
+        const fs::path data = folder / ".slash" / "export" / host / "data";
+        CHECK_FALSE(fs::exists(data / "licenses" / "ict-facekit-light"));
+        CHECK_FALSE(fs::exists(data / "licenses" / "momentum-human-rig"));
+        CHECK_FALSE(fs::exists(data / "licenses" / "NOTICES.txt"));
+    }
+
+    {
+        const fs::path empty_data = fs::temp_directory_path() / "slash_exporter_empty_face_data";
+        fs::remove_all(empty_data);
+        fs::create_directories(empty_data);
+        const fs::path folder = fs::temp_directory_path() / "slash_exporter_missing_face_data";
+        fs::remove_all(folder);
+        struct Cleanup {
+            fs::path a;
+            fs::path b;
+            ~Cleanup() {
+                fs::remove_all(a);
+                fs::remove_all(b);
+            }
+        } cleanup{empty_data, folder};
+        fs::create_directories(folder / "characters");
+        REQUIRE(slash::platform::write_file(
+                    (folder / "project.json").string(),
+                    R"({"format": 1, "name": "Missing", "main_scene": "main.scene.json"})")
+                    .ok());
+        REQUIRE(slash::platform::write_file((folder / "main.scene.json").string(),
+                                            R"({"format": 1, "entities": {}})")
+                    .ok());
+        REQUIRE(slash::platform::write_file(
+                    (folder / "characters" / "mira.character.json").string(),
+                    R"({"format": 1, "name": "Mira", "face": {"head": "standard"}})")
+                    .ok());
+
+        const ScopedVariable no_stand_in("SLASH_FACE_DATA", "");
+        const ScopedVariable data_dir_env("SLASH_DATA_DIR", empty_data.string());
+        exporter::ExportOptions options;
+        options.target = host;
+        options.project = folder.string();
+        const exporter::ExportResult result = exporter::export_game(options);
+        CHECK_FALSE(result.ok);
+        const json::Value* err = result.json.find("error");
+        REQUIRE(err != nullptr);
+        CHECK(err->find("step")->as_string() == "validate");
+        REQUIRE(err->find("errors") != nullptr);
+        REQUIRE_FALSE(err->find("errors")->as_array().empty());
+        CHECK(contains(err->find("errors")->as_array()[0].find("message")->as_string(),
+                       "slash-cli data install face"));
+    }
+}

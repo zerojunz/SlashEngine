@@ -18,6 +18,7 @@
 #include "slash/core/text.hpp"
 #include "slash/exporter/android.hpp"
 #include "slash/exporter/android_library.hpp"
+#include "slash/exporter/data.hpp"
 #include "slash/exporter/forms.hpp"
 #include "slash/exporter/icons.hpp"
 #include "slash/exporter/maven.hpp"
@@ -42,6 +43,7 @@
 #include "slash/runtime/gameplay.hpp"
 #include "slash/runtime/project.hpp"
 #include "slash/scene3d/blend.hpp"
+#include "slash/scene3d/face_base.hpp"
 #include "slash/scene3d/gridmap.hpp"
 #include "slash/scene3d/lightmap.hpp"
 #include "slash/scene3d/material.hpp"
@@ -50,12 +52,14 @@
 #include "slash/scene3d/recipe.hpp"
 #include "slash/scene3d/scene3d.hpp"
 #include "slash/scene3d/splats.hpp"
+#include "slash/scene3d/standard_head.hpp"
 #include "slash/scene3d/terrain.hpp"
 #include "slash/scene3d/voxel_gi.hpp"
 #include "slash/shader_compiler/shader_compiler.hpp"
 #include "slash/text/text.hpp"
 #include "slash/ui/ui.hpp"
 #include "slash/world/aliases.hpp"
+#include "slash/world/character.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/damage.hpp"
@@ -1037,6 +1041,13 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
         detail::texture_roles(project_dir);
     std::set<std::string, std::less<>> quality_tiers;
     bool quality_used = false;
+    struct StandardRecipe {
+        std::string file;
+        bool is_character = false;
+        json::Value doc;
+        world::CharacterFace face;
+    };
+    std::vector<StandardRecipe> standard_recipes;
     auto it = fs::recursive_directory_iterator(project_dir, error);
     for (; !error && it != fs::recursive_directory_iterator(); it.increment(error)) {
         const fs::directory_entry& entry = *it;
@@ -1072,6 +1083,29 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
             tiered =
                 with_quality(text.value(), preset.model_quality, reader, quality_tiers, errors);
             quality_used = quality_used || tiered.has_value();
+        }
+        if (errors.empty() && text &&
+            (kind == DataFile::Face ||
+             (kind == DataFile::Model && world::is_character_path(file)))) {
+            if (auto parsed = json::parse(text.value()); parsed) {
+                if (kind == DataFile::Face) {
+                    if (auto face = world::parse_face(parsed.value(), reader);
+                        face && face.value().head == "standard") {
+                        standard_recipes.push_back({.file = file,
+                                                    .is_character = false,
+                                                    .doc = std::move(parsed).value(),
+                                                    .face = std::move(face).value()});
+                    }
+                } else {
+                    if (auto recipe = world::parse_character(parsed.value(), reader);
+                        recipe && recipe.value().face.head == "standard") {
+                        standard_recipes.push_back({.file = file,
+                                                    .is_character = true,
+                                                    .doc = std::move(parsed).value(),
+                                                    .face = std::move(recipe.value().face)});
+                    }
+                }
+            }
         }
         for (json::Value& item : file_errors(file, errors)) {
             problems.push_back(std::move(item));
@@ -1191,6 +1225,165 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
         item["path"] = "/main_scene";
         item["message"] = "the main scene \"" + project.main_scene + "\" does not exist";
         problems.push_back(std::move(item));
+    }
+    if (!standard_recipes.empty() && !preset.dedicated_server) {
+        const bool any_needs_bake = std::ranges::any_of(
+            standard_recipes, [](const StandardRecipe& rec) { return rec.face.baked.empty(); });
+        const bool stand_in = platform::environment_variable("SLASH_FACE_DATA") == "stand_in";
+        const std::vector<DataPackage>& pkgs = data_packages();
+        const DataPackage* ict_pkg = nullptr;
+        const DataPackage* mhr_pkg = nullptr;
+        for (const DataPackage& pkg : pkgs) {
+            if (pkg.download.name == "ict-facekit-light") {
+                ict_pkg = &pkg;
+            } else if (pkg.download.name == "momentum-human-rig") {
+                mhr_pkg = &pkg;
+            }
+        }
+        const fs::path data_root = data_dir();
+        const std::optional<fs::path> ict_dir =
+            ict_pkg != nullptr ? installed_data(*ict_pkg, data_root) : std::nullopt;
+        const std::optional<fs::path> mhr_dir =
+            mhr_pkg != nullptr ? installed_data(*mhr_pkg, data_root) : std::nullopt;
+        const bool have_real_data = ict_dir.has_value() && mhr_dir.has_value();
+
+        if (any_needs_bake && !stand_in && !have_real_data) {
+            const StandardRecipe& first = *std::ranges::find_if(
+                standard_recipes, [](const StandardRecipe& r) { return r.face.baked.empty(); });
+            json::Value item;
+            item["file"] = first.file;
+            item["path"] = first.is_character ? "/face" : "/head";
+            item["message"] =
+                "standard head export needs face data; install it with slash-cli data install face";
+            problems.push_back(std::move(item));
+        } else {
+            if (any_needs_bake) {
+                auto base = stand_in ? scene3d::face_base(true) : installed_face_base_source()();
+                if (!base) {
+                    json::Value item;
+                    item["file"] = standard_recipes.front().file;
+                    item["path"] = standard_recipes.front().is_character ? "/face" : "/head";
+                    item["message"] = base.error().message;
+                    problems.push_back(std::move(item));
+                } else {
+                    const scene3d::ModelReader model_read = [&reader](std::string_view p) {
+                        return reader(p);
+                    };
+                    for (const StandardRecipe& rec : standard_recipes) {
+                        if (!rec.face.baked.empty()) {
+                            continue;
+                        }
+                        auto built =
+                            scene3d::build_standard_head(*base.value(), rec.face, model_read);
+                        if (!built) {
+                            json::Value item;
+                            item["file"] = rec.file;
+                            item["path"] = rec.is_character ? "/face" : "/head";
+                            item["message"] = built.error().message;
+                            problems.push_back(std::move(item));
+                            continue;
+                        }
+                        const std::string baked_rel = scene3d::baked_head_path(rec.file);
+                        const scene3d::Model exportable =
+                            scene3d::exportable_head_model(built.value());
+                        auto glb = scene3d::write_glb(exportable, baked_rel, model_read);
+                        if (!glb) {
+                            failure = {"stage",
+                                       "could not bake head for " + rec.file + ": " +
+                                           glb.error().message,
+                                       {}};
+                            return false;
+                        }
+                        const fs::path baked_dst = data / baked_rel;
+                        fs::create_directories(baked_dst.parent_path(), error);
+                        if (auto written = platform::write_file(baked_dst.string(), glb.value());
+                            !written) {
+                            failure = {"stage",
+                                       "could not write " + baked_rel + ": " +
+                                           written.error().message,
+                                       {}};
+                            return false;
+                        }
+                        json::Value updated = rec.doc;
+                        if (rec.is_character) {
+                            if (updated.find("face") == nullptr ||
+                                !updated.find("face")->is_object()) {
+                                updated["face"] = json::Object{};
+                            }
+                            updated["face"]["head"] = "standard";
+                            updated["face"]["baked"] = baked_rel;
+                        } else {
+                            updated["head"] = "standard";
+                            updated["baked"] = baked_rel;
+                        }
+                        if (auto written = platform::write_file(
+                                (data / rec.file).string(),
+                                json::write(updated, json::Style::Pretty) + "\n");
+                            !written) {
+                            failure = {"stage",
+                                       "could not update staged " + rec.file + ": " +
+                                           written.error().message,
+                                       {}};
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            std::string notices;
+            if (auto existing = platform::read_file((data / "licenses" / "NOTICES.txt").string());
+                existing) {
+                notices = std::move(existing).value();
+            }
+            for (const DataPackage* pkg : {ict_pkg, mhr_pkg}) {
+                if (pkg == nullptr) {
+                    continue;
+                }
+                const fs::path lic_name = fs::path(pkg->license_file).filename();
+                const fs::path dst = data / "licenses" / pkg->download.name / lic_name;
+                fs::create_directories(dst.parent_path(), error);
+                const std::optional<fs::path> installed = pkg == ict_pkg ? ict_dir : mhr_dir;
+                if (installed && fs::exists(*installed / pkg->license_file, error)) {
+                    fs::copy_file(*installed / pkg->license_file, dst,
+                                  fs::copy_options::overwrite_existing, error);
+                    if (error) {
+                        failure = {"stage",
+                                   "could not copy license for " + pkg->download.name + ": " +
+                                       error.message(),
+                                   {}};
+                        return false;
+                    }
+                } else {
+                    const std::string stub = pkg->notice + "\nLicense: " + pkg->license +
+                                             "\nSource: " + pkg->download.url + "\n";
+                    if (auto written = platform::write_file(dst.string(), stub); !written) {
+                        failure = {"stage",
+                                   "could not write license for " + pkg->download.name + ": " +
+                                       written.error().message,
+                                   {}};
+                        return false;
+                    }
+                }
+                if (!pkg->notice.empty() && notices.find(pkg->notice) == std::string::npos) {
+                    if (!notices.empty() && notices.back() != '\n') {
+                        notices += '\n';
+                    }
+                    notices += pkg->notice;
+                    notices += '\n';
+                }
+            }
+            if (!notices.empty()) {
+                fs::create_directories(data / "licenses", error);
+                if (auto written =
+                        platform::write_file((data / "licenses" / "NOTICES.txt").string(), notices);
+                    !written) {
+                    failure = {"stage",
+                               "could not write licenses/NOTICES.txt: " + written.error().message,
+                               {}};
+                    return false;
+                }
+            }
+        }
     }
     if (!problems.empty()) {
         failure = validation_failure(std::move(problems));
