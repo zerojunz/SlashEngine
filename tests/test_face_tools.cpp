@@ -6,6 +6,8 @@
 #include "slash/render/image.hpp"
 #include "slash/scene3d/face_base.hpp"
 #include "slash/scene3d/face_sliders.hpp"
+#include "slash/scene3d/standard_head.hpp"
+#include "slash/world/character.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/face.hpp"
@@ -379,4 +381,139 @@ TEST_CASE(
         R"({"face": "characters/std_hero.character.json", "out": "char.png", "size": [64, 64]})");
     CHECK(char_p["head"].as_string() == "standard");
     CHECK(drawn_count(read_img("char.png")) > 64 * 64 / 6);
+}
+
+TEST_CASE(
+    "face tools: Task 4.2 standard face.check, face.generate, portrait center and 2D cutout") {
+    slash::scene3d::install_standard_head_source();
+    const auto base = slash::scene3d::stand_in_base();
+    const auto mw_idx = world::face_slider_index("mouth_width");
+    const auto dh_idx = world::face_slider_index("dorsum_hump");
+    REQUIRE(mw_idx.has_value());
+    REQUIRE(dh_idx.has_value());
+    const double mw_sigma = base->region_sliders[*mw_idx].sigma;
+    const double dh_sigma = base->region_sliders[*dh_idx].sigma;
+    REQUIRE(mw_sigma > 0.0);
+    REQUIRE(dh_sigma > 0.0);
+
+    {
+        const std::string close_b =
+            std::string(R"({"format": 1, "head": "standard", "regions": {"mouth_width": )") +
+            std::to_string(0.2 * mw_sigma) + "}}";
+        Project close_proj("face_check_std_close",
+                           {{"faces/a.face.json", R"({"format": 1, "head": "standard"})"},
+                            {"faces/b.face.json", close_b}});
+        json::Value checked = close_proj.ok("face.check", R"({"measures": true})");
+        CHECK_FALSE(checked["errors"].as_array().empty());
+    }
+
+    {
+        const std::string far_b =
+            std::string(R"({"format": 1, "head": "standard", "regions": {"mouth_width": )") +
+            std::to_string(2.0 * mw_sigma) + "}}";
+        Project far_proj("face_check_std_far",
+                         {{"faces/a.face.json", R"({"format": 1, "head": "standard"})"},
+                          {"faces/b.face.json", far_b}});
+        json::Value checked = far_proj.ok("face.check", R"({"measures": true})");
+        CHECK(checked["errors"].as_array().empty());
+    }
+
+    {
+        Project gen_proj("face_gen_std_hooked", {{"faces/.keep", ""}});
+        json::Value generated = gen_proj.ok(
+            "face.generate",
+            R"({"name": "Hooked", "head": "standard", "brief": "a hooked nose and full lips", "seed": 4})");
+        CHECK(generated["head"].as_string() == "standard");
+        auto text = slash::platform::read_file(gen_proj.root + "/" + generated["out"].as_string());
+        REQUIRE(text.ok());
+        json::Value doc = parse(text.value());
+        CHECK(doc["head"].as_string() == "standard");
+        REQUIRE(doc.find("regions") != nullptr);
+        REQUIRE(doc["regions"].find("dorsum_hump") != nullptr);
+        CHECK(doc["regions"]["dorsum_hump"].as_double() > dh_sigma);
+        if (const auto ulf = world::face_slider_index("upper_lip_fullness");
+            ulf && base->region_sliders[*ulf].sigma > 0.0) {
+            REQUIRE(doc["regions"].find("upper_lip_fullness") != nullptr);
+            CHECK(doc["regions"]["upper_lip_fullness"].as_double() > 0.0);
+        }
+        if (const auto llf = world::face_slider_index("lower_lip_fullness");
+            llf && base->region_sliders[*llf].sigma > 0.0) {
+            REQUIRE(doc["regions"].find("lower_lip_fullness") != nullptr);
+            CHECK(doc["regions"]["lower_lip_fullness"].as_double() > 0.0);
+        }
+
+        json::Value portrait = gen_proj.ok(
+            "face.portrait", std::string(R"({"face": ")") + generated["out"].as_string() +
+                                 R"(", "out": "portraits/hooked.png", "size": [64, 64]})");
+        CHECK(portrait["head"].as_string() == "standard");
+        auto png = slash::platform::read_file(gen_proj.root + "/portraits/hooked.png");
+        REQUIRE(png.ok());
+        auto img = slash::render::decode_image(png.value());
+        REQUIRE(img.ok());
+        const std::size_t cx = static_cast<std::size_t>(img.value().width / 2);
+        const std::size_t cy = static_cast<std::size_t>(img.value().height / 2);
+        const std::size_t off = ((cy * static_cast<std::size_t>(img.value().width)) + cx) * 4U;
+        CHECK(img.value().pixels[off + 3U] == 255U);
+    }
+
+    {
+        slash::scene3d::set_face_base_source(
+            [base]() -> slash::Result<std::shared_ptr<const slash::scene3d::FaceBase>> {
+                return base;
+            });
+        struct Reset {
+            ~Reset() { slash::scene3d::set_face_base_source({}); }
+        } reset;
+        auto doc =
+            json::parse(R"({"format": 1, "name": "CutoutHero", "face": {"head": "standard"}})");
+        REQUIRE(doc.ok());
+        auto recipe = world::parse_character(doc.value(), {});
+        REQUIRE(recipe.ok());
+        const auto bones = world::character_cutout(recipe.value());
+        const world::CutoutBone* head = nullptr;
+        for (const world::CutoutBone& b : bones) {
+            if (b.name == "head") {
+                head = &b;
+                break;
+            }
+        }
+        REQUIRE(head != nullptr);
+        REQUIRE(head->shapes.size() >= 2);
+        const auto& skull = head->shapes[1].points;
+        REQUIRE(skull.size() >= 10);
+        slash::Vec2 frontmost = skull[0];
+        float min_y = skull[0].y;
+        float max_y = skull[0].y;
+        for (const slash::Vec2& p : skull) {
+            if (p.x > frontmost.x) {
+                frontmost = p;
+            }
+            min_y = std::min(min_y, static_cast<float>(p.y));
+            max_y = std::max(max_y, static_cast<float>(p.y));
+        }
+        const float rel_y =
+            (static_cast<float>(frontmost.y) - min_y) / std::max(max_y - min_y, 1e-4F);
+        CHECK(rel_y > 0.15F);
+        CHECK(rel_y < 0.70F);
+    }
+
+    {
+        slash::scene3d::set_face_base_source(
+            [base]() -> slash::Result<std::shared_ptr<const slash::scene3d::FaceBase>> {
+                return base;
+            });
+        struct Reset {
+            ~Reset() { slash::scene3d::set_face_base_source({}); }
+        } reset;
+        Project char_check_proj(
+            "char_check_std_proj",
+            {{"characters/a.character.json",
+              R"({"format": 1, "name": "A", "body": {"height": 1.65, "build": 0.3}, "clothing": [{"kind": "coat", "color": [0.7, 0.15, 0.15]}], "face": {"head": "standard"}})"},
+             {"characters/b.character.json",
+              R"({"format": 1, "name": "B", "body": {"height": 1.95, "build": 0.85}, "clothing": [{"kind": "robe", "color": [0.15, 0.25, 0.7]}], "face": {"head": "standard", "regions": {"mouth_width": 4}}})"}});
+        json::Value ok_check = char_check_proj.ok("character.check", R"({"measures": true})");
+        CHECK(ok_check["errors"].as_array().empty());
+        REQUIRE(ok_check["pairs"].as_array().size() == 1);
+        CHECK(ok_check["pairs"].as_array()[0]["silhouette"].as_double() > 0.05);
+    }
 }
