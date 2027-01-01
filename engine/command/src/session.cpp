@@ -610,6 +610,9 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     }
 
     for (const Capability capability : command->capabilities) {
+        if (capability == Capability::Network && command->checks_network_capability) {
+            continue;
+        }
         if (!allowed(capability)) {
             json::Value data;
             data["capability"] = to_string(capability);

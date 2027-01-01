@@ -7,6 +7,7 @@
 #include "slash/render/device.hpp"
 #include "slash/world/world.hpp"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -60,6 +61,9 @@ inline SessionOptions stage_options_with_network(const Session& host) {
     options.journal = nullptr;
     options.history = nullptr;
     std::erase(options.capabilities, Capability::Build);
+    if (std::ranges::find(options.capabilities, Capability::Edit) == options.capabilities.end()) {
+        options.capabilities.push_back(Capability::Edit);
+    }
     return options;
 }
 

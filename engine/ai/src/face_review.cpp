@@ -3,11 +3,11 @@
 #include "slash/ai/config.hpp"
 #include "slash/ai/provider.hpp"
 #include "slash/ai/transport.hpp"
+#include "slash/command/face.hpp"
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json_schema.hpp"
 #include "slash/core/math.hpp"
-#include "slash/platform/file.hpp"
 #include "slash/render/image.hpp"
 #include "slash/scene3d/face_fit.hpp"
 #include "slash/scene3d/model.hpp"
@@ -17,7 +17,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <limits>
 #include <optional>
 #include <string>
@@ -42,6 +41,11 @@ constexpr std::string_view kLikenessInstructions =
     "You review a fitted 3D face portrait (left) next to its reference scan (right). "
     "Report whether the likeness is accurate (verdict \"good\") or needs adjustment "
     "(verdict \"fix\") with concise findings.";
+
+constexpr std::string_view kLikenessPortraitOnlyInstructions =
+    "You review a front portrait of a 3D face. "
+    "Report whether the facial proportions and likeness look right (verdict \"good\") or need "
+    "adjustment (verdict \"fix\") with concise findings.";
 
 json::Value review_output_schema() {
     json::Value finding = json::Object{};
@@ -84,43 +88,40 @@ void draw_marker(render::Image& img, int cx, int cy) {
     }
 }
 
-void overlay_landmarks(render::Image& img, const json::Value& lms) {
+bool overlay_landmarks_projected(render::Image& img, const json::Value& lms,
+                                 const std::array<float, 16>& vp) {
     if (!lms.is_object() || img.width == 0 || img.height == 0) {
-        return;
+        return false;
     }
-    double min_x = std::numeric_limits<double>::infinity();
-    double max_x = -std::numeric_limits<double>::infinity();
-    double min_y = std::numeric_limits<double>::infinity();
-    double max_y = -std::numeric_limits<double>::infinity();
-    std::vector<std::pair<double, double>> pts;
-    for (const auto& [name, val] : lms.as_object()) {
-        (void)name;
-        if (!val.is_array() || val.as_array().size() < 2U) {
-            continue;
-        }
-        const double x = val.as_array()[0].as_double();
-        const double y = val.as_array()[1].as_double();
-        min_x = std::min(min_x, x);
-        max_x = std::max(max_x, x);
-        min_y = std::min(min_y, y);
-        max_y = std::max(max_y, y);
-        pts.emplace_back(x, y);
-    }
-    if (pts.empty() || !(max_x > min_x) || !(max_y > min_y)) {
-        return;
-    }
-    const double span = std::max(max_x - min_x, max_y - min_y);
-    const double mid_x = 0.5 * (min_x + max_x);
-    const double mid_y = 0.5 * (min_y + max_y);
     const auto w = static_cast<double>(img.width);
     const auto h = static_cast<double>(img.height);
-    for (const auto& [x, y] : pts) {
-        const double nx = 0.5 + (((x - mid_x) / span) * 0.6);
-        const double ny = 0.5 - (((y - mid_y) / span) * 0.6);
-        const auto px = static_cast<int>(std::llround(nx * (w - 1.0)));
-        const auto py = static_cast<int>(std::llround(ny * (h - 1.0)));
+    std::size_t drawn = 0;
+    for (const auto& [name, val] : lms.as_object()) {
+        (void)name;
+        if (!val.is_array() || val.as_array().size() < 3U) {
+            continue;
+        }
+        const double x = val.as_array()[0].as_double() * 0.001;
+        const double y = val.as_array()[1].as_double() * 0.001;
+        const double z = val.as_array()[2].as_double() * 0.001;
+        const double cx = (static_cast<double>(vp[0]) * x) + (static_cast<double>(vp[4]) * y) +
+                          (static_cast<double>(vp[8]) * z) + static_cast<double>(vp[12]);
+        const double cy = (static_cast<double>(vp[1]) * x) + (static_cast<double>(vp[5]) * y) +
+                          (static_cast<double>(vp[9]) * z) + static_cast<double>(vp[13]);
+        const double cw = (static_cast<double>(vp[3]) * x) + (static_cast<double>(vp[7]) * y) +
+                          (static_cast<double>(vp[11]) * z) + static_cast<double>(vp[15]);
+        if (!(cw > 1e-6)) {
+            continue;
+        }
+        const double inv_w = 1.0 / cw;
+        const double sx = ((cx * inv_w) + 1.0) * 0.5 * w;
+        const double sy = (1.0 - (cy * inv_w)) * 0.5 * h;
+        const auto px = static_cast<int>(std::floor(sx));
+        const auto py = static_cast<int>(std::floor(sy));
         draw_marker(img, px, py);
+        ++drawn;
     }
+    return drawn > 0U;
 }
 
 render::Image render_scan_front(const scene3d::ScanMesh& scan, std::uint32_t width,
@@ -269,56 +270,35 @@ Reply face_review(Session& session, const json::Value& params) {
     const std::string scan_path =
         scan_val != nullptr && scan_val->is_string() ? scan_val->as_string() : std::string();
 
-    namespace fs = std::filesystem;
-    const fs::path root(session.options().project_root);
-    const std::string tmp_rel = ".slash/face-review-tmp.png";
-    const fs::path tmp_full = root / tmp_rel;
-    const bool slash_existed = fs::exists(root / ".slash");
-    const struct Cleanup {
-        fs::path file;
-        fs::path slash_dir;
-        bool keep_dir = false;
-        ~Cleanup() {
-            std::error_code ec;
-            fs::remove(file, ec);
-            if (!keep_dir && fs::is_empty(slash_dir, ec)) {
-                fs::remove(slash_dir, ec);
-            }
-        }
-    } cleanup{.file = tmp_full, .slash_dir = root / ".slash", .keep_dir = slash_existed};
-
-    json::Value portrait_params = json::Object{};
-    portrait_params["face"] = face_path;
-    portrait_params["view"] = "front";
-    portrait_params["size"] = json::Array{256, 256};
-    portrait_params["out"] = tmp_rel;
-    Reply portrait_reply = session.call("face.portrait", portrait_params);
-    if (!portrait_reply.ok) {
-        return portrait_reply;
+    auto portrait = command::render_face_portrait(session, face_path, "front", {256, 256});
+    if (!portrait) {
+        return failure_at(portrait.error(), "/face");
     }
-
-    auto png_bytes = platform::read_file(tmp_full.string());
-    if (!png_bytes) {
-        return Reply::failure(png_bytes.error());
+    render::Image review_image = std::move(portrait.value().image);
+    if (auto ensured = render::ensure_pixels(review_image); !ensured) {
+        return Reply::failure(ensured.error());
     }
-    std::string image_bytes = std::move(png_bytes).value();
 
     if (what == "landmarks") {
         json::Value inspect_params = json::Object{};
         inspect_params["face"] = face_path;
         inspect_params["landmarks"] = true;
-        const Reply inspected = session.call("face.inspect", inspect_params);
-        if (inspected.ok) {
-            if (const json::Value* lms = inspected.value.find("landmarks"); lms != nullptr) {
-                if (auto decoded = render::decode_image(image_bytes); decoded) {
-                    if (render::ensure_pixels(decoded.value()).ok()) {
-                        overlay_landmarks(decoded.value(), *lms);
-                        if (auto reencoded = render::encode_png(decoded.value()); reencoded) {
-                            image_bytes = std::move(reencoded).value();
-                        }
-                    }
-                }
-            }
+        Reply inspected = session.call("face.inspect", inspect_params);
+        if (!inspected.ok) {
+            return inspected;
+        }
+        const json::Value* lms = inspected.value.find("landmarks");
+        if (lms == nullptr || !lms->is_object() || lms->as_object().empty()) {
+            return failure_at(command::code::kInvalidParams, "/face",
+                              "face has no standard landmarks to review");
+        }
+        if (!portrait.value().has_camera) {
+            return Reply::failure(
+                make_error(ErrorCode::PlatformFailure, "portrait camera projection unavailable"));
+        }
+        if (!overlay_landmarks_projected(review_image, *lms, portrait.value().view_projection)) {
+            return Reply::failure(
+                make_error(ErrorCode::InvalidArgument, "no landmarks projected onto the portrait"));
         }
     } else if (what == "likeness" && !scan_path.empty()) {
         auto scan_bytes = session.read_project_file(scan_path);
@@ -348,16 +328,16 @@ Reply face_review(Session& session, const json::Value& params) {
         if (!scan_mesh) {
             return failure_at(scan_mesh.error(), "/scan");
         }
-        auto decoded = render::decode_image(image_bytes);
-        if (decoded && render::ensure_pixels(decoded.value()).ok()) {
-            const render::Image scan_img =
-                render_scan_front(scan_mesh.value(), decoded.value().width, decoded.value().height);
-            const render::Image combined = composite_side_by_side(decoded.value(), scan_img);
-            if (auto reencoded = render::encode_png(combined); reencoded) {
-                image_bytes = std::move(reencoded).value();
-            }
-        }
+        const render::Image scan_img =
+            render_scan_front(scan_mesh.value(), review_image.width, review_image.height);
+        review_image = composite_side_by_side(review_image, scan_img);
     }
+
+    auto encoded = render::encode_png(review_image);
+    if (!encoded) {
+        return Reply::failure(encoded.error());
+    }
+    std::string image_bytes = std::move(encoded).value();
 
     auto config = load_config(session.options().project_root);
     if (!config) {
@@ -383,10 +363,13 @@ Reply face_review(Session& session, const json::Value& params) {
                                               : Reply::failure(opened.error());
     }
 
+    std::string_view instructions = kLandmarkInstructions;
+    if (what == "likeness") {
+        instructions =
+            scan_path.empty() ? kLikenessPortraitOnlyInstructions : kLikenessInstructions;
+    }
     Request request;
-    request.messages.push_back(
-        {.role = Role::System,
-         .text = std::string(what == "landmarks" ? kLandmarkInstructions : kLikenessInstructions)});
+    request.messages.push_back({.role = Role::System, .text = std::string(instructions)});
     Message user{.role = Role::User};
     user.text = "Review face \"" + face_path + "\" for " + what +
                 (scan_path.empty() ? "." : (" against scan \"" + scan_path + "\"."));
@@ -396,6 +379,13 @@ Reply face_review(Session& session, const json::Value& params) {
 
     auto response = opened.value().provider->complete(request);
     if (!response) {
+        if (!session.allowed(Capability::Network) &&
+            response.error().code == ErrorCode::PermissionDenied) {
+            json::Value data;
+            data["capability"] = "network";
+            return Reply::failure(command::code::kPermissionDenied, response.error().message,
+                                  std::move(data));
+        }
         return Reply::failure(response.error());
     }
     const json::Value& output = response.value().output;
@@ -437,10 +427,11 @@ void register_face_review(command::Registry& registry) {
                        "by side with a scan for \"likeness\") and asks the providers.json review "
                        "model for an advisory verdict (\"good\" or \"fix\") and findings. Writes "
                        "nothing; without the network capability answers only from the replay file.",
-        .capabilities = {Capability::Read, Capability::Filesystem},
+        .capabilities = {Capability::Read, Capability::Filesystem, Capability::Network},
         .effect = command::Effect::Read,
         .params = std::move(schema),
         .handler = face_review,
+        .checks_network_capability = true,
     });
 }
 

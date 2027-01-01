@@ -2,6 +2,7 @@
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
+#include "slash/core/sha256.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/render/image.hpp"
 #include "slash/scene3d/face_base.hpp"
@@ -772,19 +773,44 @@ TEST_CASE("face.learn builds a learned shape space, rejects <3 or procedural fac
         CHECK(r.data.find("path")->as_string() == "/faces/1");
     }
 
+    {
+        json::Value identical = json::Object{};
+        identical["faces"] = json::Array{"faces/cast_0.face.json", "faces/cast_0.face.json",
+                                         "faces/cast_0.face.json"};
+        identical["name"] = "Identical";
+        const command::Reply r = project.call("face.learn", json::write(identical));
+        CHECK_FALSE(r.ok);
+        CHECK(r.data.find("path")->as_string() == "/faces");
+    }
+
     json::Value learn_params = json::Object{};
     learn_params["faces"] = face_list;
     learn_params["name"] = "CastSpace";
+
+    {
+        json::Value dry_params = learn_params;
+        dry_params["dry_run"] = true;
+        const json::Value dry = project.ok("face.learn", json::write(dry_params));
+        CHECK(dry.find("dry_run")->as_bool());
+        CHECK(dry.find("result")->find("modes")->as_int() == 3);
+        CHECK_FALSE(std::filesystem::exists(project.root + "/faces/castspace.shapes.json"));
+        CHECK_FALSE(std::filesystem::exists(project.root + "/faces/castspace.shapes.glb"));
+    }
+
     json::Value learned = project.ok("face.learn", json::write(learn_params));
     CHECK(learned["shapes"].as_string() == "faces/castspace.shapes.json");
     CHECK(learned["modes"].as_int() == 3);
     REQUIRE(learned["files"].as_array().size() == 2U);
+    CHECK(learned["files"].as_array()[0].find("path")->as_string() ==
+          "faces/castspace.shapes.json");
+    CHECK(learned["files"].as_array()[1].find("path")->as_string() == "faces/castspace.shapes.glb");
     for (const json::Value& f : learned["files"].as_array()) {
         REQUIRE(f.is_object());
-        CHECK(f.find("bytes")->as_int() > 0);
-        CHECK(f.find("hash")->as_string().size() == 12U);
-        CHECK(std::filesystem::exists(std::filesystem::path(project.root) /
-                                      f.find("path")->as_string()));
+        const std::string rel = f.find("path")->as_string();
+        const auto disk = slash::platform::read_file(project.root + "/" + rel);
+        REQUIRE_MESSAGE(disk.ok(), disk.error().message);
+        CHECK(f.find("bytes")->as_int() == static_cast<std::int64_t>(disk.value().size()));
+        CHECK(f.find("hash")->as_string() == slash::sha256_hex(disk.value()).substr(0, 12));
     }
     double var_sum = 0.0;
     for (const json::Value& v : learned["variance"].as_array()) {
@@ -803,4 +829,8 @@ TEST_CASE("face.learn builds a learned shape space, rejects <3 or procedural fac
     CHECK(inspected["head"].as_string() == "standard");
     REQUIRE(inspected["identity"].find("mode_01") != nullptr);
     CHECK(inspected["identity"]["mode_01"].as_double() == doctest::Approx(1.0));
+
+    (void)project.ok("undo", "{}");
+    CHECK_FALSE(std::filesystem::exists(project.root + "/faces/castspace.shapes.json"));
+    CHECK_FALSE(std::filesystem::exists(project.root + "/faces/castspace.shapes.glb"));
 }

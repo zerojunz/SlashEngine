@@ -46,12 +46,12 @@ json::Value build_shapes_schema() {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "melanin": {"type": "number", "minimum": 0, "maximum": 1},
-              "eumelanin": {"type": "number", "minimum": 0, "maximum": 1},
-              "blood": {"type": "number", "minimum": 0, "maximum": 1},
-              "pore_mm": {"type": "number", "minimum": 0},
-              "pore_spacing_mm": {"type": "number", "minimum": 0},
-              "gloss": {"type": "number", "minimum": 0, "maximum": 1}
+              "melanin": {"type": "number", "minimum": 0, "maximum": 1, "description": "Region melanin level in [0, 1]."},
+              "eumelanin": {"type": "number", "minimum": 0, "maximum": 1, "description": "Region eumelanin share in [0, 1]."},
+              "blood": {"type": "number", "minimum": 0, "maximum": 1, "description": "Region haemoglobin level in [0, 1]."},
+              "pore_mm": {"type": "number", "minimum": 0, "description": "Mean pore diameter in millimetres."},
+              "pore_spacing_mm": {"type": "number", "minimum": 0, "description": "Mean pore spacing in millimetres."},
+              "gloss": {"type": "number", "minimum": 0, "maximum": 1, "description": "Region surface gloss in [0, 1]."}
             }
           }
         }

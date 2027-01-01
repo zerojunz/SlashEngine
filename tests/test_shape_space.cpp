@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <numbers>
 #include <string>
 #include <vector>
@@ -253,4 +254,92 @@ TEST_CASE("shape_space: learns 3 planted modes within 2 deg, round-trips bit-exa
     json::Value dup_doc = raw_doc.value();
     dup_doc["modes"].as_array()[1]["name"] = "mode_00";
     CHECK_FALSE(world::validate_shapes(dup_doc).empty());
+
+    {
+        json::Value high_mode_face = json::Object{};
+        high_mode_face["format"] = 1;
+        high_mode_face["head"] = "standard";
+        high_mode_face["identity"] = json::Object{{"mode_100", 0.5}};
+        CHECK(world::validate_face(high_mode_face).empty());
+    }
+
+    {
+        const std::vector<std::vector<Vec3>> identical(4, rest);
+        auto zero_var = scene3d::learn_shape_space(*base, identical, 0.995, 64);
+        CHECK_FALSE(zero_var.ok());
+
+        std::vector<std::vector<Vec3>> collinear(5, rest);
+        for (std::size_t s = 0; s < 5U; ++s) {
+            const double w = static_cast<double>(s) - 2.0;
+            for (std::size_t v = 0; v < skin_count; ++v) {
+                collinear[s][v].x += static_cast<real_t>(w * 0.4 * planted[0][(v * 3U) + 0U]);
+                collinear[s][v].y += static_cast<real_t>(w * 0.4 * planted[0][(v * 3U) + 1U]);
+                collinear[s][v].z += static_cast<real_t>(w * 0.4 * planted[0][(v * 3U) + 2U]);
+            }
+        }
+        auto rank1 = scene3d::learn_shape_space(*base, collinear, 0.995, 10);
+        REQUIRE_MESSAGE(rank1.ok(), rank1.error().message);
+        CHECK(rank1.value().modes.size() == 1U);
+
+        CHECK_FALSE(scene3d::learn_shape_space(*base, collinear, 0.0, 10).ok());
+        CHECK_FALSE(scene3d::learn_shape_space(*base, collinear, 1.5, 10).ok());
+        CHECK_FALSE(scene3d::learn_shape_space(*base, collinear,
+                                               std::numeric_limits<double>::quiet_NaN(), 10)
+                        .ok());
+        CHECK_FALSE(scene3d::learn_shape_space(*base, collinear, 0.995, 0).ok());
+    }
+
+    {
+        const fs::path sub_dir = dir / "faces";
+        const fs::path mesh_dir = sub_dir / "meshes";
+        REQUIRE(slash::platform::create_directories(mesh_dir.string()).ok());
+        auto ser = scene3d::serialize_shape_space(*base, learned.value(), "meshes/cast.shapes.glb");
+        REQUIRE_MESSAGE(ser.ok(), ser.error().message);
+        REQUIRE(
+            slash::platform::write_file((sub_dir / "cast.shapes.json").string(), ser.value().first)
+                .ok());
+        REQUIRE(
+            slash::platform::write_file((mesh_dir / "cast.shapes.glb").string(), ser.value().second)
+                .ok());
+        auto sub_loaded = scene3d::read_shape_space("faces/cast.shapes.json", dir_reader);
+        REQUIRE_MESSAGE(sub_loaded.ok(), sub_loaded.error().message);
+        CHECK(sub_loaded.value().modes.size() == 3U);
+    }
+
+    {
+        json::Value mismatch_count = raw_doc.value();
+        mismatch_count["modes"].as_array().pop_back();
+        const fs::path bad_count = dir / "bad_count.shapes.json";
+        REQUIRE(slash::platform::write_file(bad_count.string(), json::write(mismatch_count)).ok());
+        CHECK_FALSE(scene3d::read_shape_space(bad_count.string()).ok());
+
+        json::Value mismatch_name = raw_doc.value();
+        mismatch_name["modes"].as_array()[0]["name"] = "wrong_name";
+        const fs::path bad_name = dir / "bad_name.shapes.json";
+        REQUIRE(slash::platform::write_file(bad_name.string(), json::write(mismatch_name)).ok());
+        CHECK_FALSE(scene3d::read_shape_space(bad_name.string()).ok());
+    }
+
+    {
+        scene3d::FaceBase bigger_base = *base;
+        bigger_base.rest.meshes[0].surfaces[0].vertices.push_back(
+            bigger_base.rest.meshes[0].surfaces[0].vertices.back());
+        scene3d::ShapeSpace oob_space;
+        oob_space.base_key = base->key;
+        scene3d::FaceMode oob_mode;
+        oob_mode.name = "mode_00";
+        oob_mode.sigma = 0.01F;
+        oob_mode.vertices = {static_cast<std::uint32_t>(vcount)};
+        oob_mode.offsets = {
+            {static_cast<real_t>(1.0F), static_cast<real_t>(0.0F), static_cast<real_t>(0.0F)}};
+        oob_space.modes.push_back(std::move(oob_mode));
+        const fs::path oob_json = dir / "oob.shapes.json";
+        REQUIRE(scene3d::write_shape_space(bigger_base, oob_space, oob_json.string()).ok());
+        world::CharacterFace oob_face;
+        oob_face.head = "standard";
+        oob_face.shape_space = "oob.shapes.json";
+        oob_face.identity = {{"mode_00", 1.0F}};
+        auto oob_built = scene3d::build_standard_head(*base, oob_face, dir_reader);
+        CHECK_FALSE(oob_built.ok());
+    }
 }

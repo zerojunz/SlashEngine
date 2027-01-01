@@ -34,7 +34,7 @@ std::string resolve_relative_glb(std::string_view json_path, std::string_view gl
         return gp.lexically_normal().generic_string();
     }
     const fs::path parent = fs::path(json_path).parent_path();
-    if (parent.empty() || glb_rel.find('/') != std::string_view::npos) {
+    if (parent.empty()) {
         return gp.lexically_normal().generic_string();
     }
     return (parent / gp).lexically_normal().generic_string();
@@ -79,7 +79,7 @@ Result<ShapeSpace> learn_shape_space(const FaceBase& base,
             return make_error(ErrorCode::InvalidArgument,
                               "fitted face " + std::to_string(k) + " has " +
                                   std::to_string(fitted[k].size()) + " vertices, expected " +
-                                  std::to_string(vcount));
+                                  std::to_string(vcount) + " or " + std::to_string(skin_count));
         }
     }
 
@@ -122,8 +122,12 @@ Result<ShapeSpace> learn_shape_space(const FaceBase& base,
     for (std::size_t i = 0; i < k_count; ++i) {
         order[i] = i;
     }
-    std::sort(order.begin(), order.end(),
-              [&](std::size_t a, std::size_t b) { return eig.values[a] > eig.values[b]; });
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        if (eig.values[a] != eig.values[b]) {
+            return eig.values[a] > eig.values[b];
+        }
+        return a < b;
+    });
 
     std::vector<double> pos_eigs;
     pos_eigs.reserve(k_count);
@@ -380,6 +384,23 @@ Result<ShapeSpace> read_shape_space(std::string_view json_path, const ModelReade
         out.modes[mi].name = modes_arr[mi].find("name")->as_string();
         const double sigma_mm = modes_arr[mi].find("sigma_mm")->as_double();
         out.modes[mi].sigma = static_cast<float>(sigma_mm * 0.001);
+    }
+    if (!mesh.blend_shapes.empty()) {
+        if (mesh.blend_shapes.size() != out.modes.size()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "shape space glb morph target name count (" +
+                                  std::to_string(mesh.blend_shapes.size()) +
+                                  ") does not match modes count (" +
+                                  std::to_string(out.modes.size()) + ")");
+        }
+        for (std::size_t mi = 0; mi < out.modes.size(); ++mi) {
+            if (mesh.blend_shapes[mi] != out.modes[mi].name) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "shape space glb morph target " + std::to_string(mi) +
+                                      " name \"" + mesh.blend_shapes[mi] + "\" does not match \"" +
+                                      out.modes[mi].name + "\"");
+            }
+        }
     }
 
     std::size_t surf_offset = 0;

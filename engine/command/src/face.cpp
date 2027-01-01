@@ -18,13 +18,16 @@
 #include "slash/scene3d/face_base.hpp"
 #include "slash/scene3d/face_fit.hpp"
 #include "slash/scene3d/face_sliders.hpp"
+#include "slash/scene3d/scene3d.hpp"
 #include "slash/scene3d/shape_space.hpp"
 #include "slash/scene3d/standard_head.hpp"
 #include "slash/scene3d/surface_tree.hpp"
 #include "slash/storyboard/storyboard.hpp"
 #include "slash/world/character.hpp"
+#include "slash/world/components.hpp"
 #include "slash/world/face.hpp"
 #include "slash/world/shapes.hpp"
+#include "slash/world/tree3d.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1917,6 +1920,38 @@ Reply face_generate(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
+std::array<float, 16> multiply_mat4(const std::array<float, 16>& a,
+                                    const std::array<float, 16>& b) {
+    std::array<float, 16> out{};
+    for (std::size_t col = 0; col < 4U; ++col) {
+        for (std::size_t row = 0; row < 4U; ++row) {
+            float sum = 0.0F;
+            for (std::size_t k = 0; k < 4U; ++k) {
+                sum += a[(k * 4U) + row] * b[(col * 4U) + k];
+            }
+            out[(col * 4U) + row] = sum;
+        }
+    }
+    return out;
+}
+
+bool capture_stage_camera(const Session& stage, Vec2 viewport, std::array<float, 16>& vp) {
+    const entt::entity cam = stage.world().find("camera");
+    if (cam == entt::null) {
+        return false;
+    }
+    const auto* lens = stage.world().ecs().try_get<world::Camera3D>(cam);
+    const auto* xf = stage.world().ecs().try_get<world::Transform3D>(cam);
+    if (lens == nullptr || xf == nullptr) {
+        return false;
+    }
+    const float aspect =
+        viewport.y > static_cast<real_t>(0) ? static_cast<float>(viewport.x / viewport.y) : 1.0F;
+    const scene3d::CameraView cv = scene3d::camera_view(*lens, world::affine(*xf), aspect);
+    vp = multiply_mat4(cv.projection, cv.view);
+    return true;
+}
+
 Reply face_portrait(Session& session, const json::Value& params) {
     const std::string& path = params.find("face")->as_string();
     const bool face_file = world::is_face_path(path);
@@ -2909,7 +2944,7 @@ Reply face_learn(Session& session, const json::Value& params) {
 
     auto learned = scene3d::learn_shape_space(base, fitted_heads, keep_variance, max_modes);
     if (!learned) {
-        return Reply::failure(learned.error());
+        return param_error(code::kInvalidParams, "/faces", learned.error().message);
     }
 
     const std::string shapes_path = "faces/" + stem + std::string(world::kShapesSuffix);
@@ -2957,6 +2992,181 @@ Reply face_learn(Session& session, const json::Value& params) {
     result["modes"] = static_cast<std::int64_t>(learned.value().modes.size());
     result["variance"] = std::move(var_arr);
     return Reply::success(std::move(result));
+}
+
+Result<FacePortraitFrame>
+render_face_portrait(Session& session, std::string_view face_path, std::string_view view,
+                     std::array<std::uint32_t, 2> size, Vec4 background,
+                     const std::vector<std::pair<std::string, float>>& expressions) {
+    const std::string path(face_path);
+    const bool face_file = world::is_face_path(path);
+    if (!face_file && !world::is_character_path(path)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          quoted(path) + " is neither a .face.json nor a .character.json file");
+    }
+    const world::FileReader read = reader_of(session);
+    auto text = read(path);
+    if (!text) {
+        return make_error(ErrorCode::NotFound, text.error().message);
+    }
+    std::string recipe_path = path;
+    std::string recipe_text = text.value();
+    auto input_doc = json::parse(text.value());
+    if (!input_doc) {
+        return make_error(ErrorCode::InvalidArgument, input_doc.error().message);
+    }
+    world::CharacterFace resolved_face;
+    if (face_file) {
+        if (const auto problems = world::validate_face(input_doc.value()); !problems.empty()) {
+            return make_error(ErrorCode::InvalidArgument, quoted(path) + problems.front().path +
+                                                              ": " + problems.front().message);
+        }
+        auto parsed = world::parse_face(input_doc.value(), read);
+        if (!parsed) {
+            return make_error(ErrorCode::InvalidArgument, parsed.error().message);
+        }
+        resolved_face = std::move(parsed).value();
+    } else {
+        if (const auto problems = world::validate_character(input_doc.value()); !problems.empty()) {
+            return make_error(ErrorCode::InvalidArgument, quoted(path) + problems.front().path +
+                                                              ": " + problems.front().message);
+        }
+        auto parsed = world::parse_character(input_doc.value(), read);
+        if (!parsed) {
+            return make_error(ErrorCode::InvalidArgument, parsed.error().message);
+        }
+        resolved_face = std::move(parsed.value().face);
+    }
+    const Vec2 viewport{static_cast<real_t>(size[0]), static_cast<real_t>(size[1])};
+    if (resolved_face.head == "standard") {
+        if (view == "cutout") {
+            return make_error(ErrorCode::InvalidArgument,
+                              "cutout view is not supported for standard heads yet");
+        }
+        auto ensured = ensure_face_base(session);
+        if (!ensured) {
+            return make_error(ErrorCode::PlatformFailure, ensured.error().message);
+        }
+        const std::shared_ptr<const scene3d::FaceBase> standard_base = std::move(ensured).value();
+        const scene3d::ModelReader model_read = [&](std::string_view p) -> Result<std::string> {
+            return read(p);
+        };
+        auto built_head = scene3d::build_standard_head(*standard_base, resolved_face, model_read);
+        if (!built_head) {
+            return make_error(ErrorCode::InvalidArgument, built_head.error().message);
+        }
+        const scene3d::Model model = std::move(built_head.value().model);
+        const std::string model_path = ".slash/portrait/" + slug(path) + ".glb";
+        auto glb = scene3d::write_glb(
+            model, model_path, [](std::string_view /*p*/) -> Result<std::string> {
+                return make_error(ErrorCode::NotFound, "no external file");
+            });
+        if (!glb) {
+            return glb.error();
+        }
+        const scene3d::Bounds box = scene3d::bounds(model);
+        const Vec3 center{(box.min.x + box.max.x) * static_cast<real_t>(0.5F),
+                          (box.min.y + box.max.y) * static_cast<real_t>(0.5F),
+                          (box.min.z + box.max.z) * static_cast<real_t>(0.5F)};
+        const Vec3 half{(box.max.x - box.min.x) * static_cast<real_t>(0.5F),
+                        (box.max.y - box.min.y) * static_cast<real_t>(0.5F),
+                        (box.max.z - box.min.z) * static_cast<real_t>(0.5F)};
+        float turn = 0.6F;
+        if (view == "front") {
+            turn = 0.0F;
+        } else if (view == "side") {
+            turn = kPi / 2.0F;
+        }
+        FacePortraitFrame frame;
+        frame.head = "standard";
+        frame.base_key = standard_base->key;
+        const auto build = [&](Session& stage) -> Result<void> {
+            auto staged = portrait::stage_model_3d(stage,
+                                                   {.model = model_path,
+                                                    .center = center,
+                                                    .half_extents = half,
+                                                    .turn = turn,
+                                                    .expressions = expressions,
+                                                    .background = background},
+                                                   viewport);
+            if (!staged) {
+                return staged;
+            }
+            frame.has_camera = capture_stage_camera(stage, viewport, frame.view_projection);
+            return {};
+        };
+        portrait::Files files;
+        files[model_path] = std::move(glb).value();
+        auto image = portrait::draw(session, files, build, viewport);
+        if (!image) {
+            return image.error();
+        }
+        frame.image = std::move(image).value();
+        return frame;
+    }
+
+    if (face_file) {
+        json::Value recipe;
+        recipe["format"] = 1;
+        recipe["name"] = "Portrait";
+        recipe["face"]["from"] = path;
+        recipe["hair"]["style"] = "none";
+        recipe["clothing"] =
+            json::Array{json::Object{{"kind", "shirt"}, {"color", json::Array{0.3, 0.32, 0.36}}}};
+        recipe_text = json::write(recipe);
+        recipe_path = ".slash/portrait/" + slug(path) + std::string(world::kCharacterSuffix);
+    }
+    auto doc = json::parse(recipe_text);
+    if (!doc) {
+        return make_error(ErrorCode::InvalidArgument, doc.error().message);
+    }
+    const world::FileReader staged_read = [&](std::string_view name) -> Result<std::string> {
+        if (name == recipe_path) {
+            return recipe_text;
+        }
+        return read(name);
+    };
+    auto recipe = world::parse_character(doc.value(), staged_read);
+    if (!recipe) {
+        return make_error(ErrorCode::InvalidArgument, recipe.error().message);
+    }
+    const world::HeadShape head = world::character_head(world::character_measures(recipe.value()));
+    FacePortraitFrame frame;
+    frame.head = resolved_face.head;
+    const auto build = [&](Session& stage) -> Result<void> {
+        if (view == "cutout") {
+            const real_t ppm = (viewport.y * 0.7F) / (head.radii.y * 2.0F);
+            return portrait::stage_2d(stage, recipe_path, static_cast<float>(ppm), false,
+                                      expressions, background, viewport,
+                                      {head.center.z, head.center.y});
+        }
+        float turn = 0.6F;
+        if (view == "front") {
+            turn = 0.0F;
+        } else if (view == "side") {
+            turn = kPi / 2.0F;
+        }
+        auto staged = portrait::stage_3d(stage,
+                                         {.recipe = recipe_path,
+                                          .turn = turn,
+                                          .framing = portrait::Framing::Head,
+                                          .expressions = expressions,
+                                          .background = background},
+                                         viewport);
+        if (!staged) {
+            return staged;
+        }
+        frame.has_camera = capture_stage_camera(stage, viewport, frame.view_projection);
+        return {};
+    };
+    auto image = portrait::draw(session, recipe_path,
+                                face_file ? std::optional<std::string>(recipe_text) : std::nullopt,
+                                build, viewport);
+    if (!image) {
+        return image.error();
+    }
+    frame.image = std::move(image).value();
+    return frame;
 }
 
 Result<std::shared_ptr<const scene3d::FaceBase>> ensure_face_base(Session& session) {
