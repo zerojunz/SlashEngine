@@ -302,7 +302,7 @@ TEST_CASE("standard head: identity, regions, drags, sculpt and asymmetry layers 
             R"({"format": 1, "head": "standard", "shape_space": "faces/studio.shapes.json"})");
         const auto built = scene3d::build_standard_head(*base, face, no_files());
         CHECK_FALSE(built.ok());
-        CHECK(built.error().message.find("face.learn") != std::string::npos);
+        CHECK(built.error().message.find("/shape_space") != std::string::npos);
     }
 }
 
