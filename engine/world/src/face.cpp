@@ -296,7 +296,7 @@ bool is_valid_identity_mode_name(std::string_view name) {
     if (name.starts_with("mhr_head_") && name.size() == 11) {
         return all_digits(name.substr(9));
     }
-    if (name.starts_with("mode_") && name.size() == 7) {
+    if (name.starts_with("mode_") && name.size() >= 7) {
         return all_digits(name.substr(5));
     }
     return false;

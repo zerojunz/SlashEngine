@@ -1668,7 +1668,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
                 - [x] The standard head and its layers: identity, regions, drags, sculpt, `face.inspect`
                 - [x] Standard heads on characters and in exports
                 - [x] Scan fitting: `face.fit`
-                - [ ] Learning and review: `face.learn`, `face.review`
+                - [x] Learning and review: `face.learn`, `face.review`
                 - [ ] Skin: two lobes, Burley scattering, cavity and pore detail in both renderers
                 - [ ] Painted skin: melanin and haemoglobin, pores and lines at scale, age, marks
                 - [ ] Eyes and mouth: refraction, the cornea's glass, painted irises, enamel and wet mouth

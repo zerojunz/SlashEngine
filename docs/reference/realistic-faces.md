@@ -214,6 +214,27 @@ and four base-UV maps (`.albedo.png`, `.normal.png`, `.roughness.png` and 16-bit
    texels. Supported sizes are powers of two up to 8192×8192 and produce identical bytes on any
    thread count.
 
+## Learning sliders
+
+`face.learn` learns a studio-specific identity space from three or more standard `.face.json`
+faces (`learn_shape_space`): it mean-centres their vertices, solves the `k × k` Gram matrix through
+`symmetric_eigen`, extracts unit modes `mode_00..` with sample standard deviations (`sigma_mm`)
+covering `keep_variance` (default `0.995`) up to `max_modes` (default `64`), and writes
+`faces/<slug>.shapes.json` plus `faces/<slug>.shapes.glb` (one morph target per mode).
+
+A standard face referencing `"shape_space": "faces/<slug>.shapes.json"` uses those learned modes
+for `identity`, `drags` and `sculpt` orthogonalization (with `mode_01: 1` moving by `mode_01`'s
+`σ`). A space learned on a different face base key is refused at `/shape_space`. `slash-cli schema
+shapes`, `scene validate`, `scene format` and `project validate` all support `.shapes.json`.
+
+## Review
+
+`face.review` provides an advisory visual check (`what: "landmarks"` or `"likeness"`) without
+writing project files: it renders the face via `face.portrait` (overlaying landmark dots for
+`"landmarks"`, or compositing face and scan side by side for `"likeness"` when `scan` is given) and
+asks the `providers.json` `review` role for `{verdict: "good" | "fix", findings: [{landmark?,
+note}]}`. Sessions without the `network` capability answer only from the configured replay file.
+
 ## Rendering
 
 *(Added in the skin, eye, mouth and groom rendering milestones.)*

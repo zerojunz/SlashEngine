@@ -6238,6 +6238,12 @@ draw it: a character's 3D head is the sculpt, and its 2D cut-out's head the scul
 | `skin` | | The 3D head's skin detail, each 0 to 1: `pores`, `blotches` (uneven color and flush) and `oil` (a shine on the forehead, nose and chin), each the style's when left out, and `wrinkles` (`0`: the forehead's lines, crow's feet, the folds from the nose and under the eyes); `resolution` is the maps' width (`256`, `512`, `1024`, `2048`, `4096` or `8192`; half height on procedural heads, square on standard heads), the style's when left out |
 | `marks` | `[]` | Up to 64 marks on the skin (below): `kind`, `at` (a landmark, `"cheek_left"`), `offset`, `size` and `length` (in half the head's width, `0` for the kind's own), `angle` (degrees from across), `color` (the kind's own when left out), `amount` (`1`, how strong), `age` (`0` fresh to `1` old), `pattern`, `mirror` (`false`) and `seed` |
 
+Learned shape spaces live in `.shapes.json` (`slash-cli schema shapes`, validated and formatted by
+`scene validate`, `scene format` and `project validate`): `format` (`1`), `base` (the face base
+cache key the space was learned on; mismatched keys are refused at `/shape_space`), `glb` (companion
+`.shapes.glb` holding one morph target per mode), `modes` (`[{name, sigma_mm}]`, unique mode names
+such as `mode_00`), and optional `skin.regions` per-region pigment/pore/gloss statistics.
+
 The controls: `head.width`, `head.length`, `head.height`, `forehead.height`, `forehead.slope`,
 `brow.height`, `brow.ridge`, `brow.tilt`, `eyes.size`, `eyes.spacing`, `eyes.height`,
 `eyes.depth`, `eyes.tilt`, `eyes.openness`, `eyes.hooded`, `nose.length`, `nose.width`,

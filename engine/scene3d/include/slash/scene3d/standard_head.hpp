@@ -31,6 +31,7 @@ struct StandardHead {
     std::vector<Vec3> rest;
     std::vector<std::uint32_t> landmarks;
     std::vector<double> weights;
+    std::vector<std::string> mode_names;
     std::vector<double> measures;
     std::vector<DragResult> drags;
     std::vector<FaceWarning> warnings;

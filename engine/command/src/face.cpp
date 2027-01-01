@@ -18,11 +18,16 @@
 #include "slash/scene3d/face_base.hpp"
 #include "slash/scene3d/face_fit.hpp"
 #include "slash/scene3d/face_sliders.hpp"
+#include "slash/scene3d/scene3d.hpp"
+#include "slash/scene3d/shape_space.hpp"
 #include "slash/scene3d/standard_head.hpp"
 #include "slash/scene3d/surface_tree.hpp"
 #include "slash/storyboard/storyboard.hpp"
 #include "slash/world/character.hpp"
+#include "slash/world/components.hpp"
 #include "slash/world/face.hpp"
+#include "slash/world/shapes.hpp"
+#include "slash/world/tree3d.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1915,6 +1920,38 @@ Reply face_generate(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
+std::array<float, 16> multiply_mat4(const std::array<float, 16>& a,
+                                    const std::array<float, 16>& b) {
+    std::array<float, 16> out{};
+    for (std::size_t col = 0; col < 4U; ++col) {
+        for (std::size_t row = 0; row < 4U; ++row) {
+            float sum = 0.0F;
+            for (std::size_t k = 0; k < 4U; ++k) {
+                sum += a[(k * 4U) + row] * b[(col * 4U) + k];
+            }
+            out[(col * 4U) + row] = sum;
+        }
+    }
+    return out;
+}
+
+bool capture_stage_camera(const Session& stage, Vec2 viewport, std::array<float, 16>& vp) {
+    const entt::entity cam = stage.world().find("camera");
+    if (cam == entt::null) {
+        return false;
+    }
+    const auto* lens = stage.world().ecs().try_get<world::Camera3D>(cam);
+    const auto* xf = stage.world().ecs().try_get<world::Transform3D>(cam);
+    if (lens == nullptr || xf == nullptr) {
+        return false;
+    }
+    const float aspect =
+        viewport.y > static_cast<real_t>(0) ? static_cast<float>(viewport.x / viewport.y) : 1.0F;
+    const scene3d::CameraView cv = scene3d::camera_view(*lens, world::affine(*xf), aspect);
+    vp = multiply_mat4(cv.projection, cv.view);
+    return true;
+}
+
 Reply face_portrait(Session& session, const json::Value& params) {
     const std::string& path = params.find("face")->as_string();
     const bool face_file = world::is_face_path(path);
@@ -2310,9 +2347,17 @@ Reply face_inspect(Session& session, const json::Value& params) {
     }
 
     json::Value identity = json::Object{};
-    for (std::size_t m = 0; m < base.identity.size() && m < built.value().weights.size(); ++m) {
+    for (std::size_t m = 0; m < built.value().weights.size(); ++m) {
         if (std::abs(built.value().weights[m]) > 1e-9) {
-            identity[base.identity[m].name] = built.value().weights[m];
+            std::string mname;
+            if (m < built.value().mode_names.size()) {
+                mname = built.value().mode_names[m];
+            } else if (m < base.identity.size()) {
+                mname = base.identity[m].name;
+            } else {
+                continue;
+            }
+            identity[mname] = built.value().weights[m];
         }
     }
 
@@ -2837,6 +2882,293 @@ Reply face_fit(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
+Reply face_learn(Session& session, const json::Value& params) {
+    const json::Array& face_paths = params.find("faces")->as_array();
+    if (face_paths.size() < 3U) {
+        return param_error(code::kInvalidParams, "/faces",
+                           "at least 3 standard face files are required");
+    }
+    const std::string& name = params.find("name")->as_string();
+    const std::string stem = slug(name);
+    if (stem.empty()) {
+        return param_error(code::kInvalidParams, "/name",
+                           "name must contain at least one letter or digit");
+    }
+    double keep_variance = 0.995;
+    if (const json::Value* kv = params.find("keep_variance"); kv != nullptr) {
+        keep_variance = kv->as_double();
+    }
+    int max_modes = 64;
+    if (const json::Value* mm = params.find("max_modes"); mm != nullptr) {
+        max_modes = static_cast<int>(mm->as_int());
+    }
+
+    auto base_res = ensure_face_base(session);
+    if (!base_res) {
+        return Reply::failure(base_res.error());
+    }
+    const scene3d::FaceBase& base = *base_res.value();
+    const world::FileReader reader = reader_of(session);
+
+    std::vector<std::vector<Vec3>> fitted_heads;
+    fitted_heads.reserve(face_paths.size());
+    for (std::size_t i = 0; i < face_paths.size(); ++i) {
+        const std::string ptr = "/faces/" + std::to_string(i);
+        const std::string& fpath = face_paths[i].as_string();
+        auto text = reader(fpath);
+        if (!text) {
+            return param_error(code::kNotFound, ptr, text.error().message);
+        }
+        auto doc = json::parse(text.value());
+        if (!doc) {
+            return param_error(code::kInvalidParams, ptr, doc.error().message);
+        }
+        if (const auto errors = world::validate_face(doc.value()); !errors.empty()) {
+            return param_error(code::kInvalidParams, ptr, errors.front().message);
+        }
+        auto parsed = world::parse_face(doc.value(), reader);
+        if (!parsed) {
+            return param_error(code::kInvalidParams, ptr, parsed.error().message);
+        }
+        if (parsed.value().head != "standard") {
+            return param_error(code::kInvalidParams, ptr,
+                               "face must use head \"standard\", got " +
+                                   quoted(parsed.value().head));
+        }
+        auto built = scene3d::build_standard_head(base, parsed.value(), reader);
+        if (!built) {
+            return param_error(code::kInvalidParams, ptr, built.error().message);
+        }
+        fitted_heads.push_back(std::move(built.value().rest));
+    }
+
+    auto learned = scene3d::learn_shape_space(base, fitted_heads, keep_variance, max_modes);
+    if (!learned) {
+        return param_error(code::kInvalidParams, "/faces", learned.error().message);
+    }
+
+    const std::string shapes_path = "faces/" + stem + std::string(world::kShapesSuffix);
+    const std::string glb_path = "faces/" + stem + ".shapes.glb";
+    const std::string glb_rel = stem + ".shapes.glb";
+    auto serialized = scene3d::serialize_shape_space(base, learned.value(), glb_rel);
+    if (!serialized) {
+        return Reply::failure(serialized.error());
+    }
+
+    std::vector<std::pair<std::string, std::string>> writes;
+    writes.emplace_back(shapes_path, std::move(serialized.value().first));
+    writes.emplace_back(glb_path, std::move(serialized.value().second));
+
+    json::Array written_files;
+    written_files.reserve(writes.size());
+    for (auto& [path, bytes] : writes) {
+        json::Value entry = json::Object{};
+        entry["path"] = path;
+        entry["bytes"] = static_cast<std::int64_t>(bytes.size());
+        entry["hash"] = sha256_hex(bytes).substr(0, 12);
+        written_files.push_back(std::move(entry));
+        auto before = session.read_project_file(path);
+        if (!before) {
+            return Reply::failure(before.error());
+        }
+        if (before.value() == bytes) {
+            continue;
+        }
+        if (auto staged = session.stage_file(path, bytes); !staged) {
+            return Reply::failure(staged.error());
+        }
+        session.add_undo_file(path, std::move(before).value(), std::move(bytes));
+    }
+
+    json::Array var_arr;
+    var_arr.reserve(learned.value().variance.size());
+    for (const double v : learned.value().variance) {
+        var_arr.emplace_back(v);
+    }
+
+    json::Value result = json::Object{};
+    result["shapes"] = shapes_path;
+    result["files"] = std::move(written_files);
+    result["modes"] = static_cast<std::int64_t>(learned.value().modes.size());
+    result["variance"] = std::move(var_arr);
+    return Reply::success(std::move(result));
+}
+
+Result<FacePortraitFrame>
+render_face_portrait(Session& session, std::string_view face_path, std::string_view view,
+                     std::array<std::uint32_t, 2> size, Vec4 background,
+                     const std::vector<std::pair<std::string, float>>& expressions) {
+    const std::string path(face_path);
+    const bool face_file = world::is_face_path(path);
+    if (!face_file && !world::is_character_path(path)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          quoted(path) + " is neither a .face.json nor a .character.json file");
+    }
+    const world::FileReader read = reader_of(session);
+    auto text = read(path);
+    if (!text) {
+        return make_error(ErrorCode::NotFound, text.error().message);
+    }
+    std::string recipe_path = path;
+    std::string recipe_text = text.value();
+    auto input_doc = json::parse(text.value());
+    if (!input_doc) {
+        return make_error(ErrorCode::InvalidArgument, input_doc.error().message);
+    }
+    world::CharacterFace resolved_face;
+    if (face_file) {
+        if (const auto problems = world::validate_face(input_doc.value()); !problems.empty()) {
+            return make_error(ErrorCode::InvalidArgument, quoted(path) + problems.front().path +
+                                                              ": " + problems.front().message);
+        }
+        auto parsed = world::parse_face(input_doc.value(), read);
+        if (!parsed) {
+            return make_error(ErrorCode::InvalidArgument, parsed.error().message);
+        }
+        resolved_face = std::move(parsed).value();
+    } else {
+        if (const auto problems = world::validate_character(input_doc.value()); !problems.empty()) {
+            return make_error(ErrorCode::InvalidArgument, quoted(path) + problems.front().path +
+                                                              ": " + problems.front().message);
+        }
+        auto parsed = world::parse_character(input_doc.value(), read);
+        if (!parsed) {
+            return make_error(ErrorCode::InvalidArgument, parsed.error().message);
+        }
+        resolved_face = std::move(parsed.value().face);
+    }
+    const Vec2 viewport{static_cast<real_t>(size[0]), static_cast<real_t>(size[1])};
+    if (resolved_face.head == "standard") {
+        if (view == "cutout") {
+            return make_error(ErrorCode::InvalidArgument,
+                              "cutout view is not supported for standard heads yet");
+        }
+        auto ensured = ensure_face_base(session);
+        if (!ensured) {
+            return make_error(ErrorCode::PlatformFailure, ensured.error().message);
+        }
+        const std::shared_ptr<const scene3d::FaceBase> standard_base = std::move(ensured).value();
+        const scene3d::ModelReader model_read = [&](std::string_view p) -> Result<std::string> {
+            return read(p);
+        };
+        auto built_head = scene3d::build_standard_head(*standard_base, resolved_face, model_read);
+        if (!built_head) {
+            return make_error(ErrorCode::InvalidArgument, built_head.error().message);
+        }
+        const scene3d::Model model = std::move(built_head.value().model);
+        const std::string model_path = ".slash/portrait/" + slug(path) + ".glb";
+        auto glb = scene3d::write_glb(
+            model, model_path, [](std::string_view /*p*/) -> Result<std::string> {
+                return make_error(ErrorCode::NotFound, "no external file");
+            });
+        if (!glb) {
+            return glb.error();
+        }
+        const scene3d::Bounds box = scene3d::bounds(model);
+        const Vec3 center{(box.min.x + box.max.x) * static_cast<real_t>(0.5F),
+                          (box.min.y + box.max.y) * static_cast<real_t>(0.5F),
+                          (box.min.z + box.max.z) * static_cast<real_t>(0.5F)};
+        const Vec3 half{(box.max.x - box.min.x) * static_cast<real_t>(0.5F),
+                        (box.max.y - box.min.y) * static_cast<real_t>(0.5F),
+                        (box.max.z - box.min.z) * static_cast<real_t>(0.5F)};
+        float turn = 0.6F;
+        if (view == "front") {
+            turn = 0.0F;
+        } else if (view == "side") {
+            turn = kPi / 2.0F;
+        }
+        FacePortraitFrame frame;
+        frame.head = "standard";
+        frame.base_key = standard_base->key;
+        const auto build = [&](Session& stage) -> Result<void> {
+            auto staged = portrait::stage_model_3d(stage,
+                                                   {.model = model_path,
+                                                    .center = center,
+                                                    .half_extents = half,
+                                                    .turn = turn,
+                                                    .expressions = expressions,
+                                                    .background = background},
+                                                   viewport);
+            if (!staged) {
+                return staged;
+            }
+            frame.has_camera = capture_stage_camera(stage, viewport, frame.view_projection);
+            return {};
+        };
+        portrait::Files files;
+        files[model_path] = std::move(glb).value();
+        auto image = portrait::draw(session, files, build, viewport);
+        if (!image) {
+            return image.error();
+        }
+        frame.image = std::move(image).value();
+        return frame;
+    }
+
+    if (face_file) {
+        json::Value recipe;
+        recipe["format"] = 1;
+        recipe["name"] = "Portrait";
+        recipe["face"]["from"] = path;
+        recipe["hair"]["style"] = "none";
+        recipe["clothing"] =
+            json::Array{json::Object{{"kind", "shirt"}, {"color", json::Array{0.3, 0.32, 0.36}}}};
+        recipe_text = json::write(recipe);
+        recipe_path = ".slash/portrait/" + slug(path) + std::string(world::kCharacterSuffix);
+    }
+    auto doc = json::parse(recipe_text);
+    if (!doc) {
+        return make_error(ErrorCode::InvalidArgument, doc.error().message);
+    }
+    const world::FileReader staged_read = [&](std::string_view name) -> Result<std::string> {
+        if (name == recipe_path) {
+            return recipe_text;
+        }
+        return read(name);
+    };
+    auto recipe = world::parse_character(doc.value(), staged_read);
+    if (!recipe) {
+        return make_error(ErrorCode::InvalidArgument, recipe.error().message);
+    }
+    const world::HeadShape head = world::character_head(world::character_measures(recipe.value()));
+    FacePortraitFrame frame;
+    frame.head = resolved_face.head;
+    const auto build = [&](Session& stage) -> Result<void> {
+        if (view == "cutout") {
+            const real_t ppm = (viewport.y * 0.7F) / (head.radii.y * 2.0F);
+            return portrait::stage_2d(stage, recipe_path, static_cast<float>(ppm), false,
+                                      expressions, background, viewport,
+                                      {head.center.z, head.center.y});
+        }
+        float turn = 0.6F;
+        if (view == "front") {
+            turn = 0.0F;
+        } else if (view == "side") {
+            turn = kPi / 2.0F;
+        }
+        auto staged = portrait::stage_3d(stage,
+                                         {.recipe = recipe_path,
+                                          .turn = turn,
+                                          .framing = portrait::Framing::Head,
+                                          .expressions = expressions,
+                                          .background = background},
+                                         viewport);
+        if (!staged) {
+            return staged;
+        }
+        frame.has_camera = capture_stage_camera(stage, viewport, frame.view_projection);
+        return {};
+    };
+    auto image = portrait::draw(session, recipe_path,
+                                face_file ? std::optional<std::string>(recipe_text) : std::nullopt,
+                                build, viewport);
+    if (!image) {
+        return image.error();
+    }
+    frame.image = std::move(image).value();
+    return frame;
+}
+
 Result<std::shared_ptr<const scene3d::FaceBase>> ensure_face_base(Session& session) {
     const std::string& mode = session.options().face_data;
     const bool force_stand_in =
@@ -3034,6 +3366,31 @@ void register_face_commands(Registry& registry) {
               property("boolean", "Delight scan albedo before transfer. Default true.")}},
             {"scan", "name"}),
         .handler = face_fit,
+    });
+    json::Value learn_faces =
+        property("array", "Standard .face.json files to learn a shape space from (at least 3).");
+    learn_faces["items"] = text_property("A standard .face.json file.");
+    json::Value learn_keep =
+        property("number", "Fraction of variance to keep, in (0, 1]. Default 0.995.");
+    learn_keep["exclusiveMinimum"] = 0;
+    learn_keep["maximum"] = 1;
+    json::Value learn_max = property("integer", "Maximum principal modes to keep. Default 64.");
+    learn_max["minimum"] = 1;
+    learn_max["maximum"] = 256;
+    registry.add({
+        .name = "face.learn",
+        .description = "Learns a principal-component shape space (.shapes.json + .shapes.glb) from "
+                       "three or more standard .face.json faces on the active face base. Returns "
+                       "the shapes path, written files, mode count and variance share per mode.",
+        .capabilities = {Read, Edit, Filesystem},
+        .effect = Effect::Edit,
+        .params = params_schema(
+            {{"faces", std::move(learn_faces)},
+             {"name", text_property("Output space name (slugified into faces/<slug>.shapes.*).")},
+             {"keep_variance", std::move(learn_keep)},
+             {"max_modes", std::move(learn_max)}},
+            {"faces", "name"}),
+        .handler = face_learn,
     });
 }
 

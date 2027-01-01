@@ -111,6 +111,7 @@
 #include "slash/world/physics_material.hpp"
 #include "slash/world/ragdoll.hpp"
 #include "slash/world/scene.hpp"
+#include "slash/world/shapes.hpp"
 #include "slash/world/tree2d.hpp"
 #include "slash/world/tree3d.hpp"
 #include "slash/world/vehicle.hpp"
@@ -523,6 +524,9 @@ Reply schema_get(Session& session, const json::Value& params) {
     }
     if (kind == "face") {
         return Reply::success(world::face_schema());
+    }
+    if (kind == "shapes") {
+        return Reply::success(world::shapes_schema());
     }
     if (kind == "creature") {
         return Reply::success(world::creature_schema());
@@ -7121,9 +7125,9 @@ void register_builtin_commands(Registry& registry) {
                                "storyboard", "component", "command",   "standard_material",
                                "texture",    "scatter",   "pcg",       "physics_material",
                                "ragdoll",    "foliage",   "groom",     "damage",
-                               "character",  "face",      "creature",  "vehicle",
-                               "vfx",        "fluid",     "grains",    "water",
-                               "pipeline",   "abilities"};
+                               "character",  "face",      "shapes",    "creature",
+                               "vehicle",    "vfx",       "fluid",     "grains",
+                               "water",      "pipeline",  "abilities"};
     registry.add({
         .name = "schema.get",
         .description =

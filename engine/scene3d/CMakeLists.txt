@@ -49,6 +49,7 @@ add_library(slash_scene3d
     src/face_fit.cpp
     src/face_join.cpp
     src/face_sliders.cpp
+    src/shape_space.cpp
     src/standard_head.cpp
     src/geometry.cpp
     src/fbx.cpp

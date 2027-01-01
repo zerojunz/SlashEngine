@@ -7,11 +7,15 @@
 #include "slash/ai/world.hpp"
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
+#include "slash/command/face.hpp"
 #include "slash/command/mcp.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/npc/npc.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/render/image.hpp"
+#include "slash/scene3d/face_base.hpp"
+#include "slash/scene3d/model.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/world.hpp"
@@ -22,6 +26,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <functional>
@@ -1536,6 +1541,7 @@ TEST_CASE("sessions without the network capability answer only from the replay f
     world::register_builtin_components(components);
     command::Registry commands;
     command::register_builtin_commands(commands);
+    ai::register_commands(commands);
     const auto heard = [](command::Session& session, std::string prompt) {
         std::vector<world::Event> events;
         session.world().set_event_listener([&events](const world::Event& event) {
@@ -2137,4 +2143,241 @@ TEST_CASE("a streamed gemini reply with no candidates is refused or fails as a p
     auto empty = std::make_shared<FakeTransport>(std::vector<FakeTransport::Reply>{
         {200, sse({{"", R"({"usageMetadata":{"promptTokenCount":1}})"}})}});
     CHECK_FALSE(adapter("gemini", empty)->complete(ask("Hi"), [](std::string_view) {}).ok());
+}
+
+TEST_CASE("face.review returns replay verdict unchanged, writes nothing, projects landmarks, "
+          "handles likeness/fallback/errors, and respects offline capability") {
+    const std::string root = "ai_face_review_project";
+    std::filesystem::remove_all(root);
+    struct Cleanup {
+        std::string p;
+        ~Cleanup() { std::filesystem::remove_all(p); }
+    } cleanup{root};
+
+    const auto decode_b64_png = [](std::string_view data_url) -> render::Image {
+        constexpr std::string_view kPrefix = "data:image/png;base64,";
+        REQUIRE(data_url.starts_with(kPrefix));
+        const std::string_view b64 = data_url.substr(kPrefix.size());
+        static constexpr std::array<int, 128> kTable = [] {
+            std::array<int, 128> t{};
+            t.fill(-1);
+            for (int i = 0; i < 26; ++i) {
+                t[static_cast<std::size_t>('A' + i)] = i;
+                t[static_cast<std::size_t>('a' + i)] = 26 + i;
+            }
+            for (int i = 0; i < 10; ++i) {
+                t[static_cast<std::size_t>('0' + i)] = 52 + i;
+            }
+            t['+'] = 62;
+            t['/'] = 63;
+            return t;
+        }();
+        std::string raw;
+        int val = 0;
+        int valb = -8;
+        for (const char ch : b64) {
+            const auto uc = static_cast<unsigned char>(ch);
+            if (uc >= 128U || kTable[uc] == -1) {
+                if (ch == '=') {
+                    break;
+                }
+                continue;
+            }
+            val = (val << 6) + kTable[uc];
+            valb += 6;
+            if (valb >= 0) {
+                raw.push_back(static_cast<char>((val >> valb) & 0xFF));
+                valb -= 8;
+            }
+        }
+        auto img = render::decode_image(raw);
+        REQUIRE_MESSAGE(img.ok(), (img.ok() ? std::string() : img.error().message));
+        REQUIRE(render::ensure_pixels(img.value()).ok());
+        return std::move(img).value();
+    };
+
+    const std::string expected_json =
+        R"({"verdict":"fix","findings":[{"landmark":"nose_base_2","note":"low"}]})";
+    const std::string good_json = R"({"verdict":"good","findings":[]})";
+    const std::string bad_schema_json = R"({"verdict":"maybe","findings":[]})";
+    FakeModelServer server({chat_reply(expected_json), chat_reply(good_json), chat_reply(good_json),
+                            chat_reply(bad_schema_json)});
+    write(root + "/providers.json", R"({
+        "providers": {"local": {"type": "openai", "model": "local-model", "url": ")" +
+                                        server.url() + R"("}},
+        "roles": {"review": "local"},
+        "replay": {"file": "tests/face_review.replay.jsonl"}})");
+    write(root + "/faces/hero.face.json", R"({"format": 1, "head": "standard"})");
+    write(root + "/faces/other.face.json",
+          R"({"format": 1, "head": "standard", "regions": {"mouth_width": 4}})");
+
+    const auto base = scene3d::stand_in_base();
+    const scene3d::ModelReader no_files = [](std::string_view /*p*/) -> Result<std::string> {
+        return make_error(ErrorCode::NotFound, "unused");
+    };
+    auto scan_glb = scene3d::write_glb(base->rest, "scans/hero.glb", no_files);
+    REQUIRE_MESSAGE(scan_glb.ok(), (scan_glb.ok() ? std::string() : scan_glb.error().message));
+    write(root + "/scans/hero.glb", scan_glb.value());
+
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+    command::Registry commands;
+    command::register_builtin_commands(commands);
+    ai::register_commands(commands);
+
+    const command::Command* desc = commands.find("face.review");
+    REQUIRE(desc != nullptr);
+    CHECK(std::ranges::find(desc->capabilities, command::Capability::Network) !=
+          desc->capabilities.end());
+
+    {
+        command::SessionOptions online;
+        online.project_root = root;
+        online.capture_logs = false;
+        online.face_data = "stand_in";
+        command::Session session(components, commands, std::move(online));
+
+        const command::Reply r = session.call(
+            "face.review", parse(R"({"face": "faces/hero.face.json", "what": "landmarks"})"));
+        REQUIRE_MESSAGE(r.ok, r.message);
+        CHECK(r.value.find("verdict")->as_string() == "fix");
+        REQUIRE(r.value.find("findings")->as_array().size() == 1U);
+        CHECK(r.value.find("findings")->as_array()[0] ==
+              parse(R"({"landmark":"nose_base_2","note":"low"})"));
+        CHECK(r.value.find("advisory")->as_bool());
+        CHECK_FALSE(std::filesystem::exists(root + "/.slash"));
+        REQUIRE(server.bodies().size() == 1U);
+
+        const json::Value body0 = server.bodies()[0];
+        const json::Value& content0 =
+            body0.find("messages")->as_array().back().as_object().at("content");
+        REQUIRE(content0.is_array());
+        const render::Image lm_img =
+            decode_b64_png(content0.as_array()[0].find("image_url")->find("url")->as_string());
+        CHECK(lm_img.width == 256U);
+        CHECK(lm_img.height == 256U);
+
+        auto frame =
+            command::render_face_portrait(session, "faces/hero.face.json", "front", {256, 256});
+        REQUIRE_MESSAGE(frame.ok(), (frame.ok() ? std::string() : frame.error().message));
+        REQUIRE(frame.value().has_camera);
+        const command::Reply insp = session.call(
+            "face.inspect", parse(R"({"face": "faces/hero.face.json", "landmarks": true})"));
+        REQUIRE_MESSAGE(insp.ok, insp.message);
+        const json::Value* nose = insp.value.find("landmarks")->find("nose_base_2");
+        REQUIRE(nose != nullptr);
+        const double nx = nose->as_array()[0].as_double() * 0.001;
+        const double ny = nose->as_array()[1].as_double() * 0.001;
+        const double nz = nose->as_array()[2].as_double() * 0.001;
+        const auto& vp = frame.value().view_projection;
+        const double cx = (vp[0] * nx) + (vp[4] * ny) + (vp[8] * nz) + vp[12];
+        const double cy = (vp[1] * nx) + (vp[5] * ny) + (vp[9] * nz) + vp[13];
+        const double cw = (vp[3] * nx) + (vp[7] * ny) + (vp[11] * nz) + vp[15];
+        REQUIRE(cw > 1e-6);
+        const auto px = static_cast<std::size_t>(
+            std::floor((((cx / cw) + 1.0) * 0.5) * static_cast<double>(lm_img.width)));
+        const auto py = static_cast<std::size_t>(
+            std::floor(((1.0 - (cy / cw)) * 0.5) * static_cast<double>(lm_img.height)));
+        REQUIRE(px < lm_img.width);
+        REQUIRE(py < lm_img.height);
+        const std::size_t at = ((py * lm_img.width) + px) * 4U;
+        CHECK(lm_img.pixels[at + 0U] == 40U);
+        CHECK(lm_img.pixels[at + 1U] == 240U);
+        CHECK(lm_img.pixels[at + 2U] == 80U);
+        REQUIRE(render::ensure_pixels(frame.value().image).ok());
+        const bool is_bg = frame.value().image.pixels[at + 0U] == 56U &&
+                           frame.value().image.pixels[at + 1U] == 59U &&
+                           frame.value().image.pixels[at + 2U] == 66U;
+        CHECK_FALSE(is_bg);
+
+        const command::Reply likeness_scan = session.call(
+            "face.review", parse(R"({"face": "faces/hero.face.json", "scan": "scans/hero.glb",
+                                     "what": "likeness"})"));
+        REQUIRE_MESSAGE(likeness_scan.ok, likeness_scan.message);
+        CHECK(likeness_scan.value.find("verdict")->as_string() == "good");
+        REQUIRE(server.bodies().size() == 2U);
+        const json::Value body1 = server.bodies()[1];
+        const json::Value& content1 =
+            body1.find("messages")->as_array().back().as_object().at("content");
+        REQUIRE(content1.is_array());
+        const render::Image side_img =
+            decode_b64_png(content1.as_array()[0].find("image_url")->find("url")->as_string());
+        CHECK(side_img.width == 512U);
+        CHECK(side_img.height == 256U);
+        CHECK(contains(body1.find("messages")->as_array()[0].find("content")->as_string(),
+                       "reference scan (right)"));
+
+        const command::Reply likeness_only = session.call(
+            "face.review", parse(R"({"face": "faces/hero.face.json", "what": "likeness"})"));
+        REQUIRE_MESSAGE(likeness_only.ok, likeness_only.message);
+        REQUIRE(server.bodies().size() == 3U);
+        const json::Value body2 = server.bodies()[2];
+        const json::Value& content2 =
+            body2.find("messages")->as_array().back().as_object().at("content");
+        REQUIRE(content2.is_array());
+        const render::Image solo_img =
+            decode_b64_png(content2.as_array()[0].find("image_url")->find("url")->as_string());
+        CHECK(solo_img.width == 256U);
+        CHECK(solo_img.height == 256U);
+        CHECK_FALSE(contains(body2.find("messages")->as_array()[0].find("content")->as_string(),
+                             "reference scan (right)"));
+
+        const command::Reply missing_scan = session.call(
+            "face.review", parse(R"({"face": "faces/hero.face.json", "scan": "scans/nope.glb",
+                                     "what": "likeness"})"));
+        CHECK_FALSE(missing_scan.ok);
+        CHECK(missing_scan.data == parse(R"({"path":"/scan"})"));
+        CHECK_FALSE(std::filesystem::exists(root + "/.slash"));
+
+        const command::Reply bad_reply = session.call(
+            "face.review", parse(R"({"face": "faces/other.face.json", "what": "likeness"})"));
+        CHECK_FALSE(bad_reply.ok);
+        CHECK(bad_reply.code == command::code::kInvalidArgument);
+        CHECK(contains(bad_reply.message, "schema"));
+    }
+
+    {
+        command::SessionOptions offline;
+        offline.project_root = root;
+        offline.capture_logs = false;
+        offline.write_files = false;
+        offline.face_data = "stand_in";
+        offline.capabilities = {command::Capability::Read, command::Capability::Filesystem};
+        command::Session session(components, commands, std::move(offline));
+
+        const command::Reply replayed = session.call(
+            "face.review", parse(R"({"face": "faces/hero.face.json", "what": "landmarks"})"));
+        REQUIRE_MESSAGE(replayed.ok, replayed.message);
+        CHECK(replayed.value.find("verdict")->as_string() == "fix");
+        CHECK(replayed.value.find("findings")->as_array()[0] ==
+              parse(R"({"landmark":"nose_base_2","note":"low"})"));
+        CHECK(replayed.value.find("replayed")->as_bool());
+        CHECK(server.bodies().size() == 4U);
+        CHECK_FALSE(std::filesystem::exists(root + "/.slash"));
+
+        const command::Reply miss = session.call(
+            "face.review", parse(R"({"face": "faces/other.face.json", "what": "landmarks"})"));
+        CHECK_FALSE(miss.ok);
+        CHECK(miss.code == command::code::kPermissionDenied);
+        CHECK(miss.data == parse(R"({"capability":"network"})"));
+        CHECK(server.bodies().size() == 4U);
+    }
+
+    {
+        FakeModelServer fallback_server({chat_reply(good_json)});
+        write(root + "/providers.json", R"({
+            "providers": {"local": {"type": "openai", "model": "local-model", "url": ")" +
+                                            fallback_server.url() + R"("}},
+            "roles": {"default": "local"}})");
+        command::SessionOptions online;
+        online.project_root = root;
+        online.capture_logs = false;
+        online.face_data = "stand_in";
+        command::Session session(components, commands, std::move(online));
+        const command::Reply r = session.call(
+            "face.review", parse(R"({"face": "faces/hero.face.json", "what": "likeness"})"));
+        REQUIRE_MESSAGE(r.ok, r.message);
+        CHECK(r.value.find("verdict")->as_string() == "good");
+        CHECK(fallback_server.bodies().size() == 1U);
+    }
 }

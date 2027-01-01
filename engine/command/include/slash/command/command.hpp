@@ -78,6 +78,7 @@ struct Command {
     Effect effect = Effect::Read;
     json::Value params;
     Handler handler;
+    bool checks_network_capability = false;
 };
 
 class Registry {
