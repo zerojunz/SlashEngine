@@ -721,3 +721,86 @@ TEST_CASE("face.fit writes six files, meets accuracy, supports undo and dry_run,
         CHECK(g16.value().width == 64U);
     }
 }
+
+TEST_CASE("face.learn builds a learned shape space, rejects <3 or procedural faces, and supports "
+          "inspect/undo") {
+    const auto base = slash::scene3d::stand_in_base();
+    REQUIRE(base->identity.size() >= 3U);
+
+    std::map<std::string, std::string> owned_files;
+    std::map<std::string, std::string_view> init_files;
+    json::Array face_list;
+    for (int i = 0; i < 12; ++i) {
+        const double w0 = (static_cast<double>((i % 4) - 1) * 0.7) + 0.1;
+        const double w1 = (static_cast<double>(((i / 2) % 3) - 1) * 0.6) - 0.1;
+        const double w2 = (static_cast<double>((i % 3) - 1) * 0.5) + 0.05;
+        json::Value fdoc = json::Object{};
+        fdoc["format"] = 1;
+        fdoc["head"] = "standard";
+        fdoc["identity"] = json::Object{
+            {base->identity[0].name, w0},
+            {base->identity[1].name, w1},
+            {base->identity[2].name, w2},
+        };
+        const std::string path = "faces/cast_" + std::to_string(i) + ".face.json";
+        owned_files[path] = json::write(fdoc, json::Style::Pretty) + "\n";
+        face_list.emplace_back(path);
+    }
+    owned_files["faces/proc.face.json"] = R"({"format": 1, "head": "procedural"})";
+    for (const auto& [k, v] : owned_files) {
+        init_files.emplace(k, v);
+    }
+
+    Project project("face_learn_proj", init_files);
+
+    {
+        json::Value few = json::Object{};
+        few["faces"] = json::Array{"faces/cast_0.face.json", "faces/cast_1.face.json"};
+        few["name"] = "TooFew";
+        const command::Reply r = project.call("face.learn", json::write(few));
+        CHECK_FALSE(r.ok);
+        CHECK(r.data.find("path")->as_string() == "/faces");
+    }
+
+    {
+        json::Value with_proc = json::Object{};
+        with_proc["faces"] =
+            json::Array{"faces/cast_0.face.json", "faces/proc.face.json", "faces/cast_2.face.json"};
+        with_proc["name"] = "BadProc";
+        const command::Reply r = project.call("face.learn", json::write(with_proc));
+        CHECK_FALSE(r.ok);
+        CHECK(r.data.find("path")->as_string() == "/faces/1");
+    }
+
+    json::Value learn_params = json::Object{};
+    learn_params["faces"] = face_list;
+    learn_params["name"] = "CastSpace";
+    json::Value learned = project.ok("face.learn", json::write(learn_params));
+    CHECK(learned["shapes"].as_string() == "faces/castspace.shapes.json");
+    CHECK(learned["modes"].as_int() == 3);
+    REQUIRE(learned["files"].as_array().size() == 2U);
+    for (const json::Value& f : learned["files"].as_array()) {
+        REQUIRE(f.is_object());
+        CHECK(f.find("bytes")->as_int() > 0);
+        CHECK(f.find("hash")->as_string().size() == 12U);
+        CHECK(std::filesystem::exists(std::filesystem::path(project.root) /
+                                      f.find("path")->as_string()));
+    }
+    double var_sum = 0.0;
+    for (const json::Value& v : learned["variance"].as_array()) {
+        var_sum += v.as_double();
+    }
+    CHECK(var_sum >= 0.995);
+
+    const std::string learned_face_path = project.root + "/faces/using_learned.face.json";
+    REQUIRE(
+        slash::platform::write_file(
+            learned_face_path,
+            R"({"format": 1, "head": "standard", "shape_space": "faces/castspace.shapes.json", "identity": {"mode_01": 1.0}})")
+            .ok());
+    json::Value inspected =
+        project.ok("face.inspect", R"({"face": "faces/using_learned.face.json"})");
+    CHECK(inspected["head"].as_string() == "standard");
+    REQUIRE(inspected["identity"].find("mode_01") != nullptr);
+    CHECK(inspected["identity"]["mode_01"].as_double() == doctest::Approx(1.0));
+}

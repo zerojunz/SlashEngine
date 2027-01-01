@@ -1536,6 +1536,7 @@ TEST_CASE("sessions without the network capability answer only from the replay f
     world::register_builtin_components(components);
     command::Registry commands;
     command::register_builtin_commands(commands);
+    ai::register_commands(commands);
     const auto heard = [](command::Session& session, std::string prompt) {
         std::vector<world::Event> events;
         session.world().set_event_listener([&events](const world::Event& event) {
@@ -2137,4 +2138,75 @@ TEST_CASE("a streamed gemini reply with no candidates is refused or fails as a p
     auto empty = std::make_shared<FakeTransport>(std::vector<FakeTransport::Reply>{
         {200, sse({{"", R"({"usageMetadata":{"promptTokenCount":1}})"}})}});
     CHECK_FALSE(adapter("gemini", empty)->complete(ask("Hi"), [](std::string_view) {}).ok());
+}
+
+TEST_CASE("face.review returns replay verdict unchanged, writes nothing, and respects offline "
+          "capability") {
+    const std::string root = "ai_face_review_project";
+    std::filesystem::remove_all(root);
+    struct Cleanup {
+        std::string p;
+        ~Cleanup() { std::filesystem::remove_all(p); }
+    } cleanup{root};
+
+    const std::string expected_json =
+        R"({"verdict":"fix","findings":[{"landmark":"nose_base_2","note":"low"}]})";
+    FakeModelServer server({chat_reply(expected_json)});
+    write(root + "/providers.json", R"({
+        "providers": {"local": {"type": "openai", "model": "local-model", "url": ")" +
+                                        server.url() + R"("}},
+        "roles": {"review": "local"},
+        "replay": {"file": "tests/face_review.replay.jsonl"}})");
+    write(root + "/faces/hero.face.json", R"({"format": 1, "head": "standard"})");
+    write(root + "/faces/other.face.json",
+          R"({"format": 1, "head": "standard", "regions": {"mouth_width": 4}})");
+
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+    command::Registry commands;
+    command::register_builtin_commands(commands);
+    ai::register_commands(commands);
+
+    {
+        command::SessionOptions online;
+        online.project_root = root;
+        online.capture_logs = false;
+        online.face_data = "stand_in";
+        command::Session session(components, commands, std::move(online));
+        const command::Reply r = session.call(
+            "face.review", parse(R"({"face": "faces/hero.face.json", "what": "landmarks"})"));
+        REQUIRE_MESSAGE(r.ok, r.message);
+        CHECK(r.value.find("verdict")->as_string() == "fix");
+        REQUIRE(r.value.find("findings")->as_array().size() == 1U);
+        CHECK(r.value.find("findings")->as_array()[0] ==
+              parse(R"({"landmark":"nose_base_2","note":"low"})"));
+        CHECK(r.value.find("advisory")->as_bool());
+        CHECK_FALSE(std::filesystem::exists(root + "/.slash/face-review-tmp.png"));
+        CHECK(server.bodies().size() == 1U);
+    }
+
+    {
+        command::SessionOptions offline;
+        offline.project_root = root;
+        offline.capture_logs = false;
+        offline.face_data = "stand_in";
+        offline.capabilities = {command::Capability::Read, command::Capability::Edit,
+                                command::Capability::Run, command::Capability::Filesystem};
+        command::Session session(components, commands, std::move(offline));
+
+        const command::Reply replayed = session.call(
+            "face.review", parse(R"({"face": "faces/hero.face.json", "what": "landmarks"})"));
+        REQUIRE_MESSAGE(replayed.ok, replayed.message);
+        CHECK(replayed.value.find("verdict")->as_string() == "fix");
+        CHECK(replayed.value.find("findings")->as_array()[0] ==
+              parse(R"({"landmark":"nose_base_2","note":"low"})"));
+        CHECK(replayed.value.find("replayed")->as_bool());
+        CHECK(server.bodies().size() == 1U);
+
+        const command::Reply miss = session.call(
+            "face.review", parse(R"({"face": "faces/other.face.json", "what": "landmarks"})"));
+        CHECK_FALSE(miss.ok);
+        CHECK(miss.code == command::code::kPermissionDenied);
+        CHECK(server.bodies().size() == 1U);
+    }
 }

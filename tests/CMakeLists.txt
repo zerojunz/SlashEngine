@@ -111,6 +111,7 @@ add_executable(slash_tests
     test_face_fit.cpp
     test_face_join.cpp
     test_face_sliders.cpp
+    test_shape_space.cpp
     test_standard_head.cpp
     test_fixed_step.cpp
     test_forward_post.cpp

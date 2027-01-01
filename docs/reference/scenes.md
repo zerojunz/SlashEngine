@@ -47,7 +47,7 @@ commands take `.prefab.json`, `.frames.json`, `.material.json`, `.anim.json`, `.
 `.navmesh2d.json`, `.npc.json`, `.quest.json`, `.dialogue.json`, `.blocks.json`,
 `.lightmap.json`, `.voxellight.json`, `.model.json`, `.standard_material.json`, `.texture.json`,
 `.scatter.json`, `.pcg.json`, `.physics_material.json`, `.ragdoll.json`, `.foliage.json`,
-`.groom.json`, `.damage.json`, `.character.json`, `.face.json`, `.creature.json`,
+`.groom.json`, `.damage.json`, `.character.json`, `.face.json`, `.shapes.json`, `.creature.json`,
 `.vehicle.json`, `.vfx.json`, `.fluid.json`, `.water.json` and `.pipeline.json` files too, and `scene validate` takes models (`.gltf`, `.glb`, `.obj`, `.fbx`, `.blend`, `.model.json`); validating a
 scene also checks each tile map layer against its tile set, each `Animator` against its
 library and that its controls lay out as written.

@@ -418,6 +418,7 @@ void register_commands(command::Registry& registry) {
     detail::register_paint_draft(registry);
     detail::register_prop_draft(registry);
     detail::register_character_draft(registry);
+    detail::register_face_review(registry);
 }
 
 }

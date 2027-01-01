@@ -5,6 +5,7 @@
 #include "slash/core/text.hpp"
 #include "slash/platform/process.hpp"
 #include "slash/scene3d/face_sliders.hpp"
+#include "slash/scene3d/shape_space.hpp"
 
 #include <algorithm>
 #include <array>
@@ -362,16 +363,40 @@ std::optional<std::size_t> landmark_index_by_name(std::string_view name) {
 
 Result<StandardHead> build_standard_head(const FaceBase& base, const world::CharacterFace& face,
                                          const ModelReader& read) {
-    if (!face.shape_space.empty()) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "/shape_space: learned shape spaces come with face.learn");
-    }
     if (base.rest.meshes.empty()) {
         return make_error(ErrorCode::InvalidArgument, "face base has no head mesh");
     }
 
     const std::size_t vcount = base.vertex_count();
-    const std::size_t n_modes = base.identity.size();
+    std::optional<ShapeSpace> loaded_space;
+    if (!face.shape_space.empty()) {
+        if (!read) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "/shape_space: project file reader is required to load \"" +
+                                  face.shape_space + "\"");
+        }
+        auto sp = read_shape_space(face.shape_space, read);
+        if (!sp) {
+            return make_error(sp.error().code, "/shape_space: " + sp.error().message);
+        }
+        if (sp.value().base_key != base.key) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "/shape_space: learned on base \"" + sp.value().base_key +
+                                  "\", current base is \"" + base.key + "\"");
+        }
+        for (const FaceMode& m : sp.value().modes) {
+            for (const std::uint32_t v : m.vertices) {
+                if (v >= vcount) {
+                    return make_error(ErrorCode::InvalidArgument,
+                                      "/shape_space: vertex index out of range for base");
+                }
+            }
+        }
+        loaded_space = std::move(sp).value();
+    }
+
+    const std::vector<FaceMode>& active_modes = loaded_space ? loaded_space->modes : base.identity;
+    const std::size_t n_modes = active_modes.size();
     const std::vector<Vec3> base_pos = base_rest_positions(base);
     if (base_pos.size() != vcount) {
         return make_error(ErrorCode::InvalidArgument, "face base vertex count mismatch");
@@ -379,20 +404,22 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
 
     StandardHead out;
     out.weights.assign(n_modes, 0.0);
+    out.mode_names.reserve(n_modes);
     for (const std::string& wmsg : face.warnings) {
         out.warnings.push_back({.pointer = "", .message = wmsg, .sigmas = 0.0});
     }
 
     std::vector<std::string_view> mode_names;
     mode_names.reserve(n_modes);
-    for (const FaceMode& m : base.identity) {
+    for (const FaceMode& m : active_modes) {
         mode_names.push_back(m.name);
+        out.mode_names.push_back(m.name);
     }
 
     for (const auto& [name, val] : face.identity) {
         std::optional<std::size_t> found;
         for (std::size_t m = 0; m < n_modes; ++m) {
-            if (base.identity[m].name == name) {
+            if (active_modes[m].name == name) {
                 found = m;
                 break;
             }
@@ -492,8 +519,8 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
             continue;
         }
         any_delta = true;
-        const double scale = w * static_cast<double>(base.identity[m].sigma);
-        const FaceMode& mode = base.identity[m];
+        const double scale = w * static_cast<double>(active_modes[m].sigma);
+        const FaceMode& mode = active_modes[m];
         const std::size_t count = std::min(mode.vertices.size(), mode.offsets.size());
         for (std::size_t k = 0; k < count; ++k) {
             const std::uint32_t v = mode.vertices[k];
@@ -563,8 +590,8 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
             const Vec3d need_mm = drag_targets_mm[i] - cur_mm;
             std::vector<Vec3d> col_mm(n_modes);
             for (std::size_t m = 0; m < n_modes; ++m) {
-                col_mm[m] = mode_delta_at(base.identity[m], v) *
-                            (static_cast<double>(base.identity[m].sigma) * 1000.0);
+                col_mm[m] = mode_delta_at(active_modes[m], v) *
+                            (static_cast<double>(active_modes[m].sigma) * 1000.0);
             }
             for (std::size_t r = 0; r < n_modes; ++r) {
                 atb[r] += dot_d(col_mm[r], need_mm);
@@ -585,8 +612,8 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
             if (drag_w[m] == 0.0) {
                 continue;
             }
-            const double scale = drag_w[m] * static_cast<double>(base.identity[m].sigma);
-            const FaceMode& mode = base.identity[m];
+            const double scale = drag_w[m] * static_cast<double>(active_modes[m].sigma);
+            const FaceMode& mode = active_modes[m];
             const std::size_t count = std::min(mode.vertices.size(), mode.offsets.size());
             for (std::size_t k = 0; k < count; ++k) {
                 const std::uint32_t v = mode.vertices[k];
@@ -699,7 +726,7 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
 
             std::vector<std::vector<std::pair<std::uint32_t, Vec3d>>> mode_sparse(n_modes);
             for (std::size_t m = 0; m < n_modes; ++m) {
-                const FaceMode& mode = base.identity[m];
+                const FaceMode& mode = active_modes[m];
                 const auto sig = static_cast<double>(mode.sigma);
                 const std::size_t cnt = std::min(mode.vertices.size(), mode.offsets.size());
                 mode_sparse[m].reserve(cnt);

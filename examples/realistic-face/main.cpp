@@ -251,6 +251,88 @@ int main() {
                 fit_id.find("mode_01") != nullptr ? fit_id.find("mode_01")->as_double() : 0.0,
                 fit_id.find("mode_02") != nullptr ? fit_id.find("mode_02")->as_double() : 0.0);
 
+    slash::json::Array learned_inputs;
+    const std::array<std::array<float, 3>, 4> cast_weights = {{
+        {1.0F, -0.4F, 0.3F},
+        {-0.8F, 0.9F, -0.2F},
+        {0.5F, 0.6F, -0.9F},
+        {-0.3F, -0.7F, 0.8F},
+    }};
+    for (std::size_t idx = 0; idx < cast_weights.size(); ++idx) {
+        slash::scene3d::StandInScanOptions s_opts;
+        s_opts.weights = {cast_weights[idx][0], cast_weights[idx][1], cast_weights[idx][2]};
+        s_opts.noise_mm = 0.02F;
+        s_opts.keep_triangles = 0.9F;
+        s_opts.seed = static_cast<std::uint32_t>(idx + 1U);
+        const slash::scene3d::StandInScan sc = slash::scene3d::stand_in_scan(s_opts);
+        const std::string sc_rel = "scans/seed_" + std::to_string(idx + 1U) + ".glb";
+        const auto sc_glb = slash::scene3d::write_glb(
+            sc.scan, sc_rel, [](std::string_view /*p*/) -> slash::Result<std::string> {
+                return slash::make_error(slash::ErrorCode::NotFound, "none");
+            });
+        if (!sc_glb ||
+            !slash::platform::write_file((project_dir / sc_rel).string(), sc_glb.value()).ok()) {
+            std::fprintf(stderr, "write seed scan failed\n");
+            std::filesystem::remove_all(project_dir, ec);
+            return 1;
+        }
+        slash::json::Value lms_obj = slash::json::Object{};
+        for (const std::size_t li : {std::size_t{8}, std::size_t{30}, std::size_t{36},
+                                     std::size_t{45}, std::size_t{48}, std::size_t{54}}) {
+            const slash::Vec3 p = sc.landmark_points[li];
+            lms_obj[std::string(lm_names[li])] = slash::json::Array{
+                static_cast<double>(p.x), static_cast<double>(p.y), static_cast<double>(p.z)};
+        }
+        slash::json::Value fp = slash::json::Object{};
+        fp["scan"] = sc_rel;
+        fp["name"] = "Seed" + std::to_string(idx + 1U);
+        fp["size"] = 64;
+        fp["delight"] = false;
+        fp["landmarks"] = std::move(lms_obj);
+        const slash::command::Reply fr = session.call("face.fit", fp);
+        if (!fr.ok) {
+            std::fprintf(stderr, "face.fit seed failed: %s\n", fr.message.c_str());
+            std::filesystem::remove_all(project_dir, ec);
+            return 1;
+        }
+        learned_inputs.emplace_back(fr.value.find("face")->as_string());
+    }
+    slash::json::Value learn_params = slash::json::Object{};
+    learn_params["faces"] = std::move(learned_inputs);
+    learn_params["name"] = "Studio";
+    const slash::command::Reply learn_reply = session.call("face.learn", learn_params);
+    if (!learn_reply.ok) {
+        std::fprintf(stderr, "face.learn failed: %s\n", learn_reply.message.c_str());
+        std::filesystem::remove_all(project_dir, ec);
+        return 1;
+    }
+    const auto& var_arr = learn_reply.value.find("variance")->as_array();
+    std::printf("learn: modes=%lld variance=",
+                static_cast<long long>(learn_reply.value.find("modes")->as_int()));
+    for (std::size_t i = 0; i < var_arr.size(); ++i) {
+        std::printf("%s%.3f", i == 0 ? "" : ",", var_arr[i].as_double());
+    }
+    std::printf("\n");
+    const std::string learned_face =
+        R"({"format":1,"head":"standard","shape_space":"faces/studio.shapes.json","identity":{"mode_00":1.0}})";
+    if (!slash::platform::write_file((project_dir / "faces" / "studio_hero.face.json").string(),
+                                     learned_face)
+             .ok()) {
+        std::fprintf(stderr, "write studio_hero face failed\n");
+        std::filesystem::remove_all(project_dir, ec);
+        return 1;
+    }
+    const slash::command::Reply studio_inspect = session.call(
+        "face.inspect", slash::json::parse(R"({"face":"faces/studio_hero.face.json"})").value());
+    if (!studio_inspect.ok) {
+        std::fprintf(stderr, "face.inspect studio_hero failed: %s\n",
+                     studio_inspect.message.c_str());
+        std::filesystem::remove_all(project_dir, ec);
+        return 1;
+    }
+    std::printf("learned_face: mode_00=%.3f\n",
+                studio_inspect.value.find("identity")->find("mode_00")->as_double());
+
     std::filesystem::remove_all(project_dir, ec);
     return 0;
 }

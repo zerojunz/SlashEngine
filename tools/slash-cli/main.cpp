@@ -102,6 +102,7 @@
 #include "slash/world/physics_material.hpp"
 #include "slash/world/ragdoll.hpp"
 #include "slash/world/scene.hpp"
+#include "slash/world/shapes.hpp"
 #include "slash/world/vehicle.hpp"
 #include "slash/world/vfx.hpp"
 #include "slash/world/water.hpp"
@@ -1466,6 +1467,7 @@ int cmd_scene_validate(const std::string& path) {
     const bool groom = world::is_groom_path(path);
     const bool damage = world::is_damage_path(path);
     const bool face = world::is_face_path(path);
+    const bool shapes = world::is_shapes_path(path);
     const bool vfx = world::is_vfx_path(path);
     const bool fluid = world::is_fluid_path(path);
     const bool grains = world::is_grains_path(path);
@@ -1564,6 +1566,8 @@ int cmd_scene_validate(const std::string& path) {
             errors.empty() && !made) {
             errors.push_back({"", made.error().message});
         }
+    } else if (shapes) {
+        errors = world::validate_shapes(parsed.value());
     } else if (ragdoll) {
         errors = json::validate(parsed.value(), world::ragdoll_schema());
         if (errors.empty()) {
@@ -1863,6 +1867,9 @@ int cmd_scene_format(const std::string& path, bool check) {
         if (world::is_face_path(path)) {
             return format_validated(world::validate_face);
         }
+        if (world::is_shapes_path(path)) {
+            return format_validated(world::validate_shapes);
+        }
         if (world::is_vfx_path(path)) {
             return format_validated(world::validate_vfx);
         }
@@ -1983,6 +1990,7 @@ int cmd_schema(std::vector<std::string> args) {
         {"damage", world::damage_schema},
         {"character", world::character_schema},
         {"face", world::face_schema},
+        {"shapes", []() { return world::shapes_schema(); }},
         {"creature", world::creature_schema},
         {"vehicle", world::vehicle_schema},
         {"vfx", world::vfx_schema},
@@ -2184,7 +2192,8 @@ int cmd_project(const std::vector<std::string>& args) {
             return validate_base;
         };
         for (const std::string& file : listed.value()) {
-            if (!slash::world::is_face_path(file) && !slash::world::is_character_path(file)) {
+            if (!slash::world::is_face_path(file) && !slash::world::is_character_path(file) &&
+                !slash::world::is_shapes_path(file)) {
                 continue;
             }
             auto text = reader(file);
@@ -2195,6 +2204,13 @@ int cmd_project(const std::vector<std::string>& args) {
             auto parsed = json::parse(text.value());
             if (!parsed) {
                 errors.push_back(problem_item(file, "", parsed.error().message));
+                continue;
+            }
+            if (slash::world::is_shapes_path(file)) {
+                const auto problems = slash::world::validate_shapes(parsed.value());
+                for (const json::ValidationError& problem : problems) {
+                    errors.push_back(problem_item(file, problem.path, problem.message));
+                }
                 continue;
             }
             if (slash::world::is_face_path(file)) {

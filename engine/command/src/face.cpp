@@ -18,11 +18,13 @@
 #include "slash/scene3d/face_base.hpp"
 #include "slash/scene3d/face_fit.hpp"
 #include "slash/scene3d/face_sliders.hpp"
+#include "slash/scene3d/shape_space.hpp"
 #include "slash/scene3d/standard_head.hpp"
 #include "slash/scene3d/surface_tree.hpp"
 #include "slash/storyboard/storyboard.hpp"
 #include "slash/world/character.hpp"
 #include "slash/world/face.hpp"
+#include "slash/world/shapes.hpp"
 
 #include <algorithm>
 #include <array>
@@ -2310,9 +2312,17 @@ Reply face_inspect(Session& session, const json::Value& params) {
     }
 
     json::Value identity = json::Object{};
-    for (std::size_t m = 0; m < base.identity.size() && m < built.value().weights.size(); ++m) {
+    for (std::size_t m = 0; m < built.value().weights.size(); ++m) {
         if (std::abs(built.value().weights[m]) > 1e-9) {
-            identity[base.identity[m].name] = built.value().weights[m];
+            std::string mname;
+            if (m < built.value().mode_names.size()) {
+                mname = built.value().mode_names[m];
+            } else if (m < base.identity.size()) {
+                mname = base.identity[m].name;
+            } else {
+                continue;
+            }
+            identity[mname] = built.value().weights[m];
         }
     }
 
@@ -2837,6 +2847,118 @@ Reply face_fit(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
+Reply face_learn(Session& session, const json::Value& params) {
+    const json::Array& face_paths = params.find("faces")->as_array();
+    if (face_paths.size() < 3U) {
+        return param_error(code::kInvalidParams, "/faces",
+                           "at least 3 standard face files are required");
+    }
+    const std::string& name = params.find("name")->as_string();
+    const std::string stem = slug(name);
+    if (stem.empty()) {
+        return param_error(code::kInvalidParams, "/name",
+                           "name must contain at least one letter or digit");
+    }
+    double keep_variance = 0.995;
+    if (const json::Value* kv = params.find("keep_variance"); kv != nullptr) {
+        keep_variance = kv->as_double();
+    }
+    int max_modes = 64;
+    if (const json::Value* mm = params.find("max_modes"); mm != nullptr) {
+        max_modes = static_cast<int>(mm->as_int());
+    }
+
+    auto base_res = ensure_face_base(session);
+    if (!base_res) {
+        return Reply::failure(base_res.error());
+    }
+    const scene3d::FaceBase& base = *base_res.value();
+    const world::FileReader reader = reader_of(session);
+
+    std::vector<std::vector<Vec3>> fitted_heads;
+    fitted_heads.reserve(face_paths.size());
+    for (std::size_t i = 0; i < face_paths.size(); ++i) {
+        const std::string ptr = "/faces/" + std::to_string(i);
+        const std::string& fpath = face_paths[i].as_string();
+        auto text = reader(fpath);
+        if (!text) {
+            return param_error(code::kNotFound, ptr, text.error().message);
+        }
+        auto doc = json::parse(text.value());
+        if (!doc) {
+            return param_error(code::kInvalidParams, ptr, doc.error().message);
+        }
+        if (const auto errors = world::validate_face(doc.value()); !errors.empty()) {
+            return param_error(code::kInvalidParams, ptr, errors.front().message);
+        }
+        auto parsed = world::parse_face(doc.value(), reader);
+        if (!parsed) {
+            return param_error(code::kInvalidParams, ptr, parsed.error().message);
+        }
+        if (parsed.value().head != "standard") {
+            return param_error(code::kInvalidParams, ptr,
+                               "face must use head \"standard\", got " +
+                                   quoted(parsed.value().head));
+        }
+        auto built = scene3d::build_standard_head(base, parsed.value(), reader);
+        if (!built) {
+            return param_error(code::kInvalidParams, ptr, built.error().message);
+        }
+        fitted_heads.push_back(std::move(built.value().rest));
+    }
+
+    auto learned = scene3d::learn_shape_space(base, fitted_heads, keep_variance, max_modes);
+    if (!learned) {
+        return Reply::failure(learned.error());
+    }
+
+    const std::string shapes_path = "faces/" + stem + std::string(world::kShapesSuffix);
+    const std::string glb_path = "faces/" + stem + ".shapes.glb";
+    const std::string glb_rel = stem + ".shapes.glb";
+    auto serialized = scene3d::serialize_shape_space(base, learned.value(), glb_rel);
+    if (!serialized) {
+        return Reply::failure(serialized.error());
+    }
+
+    std::vector<std::pair<std::string, std::string>> writes;
+    writes.emplace_back(shapes_path, std::move(serialized.value().first));
+    writes.emplace_back(glb_path, std::move(serialized.value().second));
+
+    json::Array written_files;
+    written_files.reserve(writes.size());
+    for (auto& [path, bytes] : writes) {
+        json::Value entry = json::Object{};
+        entry["path"] = path;
+        entry["bytes"] = static_cast<std::int64_t>(bytes.size());
+        entry["hash"] = sha256_hex(bytes).substr(0, 12);
+        written_files.push_back(std::move(entry));
+        auto before = session.read_project_file(path);
+        if (!before) {
+            return Reply::failure(before.error());
+        }
+        if (before.value() == bytes) {
+            continue;
+        }
+        if (auto staged = session.stage_file(path, bytes); !staged) {
+            return Reply::failure(staged.error());
+        }
+        session.add_undo_file(path, std::move(before).value(), std::move(bytes));
+    }
+
+    json::Array var_arr;
+    var_arr.reserve(learned.value().variance.size());
+    for (const double v : learned.value().variance) {
+        var_arr.emplace_back(v);
+    }
+
+    json::Value result = json::Object{};
+    result["shapes"] = shapes_path;
+    result["files"] = std::move(written_files);
+    result["modes"] = static_cast<std::int64_t>(learned.value().modes.size());
+    result["variance"] = std::move(var_arr);
+    return Reply::success(std::move(result));
+}
+
 Result<std::shared_ptr<const scene3d::FaceBase>> ensure_face_base(Session& session) {
     const std::string& mode = session.options().face_data;
     const bool force_stand_in =
@@ -3034,6 +3156,31 @@ void register_face_commands(Registry& registry) {
               property("boolean", "Delight scan albedo before transfer. Default true.")}},
             {"scan", "name"}),
         .handler = face_fit,
+    });
+    json::Value learn_faces =
+        property("array", "Standard .face.json files to learn a shape space from (at least 3).");
+    learn_faces["items"] = text_property("A standard .face.json file.");
+    json::Value learn_keep =
+        property("number", "Fraction of variance to keep, in (0, 1]. Default 0.995.");
+    learn_keep["exclusiveMinimum"] = 0;
+    learn_keep["maximum"] = 1;
+    json::Value learn_max = property("integer", "Maximum principal modes to keep. Default 64.");
+    learn_max["minimum"] = 1;
+    learn_max["maximum"] = 256;
+    registry.add({
+        .name = "face.learn",
+        .description = "Learns a principal-component shape space (.shapes.json + .shapes.glb) from "
+                       "three or more standard .face.json faces on the active face base. Returns "
+                       "the shapes path, written files, mode count and variance share per mode.",
+        .capabilities = {Read, Edit, Filesystem},
+        .effect = Effect::Edit,
+        .params = params_schema(
+            {{"faces", std::move(learn_faces)},
+             {"name", text_property("Output space name (slugified into faces/<slug>.shapes.*).")},
+             {"keep_variance", std::move(learn_keep)},
+             {"max_modes", std::move(learn_max)}},
+            {"faces", "name"}),
+        .handler = face_learn,
     });
 }
 

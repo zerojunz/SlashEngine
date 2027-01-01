@@ -57,4 +57,6 @@ void register_prop_draft(command::Registry& registry);
 
 void register_character_draft(command::Registry& registry);
 
+void register_face_review(command::Registry& registry);
+
 }
