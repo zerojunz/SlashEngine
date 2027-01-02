@@ -200,7 +200,8 @@ void BitWriter::write_quantized_float(float value, float min_val, float max_val,
     }
     const double norm =
         std::clamp((static_cast<double>(value) - static_cast<double>(min_val)) / span, 0.0, 1.0);
-    const auto code = static_cast<std::uint64_t>(std::llround(norm * static_cast<double>(max_code)));
+    const auto code =
+        static_cast<std::uint64_t>(std::llround(norm * static_cast<double>(max_code)));
     write_bits(std::min(code, max_code), clamped_bits);
 }
 

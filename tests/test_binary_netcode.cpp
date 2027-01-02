@@ -230,13 +230,15 @@ TEST_CASE("Binary netcode edge cases: empty string, varint limits, NaN floats, w
     CHECK(std::isfinite(q_big.value()));
 
     BitWriter crafted;
-    crafted.write_bits(0x534C4E54U, 32);
-    crafted.write_bits(1U, 8);
+    crafted.write_bits(SnapshotDeltaCodec::kMagic, 32);
+    crafted.write_bits(SnapshotDeltaCodec::kVersion, 8);
     crafted.write_bool(false);
     crafted.write_varuint(static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) +
                           1ULL);
     crafted.write_varuint(0ULL);
-    CHECK_FALSE(SnapshotDeltaCodec::decode_delta(nullptr, crafted.take_bytes()).ok());
+    const auto crafted_res = SnapshotDeltaCodec::decode_delta(nullptr, crafted.take_bytes());
+    CHECK_FALSE(crafted_res.ok());
+    CHECK(crafted_res.error().message.find("uint32") != std::string::npos);
 
     AckSnapshotWindow wrap_win(8U);
     WorldSnapshot s_end;

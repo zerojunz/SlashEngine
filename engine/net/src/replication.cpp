@@ -78,7 +78,8 @@ SpatialInterestGrid::CellCoord SpatialInterestGrid::cell_for(Vec3 position) cons
         if (!std::isfinite(coord)) {
             return 0;
         }
-        const double scaled = std::floor(static_cast<double>(coord) / static_cast<double>(cell_size_));
+        const double scaled =
+            std::floor(static_cast<double>(coord) / static_cast<double>(cell_size_));
         if (!std::isfinite(scaled)) {
             return 0;
         }
@@ -162,15 +163,23 @@ std::vector<std::uint32_t> SpatialInterestGrid::relevant_entities(int peer_id) c
         return (dx * dx + dy * dy + dz * dz) <= r2;
     };
 
-    const CellCoord lo = cell_for({view.position.x - view.radius, view.position.y - view.radius,
-                                   view.position.z - view.radius});
-    const CellCoord hi = cell_for({view.position.x + view.radius, view.position.y + view.radius,
-                                   view.position.z + view.radius});
-    const std::int64_t dx_cells = static_cast<std::int64_t>(hi.x) - static_cast<std::int64_t>(lo.x) + 1;
-    const std::int64_t dy_cells = static_cast<std::int64_t>(hi.y) - static_cast<std::int64_t>(lo.y) + 1;
-    const std::int64_t dz_cells = static_cast<std::int64_t>(hi.z) - static_cast<std::int64_t>(lo.z) + 1;
-    const bool box_small = dx_cells > 0 && dy_cells > 0 && dz_cells > 0 && dx_cells <= 256 &&
-                           dy_cells <= 256 && dz_cells <= 256 &&
+    const Vec3 min_pt{view.position.x - view.radius, view.position.y - view.radius,
+                      view.position.z - view.radius};
+    const Vec3 max_pt{view.position.x + view.radius, view.position.y + view.radius,
+                      view.position.z + view.radius};
+    const bool finite_bounds = std::isfinite(min_pt.x) && std::isfinite(min_pt.y) &&
+                               std::isfinite(min_pt.z) && std::isfinite(max_pt.x) &&
+                               std::isfinite(max_pt.y) && std::isfinite(max_pt.z);
+    const CellCoord lo = cell_for(min_pt);
+    const CellCoord hi = cell_for(max_pt);
+    const std::int64_t dx_cells =
+        static_cast<std::int64_t>(hi.x) - static_cast<std::int64_t>(lo.x) + 1;
+    const std::int64_t dy_cells =
+        static_cast<std::int64_t>(hi.y) - static_cast<std::int64_t>(lo.y) + 1;
+    const std::int64_t dz_cells =
+        static_cast<std::int64_t>(hi.z) - static_cast<std::int64_t>(lo.z) + 1;
+    const bool box_small = finite_bounds && dx_cells > 0 && dy_cells > 0 && dz_cells > 0 &&
+                           dx_cells <= 256 && dy_cells <= 256 && dz_cells <= 256 &&
                            static_cast<std::uint64_t>(dx_cells) *
                                    static_cast<std::uint64_t>(dy_cells) *
                                    static_cast<std::uint64_t>(dz_cells) <=
@@ -188,9 +197,9 @@ std::vector<std::uint32_t> SpatialInterestGrid::relevant_entities(int peer_id) c
     for (std::int64_t z = lo.z; z <= hi.z; ++z) {
         for (std::int64_t y = lo.y; y <= hi.y; ++y) {
             for (std::int64_t x = lo.x; x <= hi.x; ++x) {
-                const auto cit = cells_.find(
-                    {static_cast<std::int32_t>(x), static_cast<std::int32_t>(y),
-                     static_cast<std::int32_t>(z)});
+                const auto cit =
+                    cells_.find({static_cast<std::int32_t>(x), static_cast<std::int32_t>(y),
+                                 static_cast<std::int32_t>(z)});
                 if (cit == cells_.end()) {
                     continue;
                 }
@@ -213,8 +222,8 @@ void BandwidthBudgeter::set_peer_budget(int peer_id, std::size_t bytes_per_tick)
 void BandwidthBudgeter::mark_dirty(int peer_id, std::uint32_t entity_id, float base_priority,
                                    std::size_t estimated_bytes) {
     Entry& entry = peers_[peer_id].entries[entity_id];
-    entry.base_priority = (std::isfinite(base_priority) && base_priority > 0.01F) ? base_priority
-                                                                                  : 0.01F;
+    entry.base_priority =
+        (std::isfinite(base_priority) && base_priority > 0.01F) ? base_priority : 0.01F;
     entry.estimated_bytes = std::max<std::size_t>(estimated_bytes, 1U);
     entry.dirty = true;
 }
@@ -249,8 +258,8 @@ std::vector<std::uint32_t> BandwidthBudgeter::select_for_tick(int peer_id) {
     for (const auto& [eid, prio] : candidates) {
         (void)prio;
         Entry& entry = state.entries[eid];
-        const bool fits = used <= state.budget_bytes &&
-                          entry.estimated_bytes <= (state.budget_bytes - used);
+        const bool fits =
+            used <= state.budget_bytes && entry.estimated_bytes <= (state.budget_bytes - used);
         const bool allow_oversized_first = chosen.empty() && state.budget_bytes > 0U;
         if (fits || allow_oversized_first) {
             used = fits ? (used + entry.estimated_bytes) : state.budget_bytes;
@@ -303,10 +312,9 @@ EntityInterpolator::EntityInterpolator(double interpolation_delay_sec,
     : delay_sec_((std::isfinite(interpolation_delay_sec) && interpolation_delay_sec > 0.0)
                      ? interpolation_delay_sec
                      : 0.0),
-      max_extrapolation_sec_(
-          (std::isfinite(max_extrapolation_sec) && max_extrapolation_sec > 0.0)
-              ? max_extrapolation_sec
-              : 0.0) {}
+      max_extrapolation_sec_((std::isfinite(max_extrapolation_sec) && max_extrapolation_sec > 0.0)
+                                 ? max_extrapolation_sec
+                                 : 0.0) {}
 
 void EntityInterpolator::push_snapshot(double time_sec,
                                        const std::map<std::uint32_t, NetEntityState>& entities) {
