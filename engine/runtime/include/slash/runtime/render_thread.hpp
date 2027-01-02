@@ -79,7 +79,7 @@ public:
 private:
     struct QueuedEntry {
         RenderFramePacket packet{};
-        std::chrono::steady_clock::time_point enqueue_time{};
+        std::chrono::steady_clock::time_point enqueue_time;
     };
 
     void worker_loop(std::uint64_t gen);
