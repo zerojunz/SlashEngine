@@ -325,19 +325,31 @@ TEST_CASE("xr: xr.shaders.enabled activates single-pass multiview without warnin
     CHECK(state.find("problems") == nullptr);
     const json::Value* mv = state.find("multiview");
     REQUIRE(mv != nullptr);
+    REQUIRE(mv->find("requested") != nullptr);
     CHECK(mv->find("requested")->as_bool());
+    REQUIRE(mv->find("active") != nullptr);
     CHECK(mv->find("active")->as_bool());
+    REQUIRE(mv->find("mode") != nullptr);
     CHECK(mv->find("mode")->as_string() == "single_pass_multiview");
+    REQUIRE(mv->find("render_mode") != nullptr);
+    CHECK(mv->find("render_mode")->as_string() == "multiview");
+    REQUIRE(mv->find("view_count") != nullptr);
     CHECK(mv->find("view_count")->as_int() == 2);
+    REQUIRE(mv->find("desktop_vsync_decoupled") != nullptr);
     CHECK(mv->find("desktop_vsync_decoupled")->as_bool());
 
     Rig disabled({.enabled = true, .shaders = false});
     const json::Value disabled_state = xr::state_json(*disabled.world, {});
     const json::Value* mv_off = disabled_state.find("multiview");
     REQUIRE(mv_off != nullptr);
+    REQUIRE(mv_off->find("requested") != nullptr);
     CHECK_FALSE(mv_off->find("requested")->as_bool());
+    REQUIRE(mv_off->find("active") != nullptr);
     CHECK_FALSE(mv_off->find("active")->as_bool());
+    REQUIRE(mv_off->find("mode") != nullptr);
     CHECK(mv_off->find("mode")->as_string() == "disabled");
+    REQUIRE(mv_off->find("render_mode") != nullptr);
+    CHECK(mv_off->find("render_mode")->as_string() == "stereo");
 }
 
 TEST_CASE("xr commands: xr.state reports and xr.set moves the test headset") {

@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <entt/entity/entity.hpp>
+#include <limits>
 
 namespace {
 
@@ -89,10 +90,18 @@ TEST_CASE("P1-04 BUG-05: xr.shaders.enabled produces stereo multiview state matc
     const json::Value state = xr::state_json(world);
     const json::Value* mv_json = state.find("multiview");
     REQUIRE(mv_json != nullptr);
+    REQUIRE(mv_json->find("requested") != nullptr);
+    CHECK(mv_json->find("requested")->as_bool());
     REQUIRE(mv_json->find("active") != nullptr);
     CHECK(mv_json->find("active")->as_bool());
     REQUIRE(mv_json->find("mode") != nullptr);
     CHECK(mv_json->find("mode")->as_string() == "single_pass_multiview");
+    REQUIRE(mv_json->find("render_mode") != nullptr);
+    CHECK(mv_json->find("render_mode")->as_string() == "multiview");
+    REQUIRE(mv_json->find("view_count") != nullptr);
+    CHECK(mv_json->find("view_count")->as_int() == 2);
+    REQUIRE(mv_json->find("depth_layer_supported") != nullptr);
+    CHECK_FALSE(mv_json->find("depth_layer_supported")->as_bool());
     REQUIRE(mv_json->find("desktop_vsync_decoupled") != nullptr);
     CHECK(mv_json->find("desktop_vsync_decoupled")->as_bool());
 
@@ -100,12 +109,25 @@ TEST_CASE("P1-04 BUG-05: xr.shaders.enabled produces stereo multiview state matc
     xr::Settings mono_settings = settings;
     mono_settings.view_configuration = "mono";
     xr::install(mono_world, mono_settings);
+    const json::Value inactive_state = xr::state_json(mono_world);
+    const json::Value* mv_inactive = inactive_state.find("multiview");
+    REQUIRE(mv_inactive != nullptr);
+    REQUIRE(mv_inactive->find("render_mode") != nullptr);
+    CHECK(mv_inactive->find("render_mode")->as_string() == "inactive");
+    CHECK(mv_inactive->find("view_count")->as_int() == 0);
+
     (void)xr::use_test_interface(mono_world);
     const xr::MultiviewState mv_mono = xr::multiview_state(mono_world);
     CHECK(mv_mono.requested);
     CHECK_FALSE(mv_mono.active);
     CHECK(mv_mono.mode == "mono");
+    CHECK(mv_mono.render_mode == "mono");
     CHECK(mv_mono.eyes.size() == 1U);
+    const json::Value mono_state = xr::state_json(mono_world);
+    const json::Value* mv_mono_json = mono_state.find("multiview");
+    REQUIRE(mv_mono_json != nullptr);
+    REQUIRE(mv_mono_json->find("render_mode") != nullptr);
+    CHECK(mv_mono_json->find("render_mode")->as_string() == "mono");
 
     world::World off_world(components);
     xr::Settings off = settings;
@@ -116,6 +138,22 @@ TEST_CASE("P1-04 BUG-05: xr.shaders.enabled produces stereo multiview state matc
     CHECK_FALSE(mv_off.requested);
     CHECK_FALSE(mv_off.active);
     CHECK(mv_off.mode == "disabled");
+    CHECK(mv_off.render_mode == "stereo");
+    const json::Value off_state = xr::state_json(off_world);
+    const json::Value* mv_off_json = off_state.find("multiview");
+    REQUIRE(mv_off_json != nullptr);
+    REQUIRE(mv_off_json->find("render_mode") != nullptr);
+    CHECK(mv_off_json->find("render_mode")->as_string() == "stereo");
+
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const xr::Fov bad_fov{.left = nan, .right = -2.0F, .down = 1.0F, .up = 0.5F};
+    const xr::Matrix4 fallback_proj = xr::projection_matrix(bad_fov, -1.0F, 0.01F);
+    const xr::Matrix4 expected_fallback =
+        render::frustum(-1.0F, 1.0F, 1.0F, 3.0F, 0.05F, 1000.05F);
+    for (std::size_t i = 0U; i < 16U; ++i) {
+        CHECK(std::isfinite(fallback_proj[i]));
+        CHECK(fallback_proj[i] == doctest::Approx(expected_fallback[i]));
+    }
 }
 
 }

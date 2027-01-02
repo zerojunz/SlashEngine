@@ -376,6 +376,7 @@ private:
     std::int64_t swapchain_format_ = 0;
     std::vector<Swapchain> swapchains_;
     bool frame_begun_ = false;
+    std::int64_t last_synced_display_time_ = 0;
 };
 
 Result<void> OpenXR::fail(std::string message) {
@@ -1007,6 +1008,11 @@ void OpenXR::finish() {
     session_state_ = XR_SESSION_STATE_UNKNOWN;
     info_.session_state = SessionState::Unknown;
     info_.running = false;
+    info_.multiview = false;
+    info_.depth_layer_supported = false;
+    info_.last_predicted_display_time = 0;
+    info_.last_pose_display_time = 0;
+    last_synced_display_time_ = 0;
 }
 
 void OpenXR::emit(world::World& world, std::string kind) const {
@@ -1274,9 +1280,11 @@ void OpenXR::process(world::World& world) {
     poll_events(world);
     if (running_) {
         if (drawing()) {
-            if (frame_state_.predictedDisplayTime != 0 && info_.last_pose_display_time == 0 &&
+            if (frame_state_.predictedDisplayTime != 0 &&
+                last_synced_display_time_ != frame_state_.predictedDisplayTime &&
                 !play_space_dirty_) {
                 sync_actions(world);
+                last_synced_display_time_ = frame_state_.predictedDisplayTime;
             }
         } else if (wait_frame()) {
             sync_actions(world);
@@ -1368,7 +1376,8 @@ Result<OpenXRFrame> OpenXR::begin_frame(world::World& world) {
     info_.last_predicted_display_time = frame_state_.predictedDisplayTime;
     locate_views();
     sync_actions(world);
-    if (view_pose_valid_) {
+    last_synced_display_time_ = frame_state_.predictedDisplayTime;
+    if (view_pose_valid_ && head_confidence_ != Confidence::None) {
         set_pose(world, "head", "default", head_transform_, head_linear_velocity_,
                  head_angular_velocity_, head_confidence_);
         info_.last_pose_display_time = frame_state_.predictedDisplayTime;

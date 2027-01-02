@@ -1141,6 +1141,7 @@ json::Value state_json(const world::World& world, const std::vector<std::string>
     mv_json["requested"] = mv.requested;
     mv_json["active"] = mv.active;
     mv_json["mode"] = mv.mode;
+    mv_json["render_mode"] = mv.render_mode;
     mv_json["view_count"] = static_cast<std::int64_t>(mv.eyes.size());
     mv_json["depth_layer_supported"] = mv.depth_layer_supported;
     mv_json["desktop_vsync_decoupled"] = mv.desktop_vsync_decoupled;
@@ -1148,7 +1149,7 @@ json::Value state_json(const world::World& world, const std::vector<std::string>
     return out;
 }
 
-Matrix4 projection_matrix(const Fov& fov, float near_plane, float far_plane) noexcept {
+Matrix4 projection_matrix(const Fov& fov, float near_plane, float far_plane) {
     const float n = (std::isfinite(near_plane) && near_plane > 1.0e-4F) ? near_plane : 0.05F;
     const float f =
         (std::isfinite(far_plane) && far_plane > n + 1.0e-3F) ? far_plane : (n + 1000.0F);
@@ -1159,7 +1160,7 @@ Matrix4 projection_matrix(const Fov& fov, float near_plane, float far_plane) noe
     return render::frustum(l, r, d, u, n, f);
 }
 
-Matrix4 view_matrix(const world::Affine3D& transform) noexcept {
+Matrix4 view_matrix(const world::Affine3D& transform) {
     return world::orthonormalized(transform).inverse().matrix();
 }
 
@@ -1176,6 +1177,7 @@ MultiviewState multiview_state(const world::World& world, float near_plane, floa
     const XrPacingPolicy pacing = pacing_policy(world);
     out.desktop_vsync_decoupled = pacing.hmd_owns_pacing && !pacing.desktop_mirror_vsync;
 
+    bool runtime_multiview_ok = true;
     const Interface* primary = primary_interface(world);
     if (primary != nullptr && primary->is_initialized()) {
         const std::vector<View> eye_views = views(world);
@@ -1188,21 +1190,26 @@ MultiviewState multiview_state(const world::World& world, float near_plane, floa
         }
         if (const OpenXRInfo* oxr = openxr_info(*primary); oxr != nullptr) {
             out.depth_layer_supported = oxr->depth_layer_supported;
+            runtime_multiview_ok = oxr->multiview;
         }
     }
 
-    if (!out.requested) {
+    if (out.eyes.empty()) {
         out.active = false;
-        out.mode = "disabled";
-    } else if (out.eyes.size() >= 2U) {
-        out.active = true;
-        out.mode = "single_pass_multiview";
+        out.render_mode = "inactive";
+        out.mode = out.requested ? "inactive" : "disabled";
     } else if (out.eyes.size() == 1U) {
         out.active = false;
-        out.mode = "mono";
+        out.render_mode = "mono";
+        out.mode = out.requested ? "mono" : "disabled";
+    } else if (out.requested && runtime_multiview_ok) {
+        out.active = true;
+        out.render_mode = "multiview";
+        out.mode = "single_pass_multiview";
     } else {
         out.active = false;
-        out.mode = "inactive";
+        out.render_mode = "stereo";
+        out.mode = out.requested ? "stereo" : "disabled";
     }
     return out;
 }

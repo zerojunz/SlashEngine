@@ -221,6 +221,7 @@ struct MultiviewState {
     bool depth_layer_supported = false;
     bool desktop_vsync_decoupled = false;
     std::string mode;
+    std::string render_mode;
     std::vector<MultiviewEye> eyes;
 };
 
@@ -229,8 +230,8 @@ struct XrPacingPolicy {
     bool desktop_mirror_vsync = true;
 };
 
-[[nodiscard]] Matrix4 projection_matrix(const Fov& fov, float near_plane, float far_plane) noexcept;
-[[nodiscard]] Matrix4 view_matrix(const world::Affine3D& transform) noexcept;
+[[nodiscard]] Matrix4 projection_matrix(const Fov& fov, float near_plane, float far_plane);
+[[nodiscard]] Matrix4 view_matrix(const world::Affine3D& transform);
 [[nodiscard]] MultiviewState multiview_state(const world::World& world, float near_plane = 0.05F,
                                              float far_plane = 1000.0F);
 [[nodiscard]] XrPacingPolicy pacing_policy(const world::World& world);
