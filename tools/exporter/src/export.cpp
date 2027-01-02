@@ -2303,13 +2303,12 @@ void populate_archived_symbols_json(json::Value& out, const fs::path& work, cons
     out["symbols"] = std::move(sym_json);
 }
 
-void run_export_self_test(ExportResult& result, const ExportPreset& preset,
-                          const std::string& platform, const std::string& arch,
-                          const std::optional<detail::AndroidSdk>& android, bool build_android_apk,
-                          const detail::ApkInfo& apk_info, const detail::IosSigning& ios_signing,
-                          const std::string& ios_bundle_id, const fs::path& work,
-                          const fs::path& output, const fs::path& program, const fs::path& log_path,
-                          const std::string& node_exe) {
+void run_export_self_test(ExportResult& result, const Preset& preset, const std::string& platform,
+                          const std::string& arch, const std::optional<AndroidTools>& android,
+                          bool build_android_apk, const detail::ApkInfo& apk_info,
+                          const detail::IosSigning& ios_signing, const std::string& ios_bundle_id,
+                          const fs::path& work, const fs::path& output, const fs::path& program,
+                          const fs::path& log_path, const fs::path& node_exe) {
     std::error_code error;
     json::Value test;
     if (android && !build_android_apk) {
