@@ -60,20 +60,35 @@ std::string painted_skin_cache_key(const FaceBase& base, const world::CharacterF
     doc["wrinkles"] = static_cast<double>(face.skin.wrinkles);
     doc["blotches"] = static_cast<double>(face.skin.blotches);
     doc["oil"] = static_cast<double>(face.skin.oil);
-    doc["lips"] = json::Array{static_cast<double>(face.lips.x), static_cast<double>(face.lips.y),
-                              static_cast<double>(face.lips.z), static_cast<double>(face.lips.w)};
+    auto vec_arr = [](std::initializer_list<double> values) -> json::Value {
+        json::Array arr;
+        arr.reserve(values.size());
+        for (const double val : values) {
+            arr.emplace_back(val);
+        }
+        return json::Value(std::move(arr));
+    };
+    auto kv_pair = [](const std::string& key, double val) -> json::Value {
+        json::Array pair;
+        pair.reserve(2U);
+        pair.emplace_back(key);
+        pair.emplace_back(val);
+        return json::Value(std::move(pair));
+    };
+    doc["lips"] = vec_arr({static_cast<double>(face.lips.x), static_cast<double>(face.lips.y),
+                           static_cast<double>(face.lips.z), static_cast<double>(face.lips.w)});
     json::Array marks_arr;
     for (const world::FaceMark& mk : face.marks) {
         json::Value mo = json::Object{};
         mo["kind"] = mk.kind;
         mo["at"] = mk.at;
         mo["offset"] =
-            json::Array{static_cast<double>(mk.offset.x), static_cast<double>(mk.offset.y)};
+            vec_arr({static_cast<double>(mk.offset.x), static_cast<double>(mk.offset.y)});
         mo["size"] = static_cast<double>(mk.size);
         mo["length"] = static_cast<double>(mk.length);
         mo["angle"] = static_cast<double>(mk.angle);
-        mo["color"] = json::Array{static_cast<double>(mk.color.x), static_cast<double>(mk.color.y),
-                                  static_cast<double>(mk.color.z), static_cast<double>(mk.color.w)};
+        mo["color"] = vec_arr({static_cast<double>(mk.color.x), static_cast<double>(mk.color.y),
+                               static_cast<double>(mk.color.z), static_cast<double>(mk.color.w)});
         mo["amount"] = static_cast<double>(mk.amount);
         mo["age"] = static_cast<double>(mk.age);
         mo["pattern"] = mk.pattern;
@@ -91,14 +106,14 @@ std::string painted_skin_cache_key(const FaceBase& base, const world::CharacterF
     if (!face.identity.empty()) {
         json::Array id_arr;
         for (const auto& [k, v] : face.identity) {
-            id_arr.push_back(json::Array{k, static_cast<double>(v)});
+            id_arr.push_back(kv_pair(k, static_cast<double>(v)));
         }
         doc["identity"] = std::move(id_arr);
     }
     if (!face.regions.empty()) {
         json::Array reg_arr;
         for (const auto& [k, v] : face.regions) {
-            reg_arr.push_back(json::Array{k, static_cast<double>(v)});
+            reg_arr.push_back(kv_pair(k, static_cast<double>(v)));
         }
         doc["regions"] = std::move(reg_arr);
     }
@@ -107,11 +122,9 @@ std::string painted_skin_cache_key(const FaceBase& base, const world::CharacterF
         for (const world::FaceDrag& d : face.drags) {
             json::Value dobj = json::Object{};
             dobj["landmark"] = d.landmark;
-            json::Array off;
-            off.emplace_back(static_cast<double>(d.offset_mm.x));
-            off.emplace_back(static_cast<double>(d.offset_mm.y));
-            off.emplace_back(static_cast<double>(d.offset_mm.z));
-            dobj["offset_mm"] = std::move(off);
+            dobj["offset_mm"] =
+                vec_arr({static_cast<double>(d.offset_mm.x), static_cast<double>(d.offset_mm.y),
+                         static_cast<double>(d.offset_mm.z)});
             drag_arr.push_back(std::move(dobj));
         }
         doc["drags"] = std::move(drag_arr);
@@ -124,9 +137,9 @@ std::string painted_skin_cache_key(const FaceBase& base, const world::CharacterF
             ro["pore_mm"] = rs.pore_mm;
             ro["pore_spacing_mm"] = rs.pore_spacing_mm;
             ro["gloss"] = rs.gloss;
-            ro["colour_mean"] = json::Array{static_cast<double>(rs.colour_mean.x),
-                                            static_cast<double>(rs.colour_mean.y),
-                                            static_cast<double>(rs.colour_mean.z)};
+            ro["colour_mean"] = vec_arr({static_cast<double>(rs.colour_mean.x),
+                                         static_cast<double>(rs.colour_mean.y),
+                                         static_cast<double>(rs.colour_mean.z)});
             ts.push_back(std::move(ro));
         }
         doc["skin_targets"] = std::move(ts);
