@@ -4,8 +4,11 @@
 
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <map>
 #include <vector>
 
 namespace {
@@ -195,6 +198,101 @@ TEST_CASE("Spatial interest, bandwidth budgeting, lag compensation, interpolatio
     CHECK_FALSE(enet.immediate_flush());
     enet.set_immediate_flush(true);
     CHECK(enet.immediate_flush());
+}
+
+TEST_CASE("Binary netcode edge cases: empty string, varint limits, NaN floats, wrap-around, "
+          "oversized budget, malformed IPv6, extreme interest radius") {
+    BitWriter writer;
+    writer.write_string("");
+    writer.write_varuint(std::numeric_limits<std::uint64_t>::max());
+    writer.write_varint(std::numeric_limits<std::int64_t>::min());
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float big = std::numeric_limits<float>::max();
+    writer.write_quantized_float(nan, -10.0F, 10.0F, 12);
+    writer.write_quantized_float(0.0F, -big, big, 12);
+    const std::vector<std::uint8_t> bytes = writer.take_bytes();
+
+    BitReader reader(bytes);
+    const auto empty_str = reader.read_string();
+    REQUIRE(empty_str.ok());
+    CHECK(empty_str.value().empty());
+    const auto max_u = reader.read_varuint();
+    REQUIRE(max_u.ok());
+    CHECK(max_u.value() == std::numeric_limits<std::uint64_t>::max());
+    const auto min_i = reader.read_varint();
+    REQUIRE(min_i.ok());
+    CHECK(min_i.value() == std::numeric_limits<std::int64_t>::min());
+    const auto q_nan = reader.read_quantized_float(-10.0F, 10.0F, 12);
+    REQUIRE(q_nan.ok());
+    CHECK(q_nan.value() == doctest::Approx(-10.0F));
+    const auto q_big = reader.read_quantized_float(-big, big, 12);
+    REQUIRE(q_big.ok());
+    CHECK(std::isfinite(q_big.value()));
+
+    BitWriter crafted;
+    crafted.write_bits(0x534C4E54U, 32);
+    crafted.write_bits(1U, 8);
+    crafted.write_bool(false);
+    crafted.write_varuint(static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) +
+                          1ULL);
+    crafted.write_varuint(0ULL);
+    CHECK_FALSE(SnapshotDeltaCodec::decode_delta(nullptr, crafted.take_bytes()).ok());
+
+    AckSnapshotWindow wrap_win(8U);
+    WorldSnapshot s_end;
+    s_end.tick = std::numeric_limits<std::uint32_t>::max();
+    WorldSnapshot s_zero;
+    s_zero.tick = 0U;
+    WorldSnapshot s_one;
+    s_one.tick = 1U;
+    wrap_win.record_sent(s_end);
+    wrap_win.record_sent(s_zero);
+    wrap_win.record_sent(s_one);
+    REQUIRE(wrap_win.acknowledge(std::numeric_limits<std::uint32_t>::max()));
+    REQUIRE(wrap_win.acknowledge(0U));
+    CHECK_FALSE(wrap_win.acknowledge(std::numeric_limits<std::uint32_t>::max()));
+    REQUIRE(wrap_win.acknowledge(1U));
+
+    ClientPredictor pred(8U);
+    NetEntityState st;
+    st.entity_id = 1U;
+    pred.reset(st);
+    auto step_fn = [](const NetEntityState& s, const PredictedInput& in) {
+        NetEntityState next = s;
+        next.position.x += in.move.x * in.dt;
+        return next;
+    };
+    pred.push_and_predict(
+        {std::numeric_limits<std::uint32_t>::max(), 0.1F, {10.0F, 0.0F, 0.0F}, 0U}, step_fn);
+    pred.push_and_predict({0U, 0.1F, {10.0F, 0.0F, 0.0F}, 0U}, step_fn);
+    pred.push_and_predict({1U, 0.1F, {10.0F, 0.0F, 0.0F}, 0U}, step_fn);
+    const ReconciliationResult rec = pred.reconcile(0U, st, step_fn);
+    CHECK(rec.replayed_inputs == 1U);
+
+    BandwidthBudgeter budgeter;
+    budgeter.set_peer_budget(1, 32U);
+    budgeter.mark_dirty(1, 7U, nan, 128U);
+    const auto oversized = budgeter.select_for_tick(1);
+    CHECK(oversized == std::vector<std::uint32_t>{7U});
+
+    SpatialInterestGrid grid(nan);
+    grid.upsert_entity(1U, {0.0F, 0.0F, 0.0F});
+    grid.upsert_entity(2U, {nan, 0.0F, 0.0F});
+    grid.set_peer_view(1, {0.0F, 0.0F, 0.0F}, 1.0e9F);
+    CHECK(grid.relevant_entities(1) == std::vector<std::uint32_t>{1U});
+
+    CHECK_FALSE(parse_socket_endpoint("[hello]:8080").ok());
+    CHECK_FALSE(parse_socket_endpoint("[127.0.0.1]:8080").ok());
+    CHECK_FALSE(parse_socket_endpoint("[fe80::1%]:7777").ok());
+    CHECK_FALSE(parse_socket_endpoint("[fe80::1%a b]:7777").ok());
+    CHECK_FALSE(parse_socket_endpoint("127.0.0.1:80:90").ok());
+    CHECK_FALSE(parse_socket_endpoint(":::").ok());
+    CHECK_FALSE(is_ipv6_address("127.0.0.1:8080"));
+    CHECK(is_ipv6_address("fe80::1%en0"));
+    const auto zoned = parse_socket_endpoint("[fe80::1%en0]:9000");
+    REQUIRE(zoned.ok());
+    CHECK(zoned.value().ipv6);
+    CHECK(zoned.value().port == 9000U);
 }
 
 }

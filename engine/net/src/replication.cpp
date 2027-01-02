@@ -69,14 +69,22 @@ interpolate_frames(const TimestampedSnapshot& a, const TimestampedSnapshot& b, d
 }
 
 SpatialInterestGrid::SpatialInterestGrid(float cell_size) noexcept
-    : cell_size_(cell_size > 1e-3F ? cell_size : 32.0F) {}
+    : cell_size_((std::isfinite(cell_size) && cell_size > 1e-3F) ? cell_size : 32.0F) {}
 
 SpatialInterestGrid::CellCoord SpatialInterestGrid::cell_for(Vec3 position) const noexcept {
-    return {
-        static_cast<std::int32_t>(std::floor(position.x / cell_size_)),
-        static_cast<std::int32_t>(std::floor(position.y / cell_size_)),
-        static_cast<std::int32_t>(std::floor(position.z / cell_size_)),
+    constexpr double kMinCoord = -1000000000.0;
+    constexpr double kMaxCoord = 1000000000.0;
+    auto axis_cell = [&](float coord) noexcept -> std::int32_t {
+        if (!std::isfinite(coord)) {
+            return 0;
+        }
+        const double scaled = std::floor(static_cast<double>(coord) / static_cast<double>(cell_size_));
+        if (!std::isfinite(scaled)) {
+            return 0;
+        }
+        return static_cast<std::int32_t>(std::clamp(scaled, kMinCoord, kMaxCoord));
     };
+    return {axis_cell(position.x), axis_cell(position.y), axis_cell(position.z)};
 }
 
 void SpatialInterestGrid::upsert_entity(std::uint32_t entity_id, Vec3 position,
@@ -125,7 +133,8 @@ void SpatialInterestGrid::remove_entity(std::uint32_t entity_id) {
 }
 
 void SpatialInterestGrid::set_peer_view(int peer_id, Vec3 position, float radius) {
-    peers_[peer_id] = PeerView{position, std::max(radius, 0.0F)};
+    const float safe_radius = (std::isfinite(radius) && radius > 0.0F) ? radius : 0.0F;
+    peers_[peer_id] = PeerView{position, safe_radius};
 }
 
 void SpatialInterestGrid::remove_peer(int peer_id) {
@@ -138,29 +147,56 @@ std::vector<std::uint32_t> SpatialInterestGrid::relevant_entities(int peer_id) c
         return {};
     }
     const PeerView& view = pit->second;
-    const float r2 = view.radius * view.radius;
+    const double r2 = static_cast<double>(view.radius) * static_cast<double>(view.radius);
     std::set<std::uint32_t> unique(always_relevant_.begin(), always_relevant_.end());
+
+    const auto in_radius = [&](const Vec3& p) noexcept -> bool {
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
+            !std::isfinite(view.position.x) || !std::isfinite(view.position.y) ||
+            !std::isfinite(view.position.z)) {
+            return false;
+        }
+        const double dx = static_cast<double>(p.x) - static_cast<double>(view.position.x);
+        const double dy = static_cast<double>(p.y) - static_cast<double>(view.position.y);
+        const double dz = static_cast<double>(p.z) - static_cast<double>(view.position.z);
+        return (dx * dx + dy * dy + dz * dz) <= r2;
+    };
 
     const CellCoord lo = cell_for({view.position.x - view.radius, view.position.y - view.radius,
                                    view.position.z - view.radius});
     const CellCoord hi = cell_for({view.position.x + view.radius, view.position.y + view.radius,
                                    view.position.z + view.radius});
-    for (std::int32_t z = lo.z; z <= hi.z; ++z) {
-        for (std::int32_t y = lo.y; y <= hi.y; ++y) {
-            for (std::int32_t x = lo.x; x <= hi.x; ++x) {
-                const auto cit = cells_.find({x, y, z});
+    const std::int64_t dx_cells = static_cast<std::int64_t>(hi.x) - static_cast<std::int64_t>(lo.x) + 1;
+    const std::int64_t dy_cells = static_cast<std::int64_t>(hi.y) - static_cast<std::int64_t>(lo.y) + 1;
+    const std::int64_t dz_cells = static_cast<std::int64_t>(hi.z) - static_cast<std::int64_t>(lo.z) + 1;
+    const bool box_small = dx_cells > 0 && dy_cells > 0 && dz_cells > 0 && dx_cells <= 256 &&
+                           dy_cells <= 256 && dz_cells <= 256 &&
+                           static_cast<std::uint64_t>(dx_cells) *
+                                   static_cast<std::uint64_t>(dy_cells) *
+                                   static_cast<std::uint64_t>(dz_cells) <=
+                               std::max<std::uint64_t>(entities_.size(), 64U);
+
+    if (!box_small) {
+        for (const auto& [eid, info] : entities_) {
+            if (in_radius(info.position)) {
+                unique.insert(eid);
+            }
+        }
+        return {unique.begin(), unique.end()};
+    }
+
+    for (std::int64_t z = lo.z; z <= hi.z; ++z) {
+        for (std::int64_t y = lo.y; y <= hi.y; ++y) {
+            for (std::int64_t x = lo.x; x <= hi.x; ++x) {
+                const auto cit = cells_.find(
+                    {static_cast<std::int32_t>(x), static_cast<std::int32_t>(y),
+                     static_cast<std::int32_t>(z)});
                 if (cit == cells_.end()) {
                     continue;
                 }
                 for (const std::uint32_t eid : cit->second) {
                     const auto eit = entities_.find(eid);
-                    if (eit == entities_.end()) {
-                        continue;
-                    }
-                    const float dx = eit->second.position.x - view.position.x;
-                    const float dy = eit->second.position.y - view.position.y;
-                    const float dz = eit->second.position.z - view.position.z;
-                    if (dx * dx + dy * dy + dz * dz <= r2) {
+                    if (eit != entities_.end() && in_radius(eit->second.position)) {
                         unique.insert(eid);
                     }
                 }
@@ -177,7 +213,8 @@ void BandwidthBudgeter::set_peer_budget(int peer_id, std::size_t bytes_per_tick)
 void BandwidthBudgeter::mark_dirty(int peer_id, std::uint32_t entity_id, float base_priority,
                                    std::size_t estimated_bytes) {
     Entry& entry = peers_[peer_id].entries[entity_id];
-    entry.base_priority = std::max(base_priority, 0.01F);
+    entry.base_priority = (std::isfinite(base_priority) && base_priority > 0.01F) ? base_priority
+                                                                                  : 0.01F;
     entry.estimated_bytes = std::max<std::size_t>(estimated_bytes, 1U);
     entry.dirty = true;
 }
@@ -212,13 +249,14 @@ std::vector<std::uint32_t> BandwidthBudgeter::select_for_tick(int peer_id) {
     for (const auto& [eid, prio] : candidates) {
         (void)prio;
         Entry& entry = state.entries[eid];
-        if (used + entry.estimated_bytes <= state.budget_bytes || chosen.empty()) {
-            if (used + entry.estimated_bytes <= state.budget_bytes) {
-                used += entry.estimated_bytes;
-                chosen.push_back(eid);
-                entry.dirty = false;
-                entry.accumulated_priority = 0.0F;
-            }
+        const bool fits = used <= state.budget_bytes &&
+                          entry.estimated_bytes <= (state.budget_bytes - used);
+        const bool allow_oversized_first = chosen.empty() && state.budget_bytes > 0U;
+        if (fits || allow_oversized_first) {
+            used = fits ? (used + entry.estimated_bytes) : state.budget_bytes;
+            chosen.push_back(eid);
+            entry.dirty = false;
+            entry.accumulated_priority = 0.0F;
         }
     }
     return chosen;
@@ -229,6 +267,9 @@ LagCompensationHistory::LagCompensationHistory(std::size_t max_frames) noexcept
 
 void LagCompensationHistory::record(double time_sec,
                                     const std::map<std::uint32_t, NetEntityState>& entities) {
+    if (!std::isfinite(time_sec)) {
+        return;
+    }
     if (!frames_.empty() && time_sec < frames_.back().time_sec) {
         return;
     }
@@ -243,7 +284,7 @@ LagCompensationHistory::sample_at(double target_time_sec) const {
     if (frames_.empty()) {
         return {};
     }
-    if (target_time_sec <= frames_.front().time_sec) {
+    if (!std::isfinite(target_time_sec) || target_time_sec <= frames_.front().time_sec) {
         return frames_.front().entities;
     }
     if (target_time_sec >= frames_.back().time_sec) {
@@ -259,11 +300,19 @@ LagCompensationHistory::sample_at(double target_time_sec) const {
 
 EntityInterpolator::EntityInterpolator(double interpolation_delay_sec,
                                        double max_extrapolation_sec) noexcept
-    : delay_sec_(std::max(interpolation_delay_sec, 0.0)),
-      max_extrapolation_sec_(std::max(max_extrapolation_sec, 0.0)) {}
+    : delay_sec_((std::isfinite(interpolation_delay_sec) && interpolation_delay_sec > 0.0)
+                     ? interpolation_delay_sec
+                     : 0.0),
+      max_extrapolation_sec_(
+          (std::isfinite(max_extrapolation_sec) && max_extrapolation_sec > 0.0)
+              ? max_extrapolation_sec
+              : 0.0) {}
 
 void EntityInterpolator::push_snapshot(double time_sec,
                                        const std::map<std::uint32_t, NetEntityState>& entities) {
+    if (!std::isfinite(time_sec)) {
+        return;
+    }
     if (!frames_.empty() && time_sec <= frames_.back().time_sec) {
         return;
     }
@@ -276,6 +325,9 @@ void EntityInterpolator::push_snapshot(double time_sec,
 std::map<std::uint32_t, NetEntityState> EntityInterpolator::sample(double render_time_sec) const {
     if (frames_.empty()) {
         return {};
+    }
+    if (!std::isfinite(render_time_sec)) {
+        return frames_.back().entities;
     }
     const double eval_time = render_time_sec - delay_sec_;
     if (eval_time <= frames_.front().time_sec) {
@@ -311,7 +363,9 @@ NetEntityState ClientPredictor::push_and_predict(const PredictedInput& input, co
     while (unacked_.size() > max_unacked_) {
         unacked_.pop_front();
     }
-    state_ = step(state_, input);
+    if (step) {
+        state_ = step(state_, input);
+    }
     return state_;
 }
 
@@ -319,12 +373,15 @@ ReconciliationResult ClientPredictor::reconcile(std::uint32_t ack_sequence,
                                                 const NetEntityState& authoritative_state,
                                                 const StepFn& step) {
     const Vec3 before_pos = state_.position;
-    while (!unacked_.empty() && unacked_.front().sequence <= ack_sequence) {
+    while (!unacked_.empty() &&
+           static_cast<std::uint32_t>(ack_sequence - unacked_.front().sequence) < 0x80000000U) {
         unacked_.pop_front();
     }
     NetEntityState replayed = authoritative_state;
-    for (const PredictedInput& input : unacked_) {
-        replayed = step(replayed, input);
+    if (step) {
+        for (const PredictedInput& input : unacked_) {
+            replayed = step(replayed, input);
+        }
     }
     const float dx = replayed.position.x - before_pos.x;
     const float dy = replayed.position.y - before_pos.y;

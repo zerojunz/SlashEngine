@@ -99,7 +99,7 @@ struct SnapshotQuantization {
     float position_epsilon = 0.001F;
     float velocity_epsilon = 0.005F;
     float scale_epsilon = 0.001F;
-    float rotation_epsilon = 0.0005F;
+    float rotation_epsilon = 1.0e-5F;
     float scalar_epsilon = 0.001F;
 };
 

@@ -308,6 +308,7 @@ void ENetPeer::disconnect_peer(int peer, bool force) {
         enet_peer_disconnect(found->second, 0);
     }
     s.flush();
+    s.pending_flush = false;
     if (force) {
         s.ids.erase(found->second);
         s.peers.erase(found);
@@ -421,6 +422,7 @@ void ENetPeer::close() {
         destroy_unused(packet.packet);
     }
     s.mode = State::Mode::None;
+    s.pending_flush = false;
     s.incoming.clear();
     s.peers.clear();
     s.ids.clear();
