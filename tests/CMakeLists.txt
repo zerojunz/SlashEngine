@@ -23,6 +23,7 @@ if(EMSCRIPTEN)
         test_pipeline_order_post.cpp
         test_post.cpp
         test_ray_tracing.cpp
+        test_rt_production.cpp
         test_reflection.cpp
         test_render.cpp
         test_sdfgi.cpp
@@ -269,6 +270,7 @@ add_executable(slash_tests
     test_ragdoll_profiles.cpp
     test_ray_records.cpp
     test_ray_tracing.cpp
+    test_rt_production.cpp
     test_sdfgi.cpp
     test_reflect.cpp
     test_reference.cpp
