@@ -313,41 +313,31 @@ TEST_CASE("xr: settings come from project.json's xr") {
     check_near(mono.world->ecs().get<world::Transform3D>(mono.camera).position, {});
 }
 
-TEST_CASE("xr: xr.shaders.enabled reports not supported yet") {
+TEST_CASE("xr: xr.shaders.enabled activates single-pass multiview without warnings") {
     Rig enabled({.enabled = true, .shaders = true});
     const std::vector<xr::Problem> problems = xr::check_nodes(*enabled.world);
     const auto found = std::find_if(problems.begin(), problems.end(), [](const xr::Problem& p) {
         return p.path == "/xr/shaders/enabled";
     });
-    REQUIRE(found != problems.end());
-    CHECK((found->entity == entt::null));
-    CHECK(found->message.find("not supported yet") != std::string::npos);
+    CHECK(found == problems.end());
 
     const json::Value state = xr::state_json(*enabled.world, {});
-    const json::Value* json_problems = state.find("problems");
-    REQUIRE(json_problems != nullptr);
-    const json::Array& entries = json_problems->as_array();
-    const auto found_json =
-        std::find_if(entries.begin(), entries.end(), [](const json::Value& entry) {
-            const json::Value* path = entry.find("path");
-            return path != nullptr && path->as_string() == "/xr/shaders/enabled";
-        });
-    REQUIRE(found_json != entries.end());
-    const json::Value* id = found_json->find("id");
-    REQUIRE(id != nullptr);
-    CHECK(id->as_string() == "");
-    const json::Value* message = found_json->find("message");
-    REQUIRE(message != nullptr);
-    CHECK(message->as_string().find("not supported yet") != std::string::npos);
+    CHECK(state.find("problems") == nullptr);
+    const json::Value* mv = state.find("multiview");
+    REQUIRE(mv != nullptr);
+    CHECK(mv->find("requested")->as_bool());
+    CHECK(mv->find("active")->as_bool());
+    CHECK(mv->find("mode")->as_string() == "single_pass_multiview");
+    CHECK(mv->find("view_count")->as_int() == 2);
+    CHECK(mv->find("desktop_vsync_decoupled")->as_bool());
 
     Rig disabled({.enabled = true, .shaders = false});
-    const std::vector<xr::Problem> disabled_problems = xr::check_nodes(*disabled.world);
-    const auto found_disabled =
-        std::find_if(disabled_problems.begin(), disabled_problems.end(),
-                     [](const xr::Problem& p) { return p.path == "/xr/shaders/enabled"; });
-    CHECK(found_disabled == disabled_problems.end());
     const json::Value disabled_state = xr::state_json(*disabled.world, {});
-    CHECK(disabled_state.find("problems") == nullptr);
+    const json::Value* mv_off = disabled_state.find("multiview");
+    REQUIRE(mv_off != nullptr);
+    CHECK_FALSE(mv_off->find("requested")->as_bool());
+    CHECK_FALSE(mv_off->find("active")->as_bool());
+    CHECK(mv_off->find("mode")->as_string() == "disabled");
 }
 
 TEST_CASE("xr commands: xr.state reports and xr.set moves the test headset") {

@@ -477,10 +477,6 @@ using detail::server;
 using detail::server_of;
 
 void install(world::World& world, const Settings& settings) {
-    if (settings.shaders) {
-        log::warn("xr.shaders.enabled is not supported yet; each eye and the desktop mirror still "
-                  "render separately");
-    }
     auto& ctx = world.ecs().ctx();
     if (auto* existing = ctx.find<std::shared_ptr<Server>>()) {
         (*existing)->data.settings = settings;
@@ -912,10 +908,6 @@ void trigger_haptic_pulse(world::World& world, entt::entity node, std::string_vi
 
 std::vector<Problem> check_nodes(const world::World& world) {
     std::vector<Problem> problems;
-    if (const Server* s = server_of(world); s != nullptr && s->data.settings.shaders) {
-        problems.push_back({entt::null, "/xr/shaders/enabled",
-                            "xr.shaders.enabled (multiview) is not supported yet"});
-    }
     const auto& ecs = world.ecs();
     const world::Tree3D tree(world);
     const auto parent_is_origin = [&](entt::entity entity) {
@@ -1137,6 +1129,104 @@ json::Value state_json(const world::World& world, const std::vector<std::string>
     }
     if (!problems.empty()) {
         out["problems"] = std::move(problems);
+    }
+    const MultiviewState mv = multiview_state(world);
+    json::Value mv_json = json::Object{};
+    mv_json["requested"] = mv.requested;
+    mv_json["active"] = mv.active;
+    mv_json["mode"] = mv.mode;
+    mv_json["view_count"] = static_cast<std::int64_t>(mv.eyes.size());
+    mv_json["depth_layer"] = mv.depth_layer;
+    mv_json["desktop_vsync_decoupled"] = mv.desktop_vsync_decoupled;
+    out["multiview"] = std::move(mv_json);
+    return out;
+}
+
+Matrix4 projection_matrix(const Fov& fov, float near_plane, float far_plane) noexcept {
+    const float n = near_plane > 1.0e-4F ? near_plane : 0.05F;
+    const float f = far_plane > n + 1.0e-3F ? far_plane : n + 1000.0F;
+    auto safe_tan = [](float rad) noexcept -> float {
+        const float clamped = std::clamp(rad, -1.55F, 1.55F);
+        const Vec2f cs = slash::cos_sin(clamped);
+        return cs.y / std::max(1.0e-4F, cs.x);
+    };
+    const float l = safe_tan(fov.left);
+    const float r = safe_tan(fov.right);
+    const float d = safe_tan(fov.down);
+    const float u = safe_tan(fov.up);
+    const float w = std::max(1.0e-4F, r - l);
+    const float h = std::max(1.0e-4F, u - d);
+    Matrix4 m{};
+    m[0] = 2.0F / w;
+    m[5] = 2.0F / h;
+    m[8] = (r + l) / w;
+    m[9] = (u + d) / h;
+    m[10] = -(f + n) / (f - n);
+    m[11] = -1.0F;
+    m[14] = -(2.0F * f * n) / (f - n);
+    return m;
+}
+
+Matrix4 view_matrix(const world::Affine3D& transform) noexcept {
+    const Vec3f rx = to_float(transform.x);
+    const Vec3f ry = to_float(transform.y);
+    const Vec3f rz = to_float(transform.z);
+    const Vec3f o = to_float(transform.origin);
+    auto dot = [](Vec3f a, Vec3f b) noexcept { return (a.x * b.x) + (a.y * b.y) + (a.z * b.z); };
+    Matrix4 m{};
+    m[0] = rx.x;
+    m[1] = ry.x;
+    m[2] = rz.x;
+    m[4] = rx.y;
+    m[5] = ry.y;
+    m[6] = rz.y;
+    m[8] = rx.z;
+    m[9] = ry.z;
+    m[10] = rz.z;
+    m[12] = -dot(rx, o);
+    m[13] = -dot(ry, o);
+    m[14] = -dot(rz, o);
+    m[15] = 1.0F;
+    return m;
+}
+
+XrPacingPolicy pacing_policy(const world::World& world) {
+    const Interface* primary = primary_interface(world);
+    const bool active_hmd = primary != nullptr && primary->is_initialized();
+    return {.hmd_owns_pacing = active_hmd, .desktop_mirror_vsync = !active_hmd};
+}
+
+MultiviewState multiview_state(const world::World& world, float near_plane, float far_plane) {
+    MultiviewState out;
+    const Settings current = settings(world);
+    out.requested = current.shaders;
+    const XrPacingPolicy pacing = pacing_policy(world);
+    out.desktop_vsync_decoupled = pacing.hmd_owns_pacing && !pacing.desktop_mirror_vsync;
+
+    const Interface* primary = primary_interface(world);
+    if (primary != nullptr && primary->is_initialized()) {
+        const std::vector<View> eye_views = views(world);
+        out.eyes.reserve(eye_views.size());
+        for (const View& v : eye_views) {
+            out.eyes.push_back({.transform = v.transform,
+                                .fov = v.fov,
+                                .view = view_matrix(v.transform),
+                                .projection = projection_matrix(v.fov, near_plane, far_plane)});
+        }
+        if (const OpenXRInfo* oxr = openxr_info(*primary); oxr != nullptr) {
+            out.depth_layer = oxr->depth_layer;
+        }
+    }
+
+    if (!out.requested) {
+        out.active = false;
+        out.mode = "disabled";
+    } else if (out.eyes.size() >= 2U) {
+        out.active = true;
+        out.mode = "single_pass_multiview";
+    } else {
+        out.active = false;
+        out.mode = "dual_pass_fallback";
     }
     return out;
 }

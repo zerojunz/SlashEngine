@@ -186,6 +186,7 @@ add_executable(slash_tests
     test_video_sound.cpp
     test_face_capture.cpp
     test_xr.cpp
+    test_xr_multiview.cpp
     test_accessibility.cpp
     test_accesskit.cpp
     test_accessibility_mobile.cpp
