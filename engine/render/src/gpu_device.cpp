@@ -638,11 +638,13 @@ public:
                 SDL_ReleaseGPUSampler(device_, sampler);
             }
         }
-        for (const Pipeline& pipeline : pipelines_) {
-            SDL_ReleaseGPUGraphicsPipeline(device_, pipeline.pipeline);
+        for (const auto& [key, pipeline] : pipelines_) {
+            (void)key;
+            SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
         }
-        for (const MeshPipeline& pipeline : mesh_pipelines_) {
-            SDL_ReleaseGPUGraphicsPipeline(device_, pipeline.pipeline);
+        for (const auto& [key, pipeline] : mesh_pipelines_) {
+            (void)key;
+            SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
         }
         for (const auto& [id, mesh] : meshes_) {
             release_mesh(mesh);
@@ -666,8 +668,9 @@ public:
                 SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
             }
         }
-        for (const GameShadowPipeline& made : game_shadow_pipelines_) {
-            SDL_ReleaseGPUGraphicsPipeline(device_, made.pipeline);
+        for (const auto& [key, pipeline] : game_shadow_pipelines_) {
+            (void)key;
+            SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
         }
         for (SDL_GPUComputePipeline* pipeline : compute_pipelines_) {
             if (pipeline != nullptr) {
@@ -1701,25 +1704,25 @@ public:
         const auto release = [&](SDL_GPUGraphicsPipeline* pipeline) {
             SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
         };
-        std::erase_if(pipelines_, [&](const Pipeline& pipeline) {
-            if (pipeline.game != shader) {
+        std::erase_if(pipelines_, [&](const auto& entry) {
+            if (entry.first.game != shader) {
                 return false;
             }
-            release(pipeline.pipeline);
+            release(entry.second);
             return true;
         });
-        std::erase_if(mesh_pipelines_, [&](const MeshPipeline& pipeline) {
-            if (pipeline.game != shader) {
+        std::erase_if(mesh_pipelines_, [&](const auto& entry) {
+            if (entry.first.game != shader) {
                 return false;
             }
-            release(pipeline.pipeline);
+            release(entry.second);
             return true;
         });
-        std::erase_if(game_shadow_pipelines_, [&](const GameShadowPipeline& pipeline) {
-            if (pipeline.game != shader) {
+        std::erase_if(game_shadow_pipelines_, [&](const auto& entry) {
+            if (entry.first.game != shader) {
                 return false;
             }
-            release(pipeline.pipeline);
+            release(entry.second);
             return true;
         });
         for (const auto& [key, pipeline] : it->second.effect_pipelines) {
@@ -5376,12 +5379,25 @@ private:
         bool particles = false;
     };
 
-    struct Pipeline {
+    struct PipelineKey2D {
         SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;
         ShaderKind kind = ShaderKind::Sprite;
         BlendMode blend = BlendMode::Mix;
         ShaderId game = ShaderId::None;
-        SDL_GPUGraphicsPipeline* pipeline = nullptr;
+        bool operator==(const PipelineKey2D&) const = default;
+    };
+
+    struct PipelineKey2DHash {
+        std::size_t operator()(const PipelineKey2D& k) const noexcept {
+            auto h = static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.format));
+            auto mix = [&h](std::uint64_t v) noexcept {
+                h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6U) + (h >> 2U);
+            };
+            mix(static_cast<std::uint64_t>(k.kind));
+            mix(static_cast<std::uint64_t>(k.blend));
+            mix(static_cast<std::uint64_t>(k.game));
+            return std::hash<std::uint64_t>{}(h);
+        }
     };
 
     struct Mesh {
@@ -5715,7 +5731,7 @@ private:
 
     enum class MeshPass : std::uint8_t { Color, Normal, Motion };
 
-    struct MeshPipeline {
+    struct MeshPipelineKey {
         SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;
         CullMode cull = CullMode::Back;
         bool blended = false;
@@ -5727,7 +5743,28 @@ private:
         bool depth_write = true;
         DepthCompare depth_compare = DepthCompare::Greater;
         bool has_depth = true;
-        SDL_GPUGraphicsPipeline* pipeline = nullptr;
+        bool operator==(const MeshPipelineKey&) const = default;
+    };
+
+    struct MeshPipelineKeyHash {
+        std::size_t operator()(const MeshPipelineKey& k) const noexcept {
+            const auto mix = [](std::size_t seed, std::size_t v) noexcept {
+                return seed ^ (v + 0x9e3779b97f4a7c15ULL + (seed << 6U) + (seed >> 2U));
+            };
+            std::size_t h = std::hash<int>{}(static_cast<int>(k.format));
+            const std::uint64_t flags = (static_cast<std::uint64_t>(k.cull)) |
+                                        (static_cast<std::uint64_t>(k.blend) << 4U) |
+                                        (static_cast<std::uint64_t>(k.pass) << 8U) |
+                                        (static_cast<std::uint64_t>(k.depth_compare) << 12U) |
+                                        (static_cast<std::uint64_t>(k.blended) << 16U) |
+                                        (static_cast<std::uint64_t>(k.clustered) << 17U) |
+                                        (static_cast<std::uint64_t>(k.depth_test) << 18U) |
+                                        (static_cast<std::uint64_t>(k.depth_write) << 19U) |
+                                        (static_cast<std::uint64_t>(k.has_depth) << 20U);
+            h = mix(h, std::hash<std::uint64_t>{}(flags));
+            h = mix(h, std::hash<std::uint64_t>{}(static_cast<std::uint64_t>(k.game)));
+            return h;
+        }
     };
 
     struct MeshPassOverrideInstance {
@@ -6801,14 +6838,19 @@ private:
         const bool test_depth = has_depth && depth_test;
         const DepthCompare effective_compare =
             test_depth ? detail::reverse_z_depth_compare(depth_compare) : DepthCompare::Always;
-        for (const MeshPipeline& made : mesh_pipelines_) {
-            if (made.format == format && made.cull == material.cull && made.blended == blended &&
-                made.blend == blend && made.clustered == clustered &&
-                made.game == material.shader && made.pass == MeshPass::Color &&
-                made.depth_test == test_depth && made.depth_write == write_depth &&
-                made.depth_compare == effective_compare && made.has_depth == has_depth) {
-                return made.pipeline;
-            }
+        const MeshPipelineKey key{.format = format,
+                                  .cull = material.cull,
+                                  .blended = blended,
+                                  .blend = blend,
+                                  .clustered = clustered,
+                                  .game = material.shader,
+                                  .pass = MeshPass::Color,
+                                  .depth_test = test_depth,
+                                  .depth_write = write_depth,
+                                  .depth_compare = effective_compare,
+                                  .has_depth = has_depth};
+        if (const auto it = mesh_pipelines_.find(key); it != mesh_pipelines_.end()) {
+            return it->second;
         }
         if (auto made = make_mesh_shaders(); !made) {
             return made.error();
@@ -6868,17 +6910,7 @@ private:
         if (pipeline == nullptr) {
             return sdl_error("creating the 3D pipeline failed");
         }
-        mesh_pipelines_.push_back({.format = format,
-                                   .cull = material.cull,
-                                   .blended = blended,
-                                   .blend = blend,
-                                   .clustered = clustered,
-                                   .game = material.shader,
-                                   .depth_test = test_depth,
-                                   .depth_write = write_depth,
-                                   .depth_compare = effective_compare,
-                                   .has_depth = has_depth,
-                                   .pipeline = pipeline});
+        mesh_pipelines_.emplace(key, pipeline);
         note_pipeline({.pass = "mesh",
                        .target = std::string(format_key(format)),
                        .shader = shader_key(material.shader),
@@ -6956,12 +6988,9 @@ private:
     }
 
     SDL_GPUGraphicsPipeline* game_prepass(ShaderId game, CullMode cull, MeshPass pass) const {
-        for (const MeshPipeline& made : mesh_pipelines_) {
-            if (made.game == game && made.cull == cull && made.pass == pass) {
-                return made.pipeline;
-            }
-        }
-        return nullptr;
+        const MeshPipelineKey key{.cull = cull, .game = game, .pass = pass};
+        const auto it = mesh_pipelines_.find(key);
+        return it != mesh_pipelines_.end() ? it->second : nullptr;
     }
 
     void keep_prepass(SDL_GPUGraphicsPipeline* pipeline, CullMode cull, ShaderId game,
@@ -6970,8 +6999,8 @@ private:
                        .shader = shader_key(game),
                        .cull = cull});
         if (game != ShaderId::None) {
-            mesh_pipelines_.push_back(
-                {.cull = cull, .game = game, .pass = pass, .pipeline = pipeline});
+            mesh_pipelines_.emplace(MeshPipelineKey{.cull = cull, .game = game, .pass = pass},
+                                    pipeline);
         } else if (pass == MeshPass::Normal) {
             normal_pipelines_.at(static_cast<std::size_t>(cull)) = pipeline;
         } else {
@@ -7240,10 +7269,10 @@ private:
         }
         constexpr std::array kCullModes{CullMode::Back, CullMode::Front, CullMode::Disabled};
         for (std::size_t i = 0; i < out.size(); ++i) {
-            for (const GameShadowPipeline& made : game_shadow_pipelines_) {
-                if (made.game == shader && made.cull == kCullModes.at(i)) {
-                    out.at(i) = made.pipeline;
-                }
+            const GameShadowPipelineKey skey{.game = shader, .cull = kCullModes.at(i)};
+            if (const auto it = game_shadow_pipelines_.find(skey);
+                it != game_shadow_pipelines_.end()) {
+                out.at(i) = it->second;
             }
             if (out.at(i) != nullptr) {
                 continue;
@@ -7252,8 +7281,7 @@ private:
             if (out.at(i) == nullptr) {
                 return sdl_error("creating a spatial shader's shadow pipeline failed");
             }
-            game_shadow_pipelines_.push_back(
-                {.game = shader, .cull = kCullModes.at(i), .pipeline = out.at(i)});
+            game_shadow_pipelines_.emplace(skey, out.at(i));
         }
         return out;
     }
@@ -16324,11 +16352,9 @@ private:
 
     Result<SDL_GPUGraphicsPipeline*> pipeline_for(SDL_GPUTextureFormat format, ShaderKind kind,
                                                   BlendMode blend, ShaderId game = ShaderId::None) {
-        for (const Pipeline& made : pipelines_) {
-            if (made.format == format && made.kind == kind && made.blend == blend &&
-                made.game == game) {
-                return made.pipeline;
-            }
+        const PipelineKey2D key{.format = format, .kind = kind, .blend = blend, .game = game};
+        if (const auto it = pipelines_.find(key); it != pipelines_.end()) {
+            return it->second;
         }
         if (game == ShaderId::None) {
             if (auto made = make_shaders(kind); !made) {
@@ -16380,8 +16406,7 @@ private:
         if (pipeline == nullptr) {
             return sdl_error("creating the 2D pipeline failed");
         }
-        pipelines_.push_back(
-            {.format = format, .kind = kind, .blend = blend, .game = game, .pipeline = pipeline});
+        pipelines_.emplace(key, pipeline);
         note_pipeline({.pass = "canvas",
                        .target = std::string(format_key(format)),
                        .shader = shader_key(game),
@@ -16872,7 +16897,7 @@ private:
     bool owns_video_;
     Backend backend_;
     std::array<SDL_GPUShader*, 4> shaders_{};
-    std::vector<Pipeline> pipelines_;
+    std::unordered_map<PipelineKey2D, SDL_GPUGraphicsPipeline*, PipelineKey2DHash> pipelines_;
     mutable std::map<SamplerKey, SDL_GPUSampler*> samplers_;
     SDL_GPUTexture* white_ = nullptr;
     [[nodiscard]] bool supports_format(TextureFormat format, bool srgb) const {
@@ -16945,7 +16970,8 @@ private:
     std::uint32_t next_mesh_ = 1;
     std::array<SDL_GPUShader*, 2> mesh_shaders_{};
     SDL_GPUShader* clustered_shader_ = nullptr;
-    std::vector<MeshPipeline> mesh_pipelines_;
+    std::unordered_map<MeshPipelineKey, SDL_GPUGraphicsPipeline*, MeshPipelineKeyHash>
+        mesh_pipelines_;
     LightClusters clusters_;
     StorageBuffer cluster_lights_;
     StorageBuffer fog_items_;
@@ -17003,12 +17029,20 @@ private:
     SDL_GPUShader* shadow_instanced_vertex_ = nullptr;
     std::array<SDL_GPUGraphicsPipeline*, 3> shadow_pipelines_{};
     std::array<SDL_GPUGraphicsPipeline*, 3> shadow_instanced_pipelines_{};
-    struct GameShadowPipeline {
+    struct GameShadowPipelineKey {
         ShaderId game = ShaderId::None;
         CullMode cull = CullMode::Back;
-        SDL_GPUGraphicsPipeline* pipeline = nullptr;
+        bool operator==(const GameShadowPipelineKey&) const = default;
     };
-    std::vector<GameShadowPipeline> game_shadow_pipelines_;
+    struct GameShadowPipelineKeyHash {
+        std::size_t operator()(const GameShadowPipelineKey& k) const noexcept {
+            auto h = static_cast<std::uint64_t>(k.game);
+            h ^= static_cast<std::uint64_t>(k.cull) + 0x9e3779b97f4a7c15ULL + (h << 6U) + (h >> 2U);
+            return std::hash<std::uint64_t>{}(h);
+        }
+    };
+    std::unordered_map<GameShadowPipelineKey, SDL_GPUGraphicsPipeline*, GameShadowPipelineKeyHash>
+        game_shadow_pipelines_;
     std::array<SDL_GPUShader*, 2> post_shaders_{};
     std::array<SDL_GPUShader*, 5> sky_shaders_{};
     std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> post_pipelines_;
