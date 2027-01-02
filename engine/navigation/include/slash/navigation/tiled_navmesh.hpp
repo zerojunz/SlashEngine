@@ -22,7 +22,7 @@ struct NavTileCoord {
 
 struct NavTileCoordHash {
     std::size_t operator()(const NavTileCoord& c) const noexcept {
-        std::uint64_t h = static_cast<std::uint64_t>(static_cast<std::uint32_t>(c.x));
+        auto h = static_cast<std::uint64_t>(static_cast<std::uint32_t>(c.x));
         h = (h * 0x9E3779B97F4A7C15ULL) ^
             static_cast<std::uint64_t>(static_cast<std::uint32_t>(c.y));
         h = (h * 0x9E3779B97F4A7C15ULL) ^

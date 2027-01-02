@@ -1164,7 +1164,7 @@ void NavCrowd::step(float dt_seconds, jobs::Pool* pool) {
         }
 
         const float speed = std::min(a.params.max_speed, dist / std::max(dt_seconds, 0.05F));
-        Vec3 pref{to_goal.x / dist * speed, 0.0F, to_goal.z / dist * speed};
+        const Vec3 pref{to_goal.x / dist * speed, 0.0F, to_goal.z / dist * speed};
 
         Vec3 avoid{0.0F, 0.0F, 0.0F};
         for (std::size_t j = 0U; j < count; ++j) {
