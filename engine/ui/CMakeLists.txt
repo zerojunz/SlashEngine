@@ -5,12 +5,15 @@ add_library(slash_ui
     src/icons.cpp
     src/layout.cpp
     src/line_edit.cpp
+    src/rich_text.cpp
+    src/scaling.cpp
     src/style.cpp
     src/syntax_highlighter.cpp
     src/text_edit.cpp
     src/text_editor.cpp
     src/theme.cpp
-    src/ui.cpp)
+    src/ui.cpp
+    src/virtual_views.cpp)
 add_library(slash::ui ALIAS slash_ui)
 
 target_include_directories(slash_ui PUBLIC include)

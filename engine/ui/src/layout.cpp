@@ -165,7 +165,7 @@ public:
 
 private:
     template <typename T, typename Overrides, typename Default>
-    T find(std::map<std::string, T, std::less<>> ThemeItems::*member, const std::string& name,
+    T find(std::map<std::string, T, std::less<>> ThemeItems::* member, const std::string& name,
            const Overrides& overrides, Default theme_default, T fallback, std::string* from) const {
         if (const auto found = overrides.find(name); found != overrides.end()) {
             if (from != nullptr) {
@@ -4106,7 +4106,13 @@ void build(Builder& builder, const std::vector<entt::entity>& controls) {
 
 Layout layout(const world::World& world, text::Fonts& fonts, Vec2 viewport) {
     Layout out;
-    out.viewport = viewport;
+    const Settings ui_settings = settings(world);
+    out.scaled_viewport = compute_scaled_viewport(viewport, ui_settings.scaling);
+    const Vec2 effective_viewport =
+        ui_settings.scaling.mode == StretchMode::Disabled && ui_settings.scaling.dpi_scale == 1.0F
+            ? viewport
+            : out.scaled_viewport.logical_size;
+    out.viewport = effective_viewport;
     Builder builder(world, fonts, out);
     const std::optional<Drag> dragging = drag(world);
     if (dragging) {
@@ -4114,7 +4120,7 @@ Layout layout(const world::World& world, text::Fonts& fonts, Vec2 viewport) {
         builder.preview_at = dragging->position;
     }
     const world::Tree2D tree(world);
-    const world::Canvases canvases = world::canvases(world, tree, viewport);
+    const world::Canvases canvases = world::canvases(world, tree, effective_viewport);
     out.canvases = canvases.all();
     builder.canvases = &canvases;
     build(builder, all_controls(world));

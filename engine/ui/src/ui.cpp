@@ -46,6 +46,7 @@ struct SettingsKey {
     double button_shortcut_feedback_highlight_time = 0.2;
     std::string accessibility_support;
     bool screen_reader_active = false;
+    CanvasScaling scaling;
     bool operator==(const SettingsKey&) const = default;
 };
 
@@ -173,7 +174,8 @@ bool settings_match(const Settings& settings, const SettingsKey& cached) {
            settings.button_shortcut_feedback_highlight_time ==
                cached.button_shortcut_feedback_highlight_time &&
            settings.accessibility_support == cached.accessibility_support &&
-           settings.screen_reader_active == cached.screen_reader_active;
+           settings.screen_reader_active == cached.screen_reader_active &&
+           settings.scaling == cached.scaling;
 }
 
 bool targets_match(const world::World& world,
@@ -405,6 +407,7 @@ LayoutKey make_layout_key(const world::World& world, const text::Fonts& fonts,
         .button_shortcut_feedback_highlight_time = settings.button_shortcut_feedback_highlight_time,
         .accessibility_support = settings.accessibility_support,
         .screen_reader_active = settings.screen_reader_active,
+        .scaling = settings.scaling,
     };
     if (const auto* targets = world.ecs().ctx().find<TargetSizes>(); targets != nullptr) {
         key.targets = targets->sizes;
@@ -808,6 +811,32 @@ void read_settings(const json::Value& gui, Settings& settings) {
     if (const json::Value* support = gui.find("accessibility_support");
         support != nullptr && support->is_string()) {
         settings.accessibility_support = support->as_string();
+    }
+    if (const json::Value* stretch_mode = gui.find("stretch_mode");
+        stretch_mode != nullptr && stretch_mode->is_string()) {
+        settings.scaling.mode = parse_stretch_mode(stretch_mode->as_string());
+    }
+    if (const json::Value* stretch_aspect = gui.find("stretch_aspect");
+        stretch_aspect != nullptr && stretch_aspect->is_string()) {
+        settings.scaling.aspect = parse_stretch_aspect(stretch_aspect->as_string());
+    }
+    if (const json::Value* design = gui.find("design_size");
+        design != nullptr && design->is_array() && design->size() == 2 &&
+        design->as_array()[0].is_number() && design->as_array()[1].is_number()) {
+        settings.scaling.design_size = {static_cast<float>(design->as_array()[0].as_double()),
+                                        static_cast<float>(design->as_array()[1].as_double())};
+    }
+    number("dpi_scale", 0.01, settings.scaling.dpi_scale);
+    if (const json::Value* safe = gui.find("safe_area"); safe != nullptr && safe->is_object()) {
+        const auto safe_num = [&](std::string_view key, float& out_val) {
+            if (const json::Value* v = safe->find(key); v != nullptr && v->is_number()) {
+                out_val = static_cast<float>(std::max(0.0, v->as_double()));
+            }
+        };
+        safe_num("top", settings.scaling.safe_area.top);
+        safe_num("bottom", settings.scaling.safe_area.bottom);
+        safe_num("left", settings.scaling.safe_area.left);
+        safe_num("right", settings.scaling.safe_area.right);
     }
 }
 
