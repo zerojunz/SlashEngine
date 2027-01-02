@@ -68,6 +68,7 @@ add_library(slash_render
     src/pipeline_order.cpp
     src/pipelines.cpp
     src/post.cpp
+    src/pso_cache.cpp
     src/ray_records.cpp
     src/ray_shadows.cpp
     src/restir.cpp
@@ -114,7 +115,7 @@ if(SLASH_BUILD_TESTS)
 endif()
 target_link_libraries(slash_render
     PUBLIC slash::core
-    PRIVATE slash_astcenc slash_bc7 slash_image_codecs SDL3::SDL3-static)
+    PRIVATE slash::platform slash_astcenc slash_bc7 slash_image_codecs SDL3::SDL3-static)
 slash_engine_target(slash_render)
 target_include_directories(slash_render SYSTEM PRIVATE ${SDL3_SOURCE_DIR}/src/video/khronos)
 target_include_directories(slash_render SYSTEM PRIVATE ${FastNoiseLite_SOURCE_DIR}/Cpp)

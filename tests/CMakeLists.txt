@@ -196,6 +196,7 @@ add_executable(slash_tests
     test_npc_stories.cpp
     test_perception.cpp
     test_pipelines.cpp
+    test_pso_cache.cpp
     test_prediction.cpp
     test_spline_mesh.cpp
     test_sound_graph.cpp
