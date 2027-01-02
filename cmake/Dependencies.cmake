@@ -869,6 +869,17 @@ endif()
 slash_add_dependency(bc7enc_rdo DOWNLOAD_ONLY TRUE)
 slash_add_dependency(astc-encoder DOWNLOAD_ONLY TRUE)
 
+slash_add_dependency(zstd DOWNLOAD_ONLY TRUE)
+if(zstd_ADDED)
+    file(GLOB _slash_zstd_sources ${zstd_SOURCE_DIR}/lib/common/*.c
+        ${zstd_SOURCE_DIR}/lib/compress/*.c
+        ${zstd_SOURCE_DIR}/lib/decompress/*.c)
+    list(FILTER _slash_zstd_sources EXCLUDE REGEX "zstdmt_compress\\.c$")
+    add_library(slash_zstd STATIC ${_slash_zstd_sources})
+    target_include_directories(slash_zstd SYSTEM PUBLIC ${zstd_SOURCE_DIR}/lib)
+    target_compile_definitions(slash_zstd PRIVATE ZSTD_DISABLE_ASM)
+endif()
+
 if((SLASH_BUILD_TOOLS OR SLASH_BUILD_TESTS) AND NOT EMSCRIPTEN)
     slash_add_dependency(libwebp
         SYSTEM TRUE
@@ -886,15 +897,6 @@ if((SLASH_BUILD_TOOLS OR SLASH_BUILD_TESTS) AND NOT EMSCRIPTEN)
             "WEBP_BUILD_EXTRAS OFF"
             "WEBP_BUILD_FUZZTEST OFF"
             "WEBP_USE_THREAD OFF")
-
-    slash_add_dependency(zstd DOWNLOAD_ONLY TRUE)
-    if(zstd_ADDED)
-        file(GLOB _slash_zstd_sources ${zstd_SOURCE_DIR}/lib/common/*.c
-            ${zstd_SOURCE_DIR}/lib/decompress/*.c)
-        add_library(slash_zstd STATIC ${_slash_zstd_sources})
-        target_include_directories(slash_zstd SYSTEM PUBLIC ${zstd_SOURCE_DIR}/lib)
-        target_compile_definitions(slash_zstd PRIVATE ZSTD_DISABLE_ASM ZSTD_MULTITHREAD=0)
-    endif()
 
     slash_add_dependency(tinyexr DOWNLOAD_ONLY TRUE)
     if(tinyexr_ADDED)

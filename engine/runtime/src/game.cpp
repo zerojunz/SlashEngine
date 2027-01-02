@@ -1,6 +1,7 @@
 #include "slash/runtime/game.hpp"
 
 #include "slash/animation/animation.hpp"
+#include "slash/asset/vfs.hpp"
 #include "slash/core/jobs.hpp"
 #include "slash/core/log.hpp"
 #include "slash/core/text.hpp"
@@ -288,7 +289,7 @@ Result<std::unique_ptr<Game>> Game::start(const GameOptions& options) {
 
 Game::Game(Project project, platform::Platform platform, const std::string& data_dir)
     : project_(std::move(project)), data_dir_(data_dir),
-      assets_(canvas::with_texture_forms(asset::folder_source(data_dir),
+      assets_(canvas::with_texture_forms(asset::Vfs::mount_data_directory(data_dir),
                                          [this](render::TextureFormat format) {
                                              return renderer_ != nullptr &&
                                                     renderer_->supports(format);
