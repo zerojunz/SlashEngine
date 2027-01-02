@@ -274,8 +274,8 @@ double burley_profile(double r, double d) {
     if (!(r > 0.0) || !(d > 0.0)) {
         return 0.0;
     }
-    const double e1 = static_cast<double>(slash::exp(static_cast<float>(-r / d)));
-    const double e3 = static_cast<double>(slash::exp(static_cast<float>(-r / (3.0 * d))));
+    const auto e1 = static_cast<double>(slash::exp(static_cast<float>(-r / d)));
+    const auto e3 = static_cast<double>(slash::exp(static_cast<float>(-r / (3.0 * d))));
     return (e1 + e3) / (8.0 * std::numbers::pi * d * r);
 }
 
@@ -283,8 +283,8 @@ double burley_cdf(double r, double d) {
     if (!(r > 0.0) || !(d > 0.0)) {
         return 0.0;
     }
-    const double e1 = static_cast<double>(slash::exp(static_cast<float>(-r / d)));
-    const double e3 = static_cast<double>(slash::exp(static_cast<float>(-r / (3.0 * d))));
+    const auto e1 = static_cast<double>(slash::exp(static_cast<float>(-r / d)));
+    const auto e3 = static_cast<double>(slash::exp(static_cast<float>(-r / (3.0 * d))));
     return std::clamp(1.0 - (0.25 * e1) - (0.75 * e3), 0.0, 1.0);
 }
 

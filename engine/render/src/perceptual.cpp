@@ -52,11 +52,12 @@ std::vector<double> gaussian_kernel(double sigma) {
         return {1.0};
     }
     const int rad = std::max(1, static_cast<int>(std::ceil(3.0 * sigma)));
-    std::vector<double> k(static_cast<std::size_t>((2 * rad) + 1), 0.0);
-    for (int i = -rad; i <= rad; ++i) {
+    const std::size_t len = (2U * static_cast<std::size_t>(rad)) + 1U;
+    std::vector<double> k(len, 0.0);
+    for (std::size_t idx = 0; idx < len; ++idx) {
+        const int i = static_cast<int>(idx) - rad;
         const double t = static_cast<double>(i) / sigma;
-        k[static_cast<std::size_t>(i + rad)] =
-            static_cast<double>(slash::exp(static_cast<float>(-0.5 * t * t)));
+        k[idx] = static_cast<double>(slash::exp(static_cast<float>(-0.5 * t * t)));
     }
     const double sum = ordered_sum(k);
     if (sum > 0.0) {
@@ -70,13 +71,15 @@ std::vector<double> gaussian_kernel(double sigma) {
 std::vector<double> gaussian_deriv1_kernel(double sigma) {
     const double s = std::max(0.5, sigma);
     const int rad = std::max(1, static_cast<int>(std::ceil(3.0 * s)));
-    std::vector<double> k(static_cast<std::size_t>((2 * rad) + 1), 0.0);
+    const std::size_t len = (2U * static_cast<std::size_t>(rad)) + 1U;
+    std::vector<double> k(len, 0.0);
     std::vector<double> pos;
-    for (int i = -rad; i <= rad; ++i) {
+    for (std::size_t idx = 0; idx < len; ++idx) {
+        const int i = static_cast<int>(idx) - rad;
         const double t = static_cast<double>(i) / s;
         const double v = -static_cast<double>(i) *
                          static_cast<double>(slash::exp(static_cast<float>(-0.5 * t * t)));
-        k[static_cast<std::size_t>(i + rad)] = v;
+        k[idx] = v;
         if (v > 0.0) {
             pos.push_back(v);
         }
@@ -93,10 +96,12 @@ std::vector<double> gaussian_deriv1_kernel(double sigma) {
 std::vector<double> gaussian_deriv2_kernel(double sigma) {
     const double s = std::max(0.5, sigma);
     const int rad = std::max(1, static_cast<int>(std::ceil(3.0 * s)));
-    std::vector<double> k(static_cast<std::size_t>((2 * rad) + 1), 0.0);
-    for (int i = -rad; i <= rad; ++i) {
+    const std::size_t len = (2U * static_cast<std::size_t>(rad)) + 1U;
+    std::vector<double> k(len, 0.0);
+    for (std::size_t idx = 0; idx < len; ++idx) {
+        const int i = static_cast<int>(idx) - rad;
         const double t = static_cast<double>(i) / s;
-        k[static_cast<std::size_t>(i + rad)] =
+        k[idx] =
             ((t * t) - 1.0) * static_cast<double>(slash::exp(static_cast<float>(-0.5 * t * t)));
     }
     const double mean = ordered_sum(k) / static_cast<double>(k.size());
@@ -271,7 +276,7 @@ double pixels_per_degree(int width_px, double sensor_width_mm, double focal_mm) 
     if (width_px <= 0 || !(sensor_width_mm > 0.0) || !(focal_mm > 0.0)) {
         return 0.0;
     }
-    const double half_fov = static_cast<double>(
+    const auto half_fov = static_cast<double>(
         slash::atan2(static_cast<float>(0.5 * sensor_width_mm), static_cast<float>(focal_mm)));
     const double fov_deg = (2.0 * half_fov) * (180.0 / std::numbers::pi);
     if (!(fov_deg > 0.0)) {
@@ -339,13 +344,13 @@ perceptual_difference(const Image& a, const Image& b, const Image& regions,
             const double db = ok_a[2] - ok_b[2];
             const double hyab = std::abs(ok_a[0] - ok_b[0]) + std::sqrt((da * da) + (db * db));
             const double raw_c = std::min(1.0, hyab / 0.25);
-            const double sin_c = static_cast<double>(
+            const auto sin_c = static_cast<double>(
                 slash::cos_sin(static_cast<float>(0.5 * std::numbers::pi * raw_c)).y);
             const double c = sin_c * sin_c;
             const double f = std::min(1.0, (std::abs(edge_a[i] - edge_b[i]) / 0.4) +
                                                (std::abs(point_a[i] - point_b[i]) / 0.4));
             double e = 0.0;
-            const float cf = static_cast<float>(c);
+            const auto cf = static_cast<float>(c);
             if (cf > 0.0F) {
                 const double exponent = 1.0 - f;
                 e = exponent <= 0.0 ? 1.0
