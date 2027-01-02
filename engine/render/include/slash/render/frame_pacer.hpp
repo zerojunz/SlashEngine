@@ -99,7 +99,7 @@ public:
     void reset_stats();
 
 private:
-    void worker_loop();
+    void worker_loop(std::uint64_t gen);
     void record_presented_locked(const PacedFrameTicket& ticket, double actual_ns);
 
     mutable std::mutex mutex_;
@@ -116,6 +116,7 @@ private:
     std::uint64_t sleep_samples_ = 0U;
     FramePacingStats stats_{};
     bool running_ = false;
+    std::uint64_t worker_generation_ = 0U;
     std::atomic<bool> running_atomic_{false};
     std::thread worker_;
 };

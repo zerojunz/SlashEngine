@@ -8,12 +8,6 @@
 namespace slash::render {
 namespace {
 
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-constexpr bool kHasThreads = false;
-#else
-constexpr bool kHasThreads = true;
-#endif
-
 constexpr std::size_t kMaxFrameSamples = 256U;
 constexpr std::size_t kMaxLatencyHistory = 128U;
 
@@ -96,16 +90,18 @@ FramePacerConfig AsyncFramePacer::config() const {
 }
 
 void AsyncFramePacer::start_async_worker() {
-    if constexpr (!kHasThreads) {
-        return;
-    }
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    return;
+#else
     const std::scoped_lock lock(mutex_);
     if (running_ || !config_.async_queue_enabled) {
         return;
     }
+    const std::uint64_t gen = ++worker_generation_;
+    worker_ = std::thread([this, gen] { worker_loop(gen); });
     running_ = true;
     running_atomic_.store(true, std::memory_order_release);
-    worker_ = std::thread([this] { worker_loop(); });
+#endif
 }
 
 void AsyncFramePacer::stop_async_worker() {
@@ -116,6 +112,7 @@ void AsyncFramePacer::stop_async_worker() {
             return;
         }
         running_ = false;
+        ++worker_generation_;
         running_atomic_.store(false, std::memory_order_release);
         to_join = std::move(worker_);
         cv_.notify_all();
@@ -232,7 +229,11 @@ void AsyncFramePacer::reset_stats() {
     recent_frame_ms_.clear();
     last_submit_ns_.reset();
     last_present_ns_.reset();
-    last_scheduled_present_ns_.reset();
+    if (queue_.empty()) {
+        last_scheduled_present_ns_.reset();
+    } else {
+        last_scheduled_present_ns_ = queue_.back().target_present_ns;
+    }
     total_sleep_ms_ = 0.0;
     sleep_samples_ = 0U;
 }
@@ -250,15 +251,16 @@ void AsyncFramePacer::record_presented_locked(const PacedFrameTicket& ticket, do
     last_present_ns_ = actual_ns;
 }
 
-void AsyncFramePacer::worker_loop() {
+void AsyncFramePacer::worker_loop(std::uint64_t gen) {
     for (;;) {
         PacedFrameTicket next{};
         PresentCallback cb;
-        bool have_ticket = false;
         {
             std::unique_lock lock(mutex_);
-            cv_.wait(lock, [this] { return !running_ || !queue_.empty(); });
-            if (!running_) {
+            cv_.wait(lock, [this, gen] {
+                return !running_ || worker_generation_ != gen || !queue_.empty();
+            });
+            if (!running_ || worker_generation_ != gen) {
                 break;
             }
             const double now_ns = monotonic_now_ns();
@@ -266,16 +268,16 @@ void AsyncFramePacer::worker_loop() {
             if (wait_ns > 50000.0) {
                 const auto wait_dur =
                     std::chrono::nanoseconds(static_cast<std::int64_t>(std::min(wait_ns, 5.0e7)));
-                cv_.wait_for(lock, wait_dur, [this] { return !running_; });
+                cv_.wait_for(lock, wait_dur,
+                             [this, gen] { return !running_ || worker_generation_ != gen; });
                 continue;
             }
             next = queue_.front();
             queue_.pop_front();
             cb = present_cb_;
             record_presented_locked(next, monotonic_now_ns());
-            have_ticket = true;
         }
-        if (have_ticket && cb) {
+        if (cb) {
             cb(next);
         }
     }
