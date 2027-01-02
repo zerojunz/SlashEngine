@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -250,7 +251,7 @@ std::optional<DateParts> parse_date_parts(std::string_view input) {
     return std::nullopt;
 }
 
-enum class BraceKind {
+enum class BraceKind : std::uint8_t {
     Normal,
     PluralPlaceholder,
     SelectPlaceholder,
@@ -430,7 +431,7 @@ std::optional<double> parse_exact_number(std::string_view s) {
     if (s.empty()) {
         return std::nullopt;
     }
-    std::string copy(s);
+    const std::string copy(s);
     char* end = nullptr;
     const double val = std::strtod(copy.c_str(), &end);
     if (end != copy.c_str() + copy.size() || !std::isfinite(val)) {
@@ -550,8 +551,12 @@ Result<std::string> eval_placeholder(std::string_view inner, const FormatArgs& a
                 other = &b;
             }
         }
-        const Branch* chosen =
-            exact != nullptr ? exact : (cat_match != nullptr ? cat_match : other);
+        const Branch* chosen = other;
+        if (exact != nullptr) {
+            chosen = exact;
+        } else if (cat_match != nullptr) {
+            chosen = cat_match;
+        }
         if (chosen == nullptr) {
             return make_error(ErrorCode::InvalidArgument, "ICU plural missing 'other' branch");
         }
@@ -649,7 +654,7 @@ std::string FormatArg::as_string() const {
             return "0";
         }
         const std::size_t len = std::min<std::size_t>(static_cast<std::size_t>(n), buf.size() - 1U);
-        return std::string(buf.data(), len);
+        return {buf.data(), len};
     }
     return {};
 }

@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -558,10 +559,9 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
         state = made.get();
         world.ecs().ctx().emplace<std::shared_ptr<State>>(std::move(made));
     }
-    bool test_changed = first;
-    {
+    const bool test_changed = [&]() {
         const std::scoped_lock lock(state->mutex);
-        test_changed = first || state->settings.test != settings.test;
+        const bool changed = first || state->settings.test != settings.test;
         state->settings = settings;
         if (first) {
             std::string system = standardize_locale(system_locale);
@@ -571,7 +571,8 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
             }
             state->system = std::move(system);
         }
-    }
+        return changed;
+    }();
     load_sources(*state, assets);
     {
         const std::scoped_lock lock(state->mutex);

@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -79,8 +80,7 @@ std::string xml_unescape(std::string_view text) {
             const std::string_view digits = hex ? ent.substr(2U) : ent.substr(1U);
             const auto res =
                 std::from_chars(digits.data(), digits.data() + digits.size(), cp, hex ? 16 : 10);
-            const bool valid_xml_cp =
-                cp > 0U && cp <= 0x10FFFFU && !(cp >= 0xD800U && cp <= 0xDFFFU);
+            const bool valid_xml_cp = cp > 0U && cp <= 0x10FFFFU && (cp < 0xD800U || cp > 0xDFFFU);
             if (res.ec == std::errc{} && res.ptr == digits.data() + digits.size() && valid_xml_cp) {
                 const std::u32string u32(1U, static_cast<char32_t>(cp));
                 out.append(to_utf8(u32));
@@ -481,7 +481,7 @@ Result<TranslationFile> read_xliff(std::string_view xml) {
                 tu_pos = tu.end_pos;
                 const std::size_t tu_open_abs = file_body_abs + tu.open_pos;
                 const std::size_t tu_body_abs = file_body_abs + tu.body_pos;
-                std::string context = find_attr(tu.attrs, "resname");
+                const std::string context = find_attr(tu.attrs, "resname");
                 const std::string plural_idx_str = find_attr(tu.attrs, "x-plural-index");
                 const ElementSearch src = find_element(tu.body, "source", 0U);
                 const ElementSearch trg = find_element(tu.body, "target", 0U);
