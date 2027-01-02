@@ -141,6 +141,8 @@ void PersistentTree3D::rebuild_topology(const World& world) {
 
     order_.clear();
     order_.reserve(entities.size());
+    std::unordered_set<entt::entity> visited;
+    visited.reserve(entities.size());
     std::vector<entt::entity> stack;
     for (const entt::entity root : entities) {
         if (parents.contains(root)) {
@@ -150,6 +152,9 @@ void PersistentTree3D::rebuild_topology(const World& world) {
         while (!stack.empty()) {
             const entt::entity entity = stack.back();
             stack.pop_back();
+            if (!visited.insert(entity).second) {
+                continue;
+            }
             order_.push_back(entity);
             for (const entt::entity child :
                  std::views::reverse(ecs.get<Transform3D>(entity).children)) {
@@ -179,6 +184,10 @@ void PersistentTree3D::rebuild_topology(const World& world) {
 }
 
 void PersistentTree3D::sync(const World& world) {
+    if (world_ != nullptr && world_ != &world) {
+        detach();
+        clear();
+    }
     world_ = &world;
     const auto& ecs = world.ecs();
 
@@ -218,8 +227,7 @@ void PersistentTree3D::sync(const World& world) {
                                    tf->visible != node.last_visible ||
                                    tf->top_level != node.last_top_level;
         const entt::entity tparent = tf->top_level ? entt::entity{entt::null} : node.parent;
-        const bool parent_dirty = (node.parent != entt::null && recomputed.contains(node.parent)) ||
-                                  (tparent != entt::null && recomputed.contains(tparent));
+        const bool parent_dirty = node.parent != entt::null && recomputed.contains(node.parent);
 
         if (!local_changed && !parent_dirty) {
             continue;
@@ -328,7 +336,7 @@ Affine3D PersistentTree3D::global(entt::entity entity, const Tree3D::Locals& loc
     bool has_accum = false;
     for (const entt::entity node_id : std::ranges::reverse_view(chain)) {
         const auto ov = locals.find(node_id);
-        const Affine3D local_m = ov != locals.end() ? ov->second : nodes_.at(node_id).local_affine;
+        const Affine3D& local_m = ov != locals.end() ? ov->second : nodes_.at(node_id).local_affine;
         accum = has_accum ? (accum * local_m) : local_m;
         has_accum = true;
     }
@@ -409,7 +417,8 @@ void PersistentTree2D::on_transform_update(entt::registry& registry, entt::entit
     }
     it->second.dirty = true;
     if (const auto* tf = registry.try_get<Transform2D>(entity);
-        tf != nullptr && tf->children != it->second.last_children) {
+        tf != nullptr &&
+        (tf->children != it->second.last_children || tf->top_level != it->second.last_top_level)) {
         topology_dirty_ = true;
     }
 }
@@ -435,6 +444,8 @@ void PersistentTree2D::rebuild_topology(const World& world) {
     };
     order_.clear();
     order_.reserve(entities.size());
+    std::unordered_set<entt::entity> visited;
+    visited.reserve(entities.size());
     std::unordered_map<entt::entity, std::uint64_t> keys;
     std::vector<Visit> stack;
     std::vector<Visit> visits;
@@ -444,8 +455,10 @@ void PersistentTree2D::rebuild_topology(const World& world) {
         }
         const auto& root_children = ecs.get<Transform2D>(root).children;
         if (root_children.empty()) {
-            order_.push_back(root);
-            keys[root] = static_cast<std::uint64_t>(entt::to_entity(root)) << 32U;
+            if (visited.insert(root).second) {
+                order_.push_back(root);
+                keys[root] = static_cast<std::uint64_t>(entt::to_entity(root)) << 32U;
+            }
             continue;
         }
         visits.clear();
@@ -453,6 +466,9 @@ void PersistentTree2D::rebuild_topology(const World& world) {
         while (!stack.empty()) {
             Visit visit = stack.back();
             stack.pop_back();
+            if (!visited.insert(visit.entity).second) {
+                continue;
+            }
             order_.push_back(visit.entity);
             if (visit.entity != root && ecs.get<Transform2D>(visit.entity).top_level) {
                 visit.item = visits.size();
@@ -492,6 +508,10 @@ void PersistentTree2D::rebuild_topology(const World& world) {
 }
 
 void PersistentTree2D::sync(const World& world) {
+    if (world_ != nullptr && world_ != &world) {
+        detach();
+        clear();
+    }
     world_ = &world;
     const auto& ecs = world.ecs();
 
@@ -504,7 +524,8 @@ void PersistentTree2D::sync(const World& world) {
                 const auto* tf = world.valid(entity) ? ecs.try_get<Transform2D>(entity) : nullptr;
                 const auto it = nodes_.find(entity);
                 if (tf == nullptr || it == nodes_.end() ||
-                    tf->children != it->second.last_children) {
+                    tf->children != it->second.last_children ||
+                    tf->top_level != it->second.last_top_level) {
                     topology_dirty_ = true;
                     break;
                 }
@@ -594,25 +615,17 @@ std::uint64_t PersistentTree2D::draw_key(entt::entity entity) const {
 }
 
 PersistentTree3D& persistent_tree3d(World& world) {
-    if (auto* found = world.ecs().ctx().find<std::shared_ptr<PersistentTree3D>>();
-        found != nullptr && *found != nullptr) {
-        return **found;
+    if (world.persistent_tree3d_ == nullptr) {
+        world.persistent_tree3d_ = std::make_unique<PersistentTree3D>(world);
     }
-    auto tree = std::make_shared<PersistentTree3D>(world);
-    world.ecs().ctx().insert_or_assign(tree);
-    world.add_reset([tree](World& /*w*/) { tree->clear(); });
-    return *tree;
+    return *world.persistent_tree3d_;
 }
 
 PersistentTree2D& persistent_tree2d(World& world) {
-    if (auto* found = world.ecs().ctx().find<std::shared_ptr<PersistentTree2D>>();
-        found != nullptr && *found != nullptr) {
-        return **found;
+    if (world.persistent_tree2d_ == nullptr) {
+        world.persistent_tree2d_ = std::make_unique<PersistentTree2D>(world);
     }
-    auto tree = std::make_shared<PersistentTree2D>(world);
-    world.ecs().ctx().insert_or_assign(tree);
-    world.add_reset([tree](World& /*w*/) { tree->clear(); });
-    return *tree;
+    return *world.persistent_tree2d_;
 }
 
 }

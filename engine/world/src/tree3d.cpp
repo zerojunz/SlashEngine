@@ -208,18 +208,7 @@ entt::entity Tree3D::transform_parent(entt::entity entity) const {
 }
 
 Affine3D Tree3D::global(entt::entity entity) const {
-    if (const auto cached = global_cache_.find(entity); cached != global_cache_.end()) {
-        return cached->second;
-    }
-    const auto* own = world_->valid(entity) ? world_->ecs().try_get<Transform3D>(entity) : nullptr;
-    if (own == nullptr) {
-        return {};
-    }
-    const Affine3D local = affine(*own);
-    const entt::entity up = own->top_level ? entt::entity{entt::null} : parent(entity);
-    const Affine3D result = up == entt::null ? local : (global(up) * local);
-    global_cache_.emplace(entity, result);
-    return result;
+    return global(entity, {});
 }
 
 Affine3D Tree3D::global(entt::entity entity, const Locals& locals) const {
