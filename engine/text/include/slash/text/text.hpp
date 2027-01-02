@@ -7,7 +7,6 @@
 #include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"
 #include "slash/core/result.hpp"
-#include "slash/text/line_break.hpp"
 #include "slash/text/msdf_atlas.hpp"
 
 #include <cstddef>

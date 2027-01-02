@@ -2,6 +2,7 @@
 
 #include "slash/core/text.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -62,8 +63,29 @@ bool is_myanmar(char32_t c) noexcept {
     return c >= 0x1000 && c <= 0x109F;
 }
 
+std::uint8_t sea_script_id(char32_t c) noexcept {
+    if (is_thai(c)) {
+        return 1U;
+    }
+    if (is_lao(c)) {
+        return 2U;
+    }
+    if (is_khmer(c)) {
+        return 3U;
+    }
+    if (is_myanmar(c)) {
+        return 4U;
+    }
+    return 0U;
+}
+
+bool is_sea_digit(char32_t c) noexcept {
+    return (c >= 0x0E50 && c <= 0x0E59) || (c >= 0x0ED0 && c <= 0x0ED9) ||
+           (c >= 0x17E0 && c <= 0x17E9) || (c >= 0x1040 && c <= 0x1049);
+}
+
 bool is_sea_script(char32_t c) noexcept {
-    return is_thai(c) || is_lao(c) || is_khmer(c) || is_myanmar(c);
+    return sea_script_id(c) != 0U;
 }
 
 bool is_sea_leading_vowel(char32_t c) noexcept {
@@ -81,7 +103,7 @@ bool is_sea_dependent_mark(char32_t c) noexcept {
                c == 0x0EB0 || c == 0x0EB2 || c == 0x0EB3;
     }
     if (is_khmer(c)) {
-        return (c >= 0x17B6 && c <= 0x17D3) || c == 0x17D2;
+        return c >= 0x17B6 && c <= 0x17D3;
     }
     if (is_myanmar(c)) {
         return (c >= 0x102B && c <= 0x103E) || (c >= 0x1056 && c <= 0x1059);
@@ -173,7 +195,7 @@ LbClass classify(char32_t c) noexcept {
     if (c == U'"' || c == U'\'') {
         return LbClass::QU;
     }
-    if (c >= U'0' && c <= U'9') {
+    if ((c >= U'0' && c <= U'9') || is_sea_digit(c)) {
         return LbClass::NU;
     }
     if (c == U'$' || c == 0x20AC || c == 0x00A3 || c == 0x00A5 || c == 0x20A9) {
@@ -202,8 +224,13 @@ bool sea_cluster_break(std::u32string_view text, std::size_t idx) noexcept {
     }
     const char32_t prev = text[idx - 1U];
     const char32_t curr = text[idx];
-    if (!is_sea_script(prev) || !is_sea_script(curr)) {
+    const std::uint8_t prev_script = sea_script_id(prev);
+    const std::uint8_t curr_script = sea_script_id(curr);
+    if (prev_script == 0U || curr_script == 0U) {
         return false;
+    }
+    if (prev_script != curr_script) {
+        return true;
     }
     if (is_sea_dependent_mark(curr)) {
         return false;
@@ -221,7 +248,8 @@ bool sea_cluster_break(std::u32string_view text, std::size_t idx) noexcept {
         if (is_sea_dependent_mark(prev)) {
             return true;
         }
-        if (idx >= 2U && is_sea_consonant(prev) && is_sea_consonant(text[idx - 2U])) {
+        if (idx >= 2U && sea_script_id(text[idx - 2U]) == curr_script && is_sea_consonant(prev) &&
+            is_sea_consonant(text[idx - 2U])) {
             return true;
         }
     }
@@ -272,8 +300,8 @@ std::vector<BreakAction> uax14_break_opportunities(std::u32string_view text) {
             actions[i] = BreakAction::Prohibited;
             continue;
         }
-        if (prev_raw == LbClass::SP) {
-            actions[i] = BreakAction::Allowed;
+        if (is_closing_no_break_before(curr)) {
+            actions[i] = BreakAction::Prohibited;
             continue;
         }
 
@@ -283,15 +311,23 @@ std::vector<BreakAction> uax14_break_opportunities(std::u32string_view text) {
         }
         const LbClass prev = cls[base_idx];
 
+        if (prev_raw == LbClass::SP || prev == LbClass::SP) {
+            std::size_t before_sp = base_idx;
+            while (before_sp > 0U && cls[before_sp] == LbClass::SP) {
+                --before_sp;
+            }
+            if (cls[before_sp] == LbClass::OP) {
+                actions[i] = BreakAction::Prohibited;
+            } else {
+                actions[i] = BreakAction::Allowed;
+            }
+            continue;
+        }
         if (prev == LbClass::GL || curr == LbClass::GL) {
             actions[i] = BreakAction::Prohibited;
             continue;
         }
         if (prev == LbClass::OP || prev == LbClass::PR) {
-            actions[i] = BreakAction::Prohibited;
-            continue;
-        }
-        if (is_closing_no_break_before(curr)) {
             actions[i] = BreakAction::Prohibited;
             continue;
         }
@@ -324,26 +360,18 @@ std::vector<BreakAction> uax14_break_opportunities(std::u32string_view text) {
 }
 
 std::vector<std::uint32_t> line_break_offsets_utf8(std::string_view utf8) {
-    const std::u32string u32 = to_utf32(utf8);
-    const std::vector<BreakAction> actions = uax14_break_opportunities(u32);
+    std::u32string u32;
     std::vector<std::uint32_t> byte_offsets;
-    byte_offsets.reserve(u32.size() + 1U);
+    u32.reserve(utf8.size());
+    byte_offsets.reserve(utf8.size() + 1U);
     std::size_t byte_pos = 0;
     while (byte_pos < utf8.size()) {
         byte_offsets.push_back(static_cast<std::uint32_t>(byte_pos));
-        const unsigned char b = static_cast<unsigned char>(utf8[byte_pos]);
-        std::size_t step = 1U;
-        if ((b & 0xE0U) == 0xC0U) {
-            step = 2U;
-        } else if ((b & 0xF0U) == 0xE0U) {
-            step = 3U;
-        } else if ((b & 0xF8U) == 0xF0U) {
-            step = 4U;
-        }
-        byte_pos = std::min(utf8.size(), byte_pos + step);
+        u32.push_back(next_utf8(utf8, byte_pos));
     }
     byte_offsets.push_back(static_cast<std::uint32_t>(utf8.size()));
 
+    const std::vector<BreakAction> actions = uax14_break_opportunities(u32);
     std::vector<std::uint32_t> breaks;
     const std::size_t count = std::min(actions.size(), byte_offsets.size());
     for (std::size_t i = 1U; i < count; ++i) {
@@ -354,9 +382,10 @@ std::vector<std::uint32_t> line_break_offsets_utf8(std::string_view utf8) {
     return breaks;
 }
 
-bool may_break_uax14(char32_t before, char32_t after) {
-    const std::u32string pair{before, after};
-    const std::vector<BreakAction> actions = uax14_break_opportunities(pair);
+bool may_break_uax14(char32_t prev, char32_t next) {
+    const std::array<char32_t, 2> pair{prev, next};
+    const std::vector<BreakAction> actions =
+        uax14_break_opportunities(std::u32string_view(pair.data(), pair.size()));
     return actions.size() >= 2U && actions[1] != BreakAction::Prohibited;
 }
 

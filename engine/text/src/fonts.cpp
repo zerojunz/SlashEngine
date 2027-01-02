@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 #include FT_FREETYPE_H
@@ -126,17 +127,6 @@ char32_t char_at(std::string_view text, std::size_t i) {
     return next_utf8(text, i);
 }
 
-std::size_t previous_char(std::string_view text, std::size_t i) {
-    std::size_t at = i;
-    while (at > 0) {
-        --at;
-        if ((static_cast<unsigned char>(text[at]) & 0xC0U) != 0x80U) {
-            break;
-        }
-    }
-    return at;
-}
-
 bool is_space(char32_t c) {
     return c == U' ' || c == U'\t' || c == 0x1680U || (c >= 0x2000U && c <= 0x2006U) ||
            (c >= 0x2008U && c <= 0x200AU) || c == 0x205FU || c == 0x3000U;
@@ -158,54 +148,6 @@ bool is_graphic(char32_t c) {
 
 bool is_isolate(char32_t c) {
     return c >= 0x2066U && c <= 0x2069U;
-}
-
-bool is_glue(char32_t c) {
-    return c == 0xA0U || c == 0x202FU || c == 0x2007U || c == 0x2060U || c == 0xFEFFU;
-}
-
-bool is_cjk(char32_t c) {
-    return (c >= 0x2E80U && c <= 0x2FFFU) || (c >= 0x3001U && c <= 0x9FFFU) ||
-           (c >= 0xAC00U && c <= 0xD7AFU) || (c >= 0xF900U && c <= 0xFAFFU) ||
-           (c >= 0xFF01U && c <= 0xFFEFU) || (c >= 0x20000U && c <= 0x3FFFFU);
-}
-
-bool no_line_start(char32_t c) {
-    constexpr std::u32string_view kClosing = U"!%),.:;?]}¢°’”‰′″℃、。々"
-                                             U"〉》」』】〕〗〙〛〟ぁぃぅ"
-                                             U"ぇぉっゃゅょゎゕゖゝゞ゠ァ"
-                                             U"ィゥェォッャュョヮヵヶ・ー"
-                                             U"ヽヾ！％），．：；？］｝｡"
-                                             U"｣､･ｧｨｩｪｫｬｭｮｯｰ";
-    return kClosing.find(c) != std::u32string_view::npos;
-}
-
-bool no_line_end(char32_t c) {
-    constexpr std::u32string_view kOpening = U"([{‘“〈《「『【"
-                                             U"〔〖〘〚〝（［"
-                                             U"｛｢";
-    return kOpening.find(c) != std::u32string_view::npos;
-}
-
-bool is_letter(char32_t c) {
-    return (c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z') ||
-           (c >= 0xC0U && c != 0xD7U && c != 0xF7U && !is_space(c) && !is_glue(c) && !is_cjk(c));
-}
-
-bool may_break(char32_t before, char32_t after) {
-    if (is_glue(before) || is_glue(after) || is_space(after)) {
-        return false;
-    }
-    if (is_space(before) || before == 0x200BU) {
-        return true;
-    }
-    if ((before == U'-' || before == 0x2010U || before == 0x2013U) && is_letter(after)) {
-        return true;
-    }
-    if (is_cjk(before) || is_cjk(after)) {
-        return !no_line_start(after) && !no_line_end(before);
-    }
-    return false;
 }
 
 std::size_t line_break_at(std::string_view text, std::size_t i) {
@@ -1247,15 +1189,17 @@ struct Fonts::Impl {
             clusters.back().last = i + 1;
             clusters.back().advance += glyphs[i].advance;
         }
-        const std::vector<std::uint32_t> uax14_breaks = line_break_offsets_utf8(text);
+        const bool need_uax14 =
+            options.autowrap != Autowrap::Off && options.autowrap != Autowrap::Arbitrary;
+        const std::vector<std::uint32_t> uax14_breaks =
+            need_uax14 ? line_break_offsets_utf8(text) : std::vector<std::uint32_t>{};
         for (std::size_t k = 1; k < clusters.size(); ++k) {
             const char32_t after = char_at(text, clusters[k].start);
             if (options.autowrap == Autowrap::Arbitrary) {
                 clusters[k].may_break_before = !is_space(after);
-            } else {
-                const bool uax = std::ranges::binary_search(uax14_breaks, clusters[k].start);
-                const char32_t before = char_at(text, previous_char(text, clusters[k].start));
-                clusters[k].may_break_before = uax || may_break(before, after);
+            } else if (need_uax14) {
+                clusters[k].may_break_before =
+                    std::ranges::binary_search(uax14_breaks, clusters[k].start);
             }
         }
 
@@ -1509,10 +1453,22 @@ struct Fonts::Impl {
                 const std::size_t dst =
                     (((static_cast<std::size_t>(at.y + 1U + y) * page.width) + at.x + 1U + x) * 4U);
                 const std::size_t s = static_cast<std::size_t>(x) * 4U;
-                page.pixels[dst + 0U] = src_row[s + 2U];
-                page.pixels[dst + 1U] = src_row[s + 1U];
-                page.pixels[dst + 2U] = src_row[s + 0U];
-                page.pixels[dst + 3U] = src_row[s + 3U];
+                const std::uint8_t a = src_row[s + 3U];
+                if (a == 0U || a == 255U) {
+                    page.pixels[dst + 0U] = src_row[s + 2U];
+                    page.pixels[dst + 1U] = src_row[s + 1U];
+                    page.pixels[dst + 2U] = src_row[s + 0U];
+                    page.pixels[dst + 3U] = a;
+                } else {
+                    const auto unpremul = [a](std::uint8_t c) -> std::uint8_t {
+                        return static_cast<std::uint8_t>(std::min<unsigned>(
+                            255U, ((static_cast<unsigned>(c) * 255U) + (a / 2U)) / a));
+                    };
+                    page.pixels[dst + 0U] = unpremul(src_row[s + 2U]);
+                    page.pixels[dst + 1U] = unpremul(src_row[s + 1U]);
+                    page.pixels[dst + 2U] = unpremul(src_row[s + 0U]);
+                    page.pixels[dst + 3U] = a;
+                }
             }
         }
         record_dirty(page, at.x, at.y, w, h);
@@ -1958,15 +1914,14 @@ std::size_t Fonts::prewarm_msdf(std::string_view font, std::u32string_view codep
     };
 
     std::vector<MsdfJob> jobs;
-    std::vector<std::uint32_t> seen;
+    std::unordered_set<std::uint32_t> seen;
     impl_->set_size(face, face.settings.msdf_size);
 
     for (const char32_t cp : codepoints) {
         const std::uint32_t glyph_index = FT_Get_Char_Index(face.ft, static_cast<FT_ULong>(cp));
-        if (glyph_index == 0U || std::ranges::find(seen, glyph_index) != seen.end()) {
+        if (glyph_index == 0U || !seen.insert(glyph_index).second) {
             continue;
         }
-        seen.push_back(glyph_index);
         const auto key = std::make_tuple(face_id, glyph_index, 0, 0);
         if (impl_->glyphs.contains(key)) {
             continue;
@@ -2102,12 +2057,11 @@ Result<BakedMsdfAtlas> Fonts::export_msdf_atlas(std::string_view font,
     atlas.msdf_pixel_range = face.settings.msdf_pixel_range;
 
     std::map<std::uint32_t, std::uint32_t> page_remap;
-    std::vector<char32_t> seen_cp;
+    std::unordered_set<char32_t> seen_cp;
     for (const char32_t cp : codepoints) {
-        if (std::ranges::find(seen_cp, cp) != seen_cp.end()) {
+        if (!seen_cp.insert(cp).second) {
             continue;
         }
-        seen_cp.push_back(cp);
         const std::uint32_t glyph_index = FT_Get_Char_Index(face.ft, static_cast<FT_ULong>(cp));
         if (glyph_index == 0U) {
             continue;
@@ -2151,13 +2105,39 @@ Result<std::size_t> Fonts::import_msdf_atlas(const BakedMsdfAtlas& atlas) {
         return make_error(ErrorCode::InvalidArgument, "MSDF atlas parameters do not match font");
     }
 
-    const auto base_page = static_cast<std::uint32_t>(impl_->pages.size());
+    constexpr std::uint32_t kMaxImportDim = 16384U;
     for (const BakedMsdfPage& src : atlas.pages) {
+        if (src.width == 0U || src.height == 0U || src.width > kMaxImportDim ||
+            src.height > kMaxImportDim) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "MSDF atlas page dimensions out of range");
+        }
         const std::uint64_t expected =
-            static_cast<std::uint64_t>(src.width) * static_cast<std::uint64_t>(src.height) * 4U;
+            static_cast<std::uint64_t>(src.width) * static_cast<std::uint64_t>(src.height) * 4ULL;
         if (src.rgba.size() != expected) {
             return make_error(ErrorCode::InvalidArgument, "MSDF atlas page buffer size mismatch");
         }
+    }
+    const auto num_glyphs = static_cast<std::uint32_t>(std::max<FT_Long>(0, face.ft->num_glyphs));
+    for (const BakedMsdfGlyph& g : atlas.glyphs) {
+        if (g.page >= atlas.pages.size()) {
+            return make_error(ErrorCode::InvalidArgument, "MSDF atlas glyph page out of bounds");
+        }
+        const BakedMsdfPage& page = atlas.pages[g.page];
+        if (g.x > page.width || g.y > page.height || g.width > page.width - g.x ||
+            g.height > page.height - g.y) {
+            return make_error(ErrorCode::InvalidArgument, "MSDF atlas glyph rect out of bounds");
+        }
+        if (!std::isfinite(g.left) || !std::isfinite(g.top)) {
+            return make_error(ErrorCode::InvalidArgument, "MSDF atlas glyph metrics not finite");
+        }
+        if (g.glyph_index == 0U || g.glyph_index >= num_glyphs) {
+            return make_error(ErrorCode::InvalidArgument, "MSDF atlas glyph index out of range");
+        }
+    }
+
+    const auto base_page = static_cast<std::uint32_t>(impl_->pages.size());
+    for (const BakedMsdfPage& src : atlas.pages) {
         AtlasPage page;
         page.width = src.width;
         page.height = src.height;
@@ -2181,15 +2161,7 @@ Result<std::size_t> Fonts::import_msdf_atlas(const BakedMsdfAtlas& atlas) {
 
     std::size_t imported = 0U;
     for (const BakedMsdfGlyph& g : atlas.glyphs) {
-        if (g.page >= atlas.pages.size()) {
-            continue;
-        }
         const std::uint32_t target_page = base_page + g.page;
-        const AtlasPage& page = impl_->pages[target_page];
-        if (g.x > page.width || g.y > page.height || g.width > page.width - g.x ||
-            g.height > page.height - g.y) {
-            continue;
-        }
         const GlyphImage image{.page = target_page,
                                .x = g.x,
                                .y = g.y,

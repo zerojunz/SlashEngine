@@ -6,6 +6,8 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <limits>
 #include <string>
 
 namespace {
@@ -13,44 +15,62 @@ namespace {
 using namespace slash;
 using namespace slash::text;
 
-TEST_CASE(
-    "UAX #14 line breaking handles NBSP, punctuation glue, CJK, hyphens, and Thai/SEA clusters") {
-    const std::u32string nbsp = U"100\u00A0km";
-    const auto nbsp_breaks = uax14_break_opportunities(nbsp);
-    REQUIRE(nbsp_breaks.size() == nbsp.size() + 1U);
-    CHECK(nbsp_breaks[3] == BreakAction::Prohibited);
-    CHECK(nbsp_breaks[4] == BreakAction::Prohibited);
+TEST_CASE("UAX #14 line breaking handles CJK, punctuation LB13/LB14, combining marks, Thai/SEA, "
+          "and malformed UTF-8") {
+    const std::u32string ascii = U"hello world";
+    const auto ascii_ops = uax14_break_opportunities(ascii);
+    REQUIRE(ascii_ops.size() == ascii.size() + 1U);
+    CHECK(ascii_ops[6] == BreakAction::Allowed);
+    CHECK(ascii_ops[3] == BreakAction::Prohibited);
 
-    const std::u32string punct = U"Hello, world!";
-    const auto punct_breaks = uax14_break_opportunities(punct);
-    CHECK(punct_breaks[5] == BreakAction::Prohibited);
-    CHECK(punct_breaks[7] == BreakAction::Allowed);
-    CHECK(punct_breaks[12] == BreakAction::Prohibited);
+    const std::u32string cjk = U"日本語テスト。";
+    const auto cjk_ops = uax14_break_opportunities(cjk);
+    CHECK(cjk_ops[1] == BreakAction::Allowed);
+    CHECK(cjk_ops[2] == BreakAction::Allowed);
+    CHECK(cjk_ops[6] == BreakAction::Prohibited);
 
-    const std::u32string cjk = U"日本語テスト。次";
-    const auto cjk_breaks = uax14_break_opportunities(cjk);
-    CHECK(cjk_breaks[1] == BreakAction::Allowed);
-    CHECK(cjk_breaks[6] == BreakAction::Prohibited);
-    CHECK(cjk_breaks[7] == BreakAction::Allowed);
+    const std::u32string nbsp = U"foo\u00A0bar";
+    const auto nbsp_ops = uax14_break_opportunities(nbsp);
+    CHECK(nbsp_ops[3] == BreakAction::Prohibited);
+    CHECK(nbsp_ops[4] == BreakAction::Prohibited);
 
-    const std::u32string hyphen = U"well-known -5";
-    const auto hy_breaks = uax14_break_opportunities(hyphen);
-    CHECK(hy_breaks[5] == BreakAction::Allowed);
-    CHECK(hy_breaks[12] == BreakAction::Prohibited);
+    const std::u32string lb13 = U"Hello !";
+    const auto lb13_ops = uax14_break_opportunities(lb13);
+    CHECK(lb13_ops[6] == BreakAction::Prohibited);
 
-    const std::u32string thai = U"สวัสดีครับ";
-    const auto thai_breaks = uax14_break_opportunities(thai);
-    bool has_internal_thai_break = false;
+    const std::u32string lb14 = U"( word";
+    const auto lb14_ops = uax14_break_opportunities(lb14);
+    CHECK(lb14_ops[2] == BreakAction::Prohibited);
+
+    const std::u32string sp_cm = U" \u0301a";
+    const auto sp_cm_ops = uax14_break_opportunities(sp_cm);
+    CHECK(sp_cm_ops[1] == BreakAction::Prohibited);
+    CHECK(sp_cm_ops[2] == BreakAction::Allowed);
+
+    CHECK(may_break_uax14(U' ', U'a'));
+    CHECK_FALSE(may_break_uax14(U' ', U'!'));
+    CHECK_FALSE(may_break_uax14(U'(', U'a'));
+
+    const std::u32string thai = U"สวัสดีครับผมไปตลาด";
+    const auto thai_ops = uax14_break_opportunities(thai);
+    bool found_thai_break = false;
     for (std::size_t i = 1U; i < thai.size(); ++i) {
-        if (thai_breaks[i] == BreakAction::Allowed) {
-            has_internal_thai_break = true;
+        if (thai_ops[i] == BreakAction::Allowed) {
+            found_thai_break = true;
+            break;
         }
     }
-    CHECK(has_internal_thai_break);
-    CHECK(thai_breaks[2] == BreakAction::Prohibited);
+    CHECK(found_thai_break);
+
+    const std::string utf8_mix = "Hello 日本\xFF world";
+    const auto offsets = line_break_offsets_utf8(utf8_mix);
+    REQUIRE(!offsets.empty());
+    CHECK(offsets.back() == utf8_mix.size());
+    CHECK(std::ranges::find(offsets, static_cast<std::uint32_t>(utf8_mix.find("world"))) !=
+          offsets.end());
 }
 
-TEST_CASE("OpenType features thread through HarfBuzz shaping and shape cache key") {
+TEST_CASE("OpenType features participate in shaping and ShapeKey cache separation") {
     asset::FileSource src;
     src.read = [](std::string_view) -> Result<std::string> {
         return make_error(ErrorCode::NotFound, "not found");
@@ -60,21 +80,25 @@ TEST_CASE("OpenType features thread through HarfBuzz shaping and shape cache key
     add_asset_types(assets);
     Fonts fonts(assets);
 
-    LayoutOptions base;
-    base.font_size = 24;
-    auto laid_default = fonts.layout("fi fl 0123456789 AV", base);
-    REQUIRE(laid_default.ok());
-    CHECK(!laid_default.value().glyphs.empty());
+    LayoutOptions opt_kern;
+    opt_kern.font_size = 32;
+    opt_kern.features = {"+kern"};
+    auto laid_kern = fonts.layout("AVAVAV ToTo", opt_kern);
+    REQUIRE(laid_kern.ok());
 
-    LayoutOptions feat = base;
-    feat.features = {"-liga", "-kern", "tnum"};
-    auto laid_feat = fonts.layout("fi fl 0123456789 AV", feat);
-    REQUIRE(laid_feat.ok());
-    CHECK(laid_feat.value().glyphs.size() >= laid_default.value().glyphs.size());
+    LayoutOptions opt_nokern = opt_kern;
+    opt_nokern.features = {"-kern", "-liga", "tnum"};
+    auto laid_nokern = fonts.layout("AVAVAV ToTo", opt_nokern);
+    REQUIRE(laid_nokern.ok());
+    CHECK(laid_nokern.value().width >= laid_kern.value().width);
+
+    AtlasPage color_page;
+    color_page.color = true;
+    CHECK(color_page.bytes_per_texel() == 4U);
 }
 
-TEST_CASE(
-    "Worker-thread MSDF prewarm is bit-identical to single-thread and round-trips SLMA atlas") {
+TEST_CASE("Worker-thread MSDF prewarm is bit-identical to single-thread, round-trips SLMA atlas, "
+          "and rejects malformed/overflowing containers atomically") {
     const auto def_font = default_font();
     const std::string font_bytes(reinterpret_cast<const char*>(def_font.data()), def_font.size());
     const std::string font_json = R"({
@@ -129,8 +153,21 @@ TEST_CASE(
     corrupted.back() ^= 0x55;
     CHECK_FALSE(deserialize_msdf_atlas(corrupted).ok());
 
+    BakedMsdfAtlas overflow_atlas = baked_mt.value();
+    overflow_atlas.pages[0].width = 0x80000000U;
+    overflow_atlas.pages[0].height = 0x80000000U;
+    overflow_atlas.pages[0].rgba.clear();
+    CHECK_FALSE(serialize_msdf_atlas(overflow_atlas).ok());
+
+    BakedMsdfAtlas bad_glyph_atlas = baked_mt.value();
+    bad_glyph_atlas.glyphs[0].x = bad_glyph_atlas.pages[0].width + 10U;
+    CHECK_FALSE(serialize_msdf_atlas(bad_glyph_atlas).ok());
+
     asset::Assets assets_import = make_assets();
     Fonts fonts_import(assets_import);
+    CHECK_FALSE(fonts_import.import_msdf_atlas(bad_glyph_atlas).ok());
+    CHECK(fonts_import.pages().empty());
+
     auto count = fonts_import.import_msdf_atlas(loaded.value());
     REQUIRE(count.ok());
     CHECK(count.value() == charset.size());

@@ -416,6 +416,7 @@ private:
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         bool msdf = false;
+        bool color = false;
     };
     const text::Fonts* pages_of_ = nullptr;
     std::vector<AtlasTexture> pages_;

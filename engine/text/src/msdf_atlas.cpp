@@ -4,12 +4,14 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace slash::text {
@@ -21,8 +23,32 @@ constexpr std::size_t kHeaderSize = 4U + 4U + 8U + 64U;
 constexpr std::size_t kMaxFontKeyLen = 4096U;
 constexpr std::size_t kMaxPages = 1024U;
 constexpr std::size_t kMaxGlyphs = 1U << 20U;
+constexpr std::uint32_t kMaxPageDim = 16384U;
 constexpr std::size_t kMinPageBytes = 8U;
 constexpr std::size_t kGlyphRecordBytes = 36U;
+
+Result<std::uint64_t> checked_page_bytes(std::uint32_t width, std::uint32_t height) {
+    if (width == 0U || height == 0U || width > kMaxPageDim || height > kMaxPageDim) {
+        return make_error(ErrorCode::InvalidArgument, "MSDF atlas page dimensions out of range");
+    }
+    return static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * 4ULL;
+}
+
+Result<void> validate_glyph_record(const BakedMsdfGlyph& g,
+                                   const std::vector<BakedMsdfPage>& pages) {
+    if (g.page >= pages.size()) {
+        return make_error(ErrorCode::InvalidArgument, "MSDF atlas glyph references invalid page");
+    }
+    const BakedMsdfPage& page = pages[g.page];
+    if (g.x > page.width || g.y > page.height || g.width > page.width - g.x ||
+        g.height > page.height - g.y) {
+        return make_error(ErrorCode::InvalidArgument, "MSDF atlas glyph rectangle out of bounds");
+    }
+    if (!std::isfinite(g.left) || !std::isfinite(g.top)) {
+        return make_error(ErrorCode::InvalidArgument, "MSDF atlas glyph metrics must be finite");
+    }
+    return {};
+}
 
 void push_u32(std::string& out, std::uint32_t v) {
     for (int i = 0; i < 4; ++i) {
@@ -100,18 +126,25 @@ Result<std::string> serialize_msdf_atlas(const BakedMsdfAtlas& atlas) {
     push_u32(payload, static_cast<std::uint32_t>(atlas.msdf_pixel_range));
     push_u32(payload, static_cast<std::uint32_t>(atlas.pages.size()));
     for (const BakedMsdfPage& page : atlas.pages) {
-        const std::uint64_t expected =
-            static_cast<std::uint64_t>(page.width) * static_cast<std::uint64_t>(page.height) * 4U;
-        if (page.rgba.size() != expected) {
+        const auto expected = checked_page_bytes(page.width, page.height);
+        if (!expected) {
+            return expected.error();
+        }
+        if (page.rgba.size() != expected.value()) {
             return make_error(ErrorCode::InvalidArgument,
                               "MSDF atlas page RGBA buffer size does not match dimensions");
         }
         push_u32(payload, page.width);
         push_u32(payload, page.height);
-        payload.append(reinterpret_cast<const char*>(page.rgba.data()), page.rgba.size());
+        if (!page.rgba.empty()) {
+            payload.append(reinterpret_cast<const char*>(page.rgba.data()), page.rgba.size());
+        }
     }
     push_u32(payload, static_cast<std::uint32_t>(atlas.glyphs.size()));
     for (const BakedMsdfGlyph& g : atlas.glyphs) {
+        if (const auto valid = validate_glyph_record(g, atlas.pages); !valid) {
+            return valid.error();
+        }
         push_u32(payload, g.codepoint);
         push_u32(payload, g.glyph_index);
         push_u32(payload, g.page);
@@ -150,72 +183,74 @@ Result<BakedMsdfAtlas> deserialize_msdf_atlas(std::string_view bytes) {
     if (version != kVersion) {
         return make_error(ErrorCode::InvalidArgument, "unsupported MSDF atlas version");
     }
-    const std::string_view expected_digest = bytes.substr(cur, 64U);
+    const std::string_view stored_hash = bytes.substr(cur, 64U);
     cur += 64U;
-    if (payload_len > bytes.size() - cur || cur + payload_len != bytes.size()) {
-        return make_error(ErrorCode::InvalidArgument, "MSDF atlas payload size mismatch");
+    if (payload_len > bytes.size() - cur) {
+        return make_error(ErrorCode::InvalidArgument, "MSDF atlas payload truncated");
     }
     const std::string_view payload = bytes.substr(cur, static_cast<std::size_t>(payload_len));
-    if (sha256_hex(payload) != expected_digest) {
-        return make_error(ErrorCode::InvalidArgument, "MSDF atlas checksum mismatch");
+    if (sha256_hex(payload) != stored_hash) {
+        return make_error(ErrorCode::InvalidArgument, "MSDF atlas SHA-256 verification failed");
     }
 
-    std::size_t pcur = 0;
+    std::size_t pcur = 0U;
     std::uint32_t key_len = 0;
+    if (!read_u32(payload, pcur, key_len) || key_len > kMaxFontKeyLen ||
+        key_len > payload.size() - pcur) {
+        return make_error(ErrorCode::InvalidArgument, "invalid MSDF atlas font key");
+    }
+    BakedMsdfAtlas out;
+    out.font_key.assign(payload.substr(pcur, key_len));
+    pcur += key_len;
+
     std::uint32_t msdf_size = 0;
     std::uint32_t msdf_range = 0;
     std::uint32_t page_count = 0;
-    if (!read_u32(payload, pcur, key_len) || key_len > kMaxFontKeyLen ||
-        key_len > payload.size() - pcur) {
-        return make_error(ErrorCode::InvalidArgument, "invalid MSDF atlas font_key");
-    }
-    BakedMsdfAtlas atlas;
-    atlas.font_key = std::string(payload.substr(pcur, key_len));
-    pcur += key_len;
     if (!read_u32(payload, pcur, msdf_size) || !read_u32(payload, pcur, msdf_range) ||
-        msdf_size == 0U || msdf_range == 0U ||
-        msdf_size > static_cast<std::uint32_t>(std::numeric_limits<int>::max()) ||
-        msdf_range > static_cast<std::uint32_t>(std::numeric_limits<int>::max()) ||
         !read_u32(payload, pcur, page_count)) {
-        return make_error(ErrorCode::InvalidArgument, "invalid MSDF atlas metadata");
+        return make_error(ErrorCode::InvalidArgument, "malformed MSDF atlas metadata");
     }
-    atlas.msdf_size = static_cast<int>(msdf_size);
-    atlas.msdf_pixel_range = static_cast<int>(msdf_range);
-
-    if (page_count > kMaxPages || page_count > (payload.size() - pcur) / kMinPageBytes) {
-        return make_error(ErrorCode::InvalidArgument, "MSDF atlas page count exceeds payload");
+    if (msdf_size == 0U || msdf_size > 1024U || msdf_range == 0U || msdf_range > 256U) {
+        return make_error(ErrorCode::InvalidArgument, "invalid MSDF atlas size/range");
     }
-    atlas.pages.reserve(page_count);
-    for (std::uint32_t i = 0; i < page_count; ++i) {
+    if (page_count > kMaxPages ||
+        static_cast<std::uint64_t>(page_count) * kMinPageBytes > payload.size() - pcur) {
+        return make_error(ErrorCode::InvalidArgument, "invalid MSDF atlas page count");
+    }
+    out.msdf_size = static_cast<int>(msdf_size);
+    out.msdf_pixel_range = static_cast<int>(msdf_range);
+    out.pages.reserve(page_count);
+    for (std::uint32_t p = 0; p < page_count; ++p) {
         std::uint32_t w = 0;
         std::uint32_t h = 0;
         if (!read_u32(payload, pcur, w) || !read_u32(payload, pcur, h)) {
             return make_error(ErrorCode::InvalidArgument, "truncated MSDF atlas page header");
         }
-        const std::uint64_t nbytes =
-            static_cast<std::uint64_t>(w) * static_cast<std::uint64_t>(h) * 4U;
-        if (nbytes > payload.size() - pcur) {
-            return make_error(ErrorCode::InvalidArgument, "truncated MSDF atlas page pixels");
+        const auto nbytes = checked_page_bytes(w, h);
+        if (!nbytes) {
+            return nbytes.error();
+        }
+        if (nbytes.value() > payload.size() - pcur) {
+            return make_error(ErrorCode::InvalidArgument, "truncated MSDF atlas page data");
         }
         BakedMsdfPage page;
         page.width = w;
         page.height = h;
-        page.rgba.resize(static_cast<std::size_t>(nbytes));
-        if (nbytes > 0U) {
-            std::memcpy(page.rgba.data(), payload.data() + pcur, static_cast<std::size_t>(nbytes));
-            pcur += static_cast<std::size_t>(nbytes);
-        }
-        atlas.pages.push_back(std::move(page));
+        page.rgba.resize(static_cast<std::size_t>(nbytes.value()));
+        std::memcpy(page.rgba.data(), payload.data() + pcur, page.rgba.size());
+        pcur += page.rgba.size();
+        out.pages.push_back(std::move(page));
     }
 
     std::uint32_t glyph_count = 0;
     if (!read_u32(payload, pcur, glyph_count)) {
-        return make_error(ErrorCode::InvalidArgument, "truncated MSDF atlas glyph count");
+        return make_error(ErrorCode::InvalidArgument, "missing MSDF atlas glyph count");
     }
-    if (glyph_count > kMaxGlyphs || glyph_count > (payload.size() - pcur) / kGlyphRecordBytes) {
-        return make_error(ErrorCode::InvalidArgument, "MSDF atlas glyph count exceeds payload");
+    if (glyph_count > kMaxGlyphs ||
+        static_cast<std::uint64_t>(glyph_count) * kGlyphRecordBytes > payload.size() - pcur) {
+        return make_error(ErrorCode::InvalidArgument, "invalid MSDF atlas glyph count");
     }
-    atlas.glyphs.reserve(glyph_count);
+    out.glyphs.reserve(glyph_count);
     for (std::uint32_t i = 0; i < glyph_count; ++i) {
         BakedMsdfGlyph g;
         if (!read_u32(payload, pcur, g.codepoint) || !read_u32(payload, pcur, g.glyph_index) ||
@@ -223,18 +258,14 @@ Result<BakedMsdfAtlas> deserialize_msdf_atlas(std::string_view bytes) {
             !read_u32(payload, pcur, g.y) || !read_u32(payload, pcur, g.width) ||
             !read_u32(payload, pcur, g.height) || !read_f32(payload, pcur, g.left) ||
             !read_f32(payload, pcur, g.top)) {
-            return make_error(ErrorCode::InvalidArgument, "truncated MSDF atlas glyph entry");
+            return make_error(ErrorCode::InvalidArgument, "truncated MSDF atlas glyph table");
         }
-        if (g.page >= atlas.pages.size()) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "MSDF atlas glyph references invalid page");
+        if (const auto valid = validate_glyph_record(g, out.pages); !valid) {
+            return valid.error();
         }
-        atlas.glyphs.push_back(g);
+        out.glyphs.push_back(g);
     }
-    if (pcur != payload.size()) {
-        return make_error(ErrorCode::InvalidArgument, "trailing bytes in MSDF atlas payload");
-    }
-    return atlas;
+    return out;
 }
 
 }

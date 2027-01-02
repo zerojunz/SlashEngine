@@ -413,6 +413,8 @@ Result<render::Image> draw_text_stamp(Session& session, const json::Value& setti
                                         static_cast<float>(info.msdf_pixel_range) * placed.scale) +
                                            0.5F,
                                        0.0F, 1.0F);
+                    } else if (page.color) {
+                        cover = static_cast<float>(page.pixels[(texel * 4U) + 3U]) / 255.0F;
                     } else {
                         cover = static_cast<float>(page.pixels[texel]) / 255.0F;
                     }
