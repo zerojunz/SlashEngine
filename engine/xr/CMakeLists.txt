@@ -1,5 +1,6 @@
 add_library(slash_xr
     src/action_map.cpp
+    src/advanced.cpp
     src/face.cpp
     src/settings.cpp
     src/test_interface.cpp
