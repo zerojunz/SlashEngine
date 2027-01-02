@@ -25,6 +25,7 @@ if(EMSCRIPTEN)
         test_reflection.cpp
         test_render.cpp
         test_sdfgi.cpp
+        test_shader_pack.cpp
         test_shadow.cpp
         test_sky.cpp
         test_small_triangle_support.cpp
@@ -292,6 +293,7 @@ add_executable(slash_tests
     test_work.cpp
     test_services.cpp
     test_shader.cpp
+    test_shader_pack.cpp
     test_spatial_audio.cpp
     test_spatial_shader.cpp
     test_shadow.cpp
