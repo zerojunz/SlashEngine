@@ -21,6 +21,7 @@ add_library(slash_importer
     src/godot_terrain.cpp
     src/godot_text.cpp
     src/godot_unpack.cpp
+    src/graph_translate.cpp
     src/import.cpp
     src/scripts.cpp
     src/skeletons.cpp

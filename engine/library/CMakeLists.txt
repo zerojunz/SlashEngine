@@ -7,6 +7,7 @@ add_library(slash_library
     src/music.cpp
     src/search.cpp
     src/team.cpp
+    src/team_security.cpp
     src/team_server.cpp)
 add_library(slash::library ALIAS slash_library)
 

@@ -314,6 +314,7 @@ add_executable(slash_tests
     test_style.cpp
     test_syntax_highlighter.cpp
     test_taa.cpp
+    test_team_server_importer.cpp
     test_temporal_upscaler.cpp
     test_terrain_streaming_rvt.cpp
     test_test_run.cpp
