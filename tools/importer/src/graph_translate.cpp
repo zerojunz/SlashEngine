@@ -93,12 +93,19 @@ ShaderGraphConversionResult translate_shader_graph(SourceEngineKind source,
     res.nodes.reserve(nodes.size());
     std::set<std::string> known_ids;
     for (const ExternalShaderNode& n : nodes) {
-        if (n.id.empty() || !known_ids.insert(n.id).second) {
+        if (n.id.empty()) {
             res.diagnostics.push_back(TranslationDiagnostic{
                 .severity = "error",
                 .line = 0U,
                 .source_symbol = n.id,
-                .message = "empty or duplicate shader node id",
+                .message = "empty shader node id",
+            });
+        } else if (!known_ids.insert(n.id).second) {
+            res.diagnostics.push_back(TranslationDiagnostic{
+                .severity = "error",
+                .line = 0U,
+                .source_symbol = n.id,
+                .message = "duplicate shader node id",
             });
         }
     }

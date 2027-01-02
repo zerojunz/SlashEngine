@@ -92,8 +92,16 @@ constexpr std::uint32_t kMaxChunkBytes = 64U * 1024U * 1024U;
 }
 
 [[nodiscard]] bool is_valid_claim(std::string_view s) noexcept {
-    return !s.empty() && s.find('|') == std::string_view::npos &&
-           s.find('.') == std::string_view::npos;
+    if (s.empty() || s.find('|') != std::string_view::npos) {
+        return false;
+    }
+    for (const char c : s) {
+        const auto uc = static_cast<unsigned char>(c);
+        if (uc < 0x20U || uc == 0x7FU) {
+            return false;
+        }
+    }
+    return true;
 }
 
 [[nodiscard]] std::string_view role_to_string(TeamRole role) noexcept {
