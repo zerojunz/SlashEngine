@@ -45,7 +45,8 @@ struct Settings {
     Pseudolocalization pseudolocalization;
     RootDirection root_node_layout_direction = RootDirection::ApplicationLocale;
     bool force_right_to_left_layout_direction = false;
-    std::map<std::string, std::map<std::string, std::string, std::less<>>, std::less<>> remaps;
+    std::map<std::string, std::map<std::string, std::string, std::less<>>, std::less<>>
+        remaps{}; // NOLINT(readability-redundant-member-init)
 };
 
 [[nodiscard]] json::Value settings_schema();
