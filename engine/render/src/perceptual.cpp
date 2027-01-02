@@ -345,12 +345,12 @@ perceptual_difference(const Image& a, const Image& b, const Image& regions,
             const double f = std::min(1.0, (std::abs(edge_a[i] - edge_b[i]) / 0.4) +
                                                (std::abs(point_a[i] - point_b[i]) / 0.4));
             double e = 0.0;
-            if (c > 0.0) {
+            const float cf = static_cast<float>(c);
+            if (cf > 0.0F) {
                 const double exponent = 1.0 - f;
                 e = exponent <= 0.0 ? 1.0
-                                    : std::clamp(static_cast<double>(
-                                                     slash::exp(slash::ln(static_cast<float>(c)) *
-                                                                static_cast<float>(exponent))),
+                                    : std::clamp(static_cast<double>(slash::exp(
+                                                     slash::ln(cf) * static_cast<float>(exponent))),
                                                  0.0, 1.0);
             }
             error_map[i] = e;

@@ -253,9 +253,10 @@ The skin look (`Surface3D::look == "skin"`, `Material3D::look == SurfaceLook::Sk
 `MeshSurfaceUniforms` (`look` and `look_detail`, 848 bytes total, keeping bytes `0..815` identical
 for `Standard`) and binds `scatter_texture`, `cavity_texture` and `detail_normal_texture` to mesh
 texture slots 6, 7 and 8 (bypassing the visibility buffer when `scatter_texture` is used, since
-`VIS_BUFFER` occupies slot 6 with the reflection probe atlas). In `mesh.hlsl`, `mesh_plain.hlsl`
-and `src/mesh.cpp`, skin blends the tiled detail normal map into the base normal via reoriented
-normal mapping faded linearly to 0 between `detail_fade_m` and `2 * detail_fade_m`, evaluates two
+`VIS_BUFFER` occupies slot 6 with the reflection probe atlas). In `mesh.hlsl` (including the
+`mesh_plain` OpenGL variant) and `src/mesh.cpp`, skin blends the tiled detail normal map into the
+base normal via reoriented normal mapping faded linearly to 0 between `detail_fade_m` and
+`2 * detail_fade_m`, evaluates two
 GGX specular lobes (`roughness` tight and `skin_roughness_2` broad mixed by `skin_lobe_mix`) at
 IOR 1.4 (`f0 = 0.028`) for both direct lights and two-lobe radiance-cube ambient reflections, and
 scales specular by `1 - cavity_strength * (1 - cavity)`. With `subsurface_enabled`, `SUBSURFACE`

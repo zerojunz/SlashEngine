@@ -829,10 +829,11 @@ struct BssrdfExit {
     vec3 face;
     vec3 base;
     vec3 weight;
+    float metallic;
 };
 
 BssrdfExit sample_skin_bssrdf(uint target_draw, float scatter_distance_m, vec3 p_in, vec3 n_frame,
-                              uint seed, inout uint counter) {
+                              vec3 ray_origin, uint seed, inout uint counter) {
     BssrdfExit exit_out;
     exit_out.hit = false;
     exit_out.point = vec3(0.0);
@@ -840,6 +841,7 @@ BssrdfExit sample_skin_bssrdf(uint target_draw, float scatter_distance_m, vec3 p
     exit_out.face = vec3(0.0);
     exit_out.base = vec3(0.0);
     exit_out.weight = vec3(0.0);
+    exit_out.metallic = 0.0;
 
     vec3 d_rgb = scatter_distance_m * kBurleyRatio;
     float u_ch = next_random(seed, counter);
@@ -887,6 +889,9 @@ BssrdfExit sample_skin_bssrdf(uint target_draw, float scatter_distance_m, vec3 p
     vec3 probe_dir = -axis;
     float probe_len = 2.0 * half_len;
 
+    Draw draw = draws[target_draw];
+    uint flags = draw.options.x;
+    bool alpha_tested = (flags & (kAlphaScissor | kHasAlpha)) != 0u;
     uint hit_count = 0u;
     uint chosen_prim = 0u;
     vec2 chosen_bary = vec2(0.0);
@@ -903,20 +908,33 @@ BssrdfExit sample_skin_bssrdf(uint target_draw, float scatter_distance_m, vec3 p
         if (!(cand_t > 0.0 && cand_t < probe_len)) {
             continue;
         }
+        uint cand_prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(probe, false));
+        vec2 cand_bary = rayQueryGetIntersectionBarycentricsEXT(probe, false);
+        mat4x3 cand_xform = rayQueryGetIntersectionObjectToWorldEXT(probe, false);
+        if (alpha_tested) {
+            Pixel cand_px = pixel_at(draw, cand_prim, cand_bary, cand_xform);
+            float cand_alpha = albedo_at(draw, cand_px).a;
+            if ((flags & kAlphaScissor) != 0u) {
+                if (cand_alpha < uintBitsToFloat(draw.options.y)) {
+                    continue;
+                }
+            } else if (cand_alpha < 1.0 &&
+                       unit_of(mix_bits(probe_seed ^ mix_bits(cand_prim))) >= cand_alpha) {
+                continue;
+            }
+        }
         ++hit_count;
         float u_res = unit_of(mix_bits(probe_seed ^ mix_bits(hit_count)));
         if (hit_count == 1u || u_res * float(hit_count) < 1.0) {
-            chosen_prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(probe, false));
-            chosen_bary = rayQueryGetIntersectionBarycentricsEXT(probe, false);
-            chosen_xform = rayQueryGetIntersectionObjectToWorldEXT(probe, false);
+            chosen_prim = cand_prim;
+            chosen_bary = cand_bary;
+            chosen_xform = cand_xform;
         }
     }
     if (hit_count == 0u) {
         return exit_out;
     }
-    Draw draw = draws[target_draw];
     Pixel pixel = pixel_at(draw, chosen_prim, chosen_bary, chosen_xform);
-    uint flags = draw.options.x;
     vec3 base_out;
     if ((flags & kAlbedoTextureSrgb) != 0u) {
         base_out = srgb_to_linear(draw.albedo.rgb) * texel(draw.textures.x, pixel.uv).rgb;
@@ -926,7 +944,10 @@ BssrdfExit sample_skin_bssrdf(uint target_draw, float scatter_distance_m, vec3 p
     } else {
         base_out = srgb_to_linear(albedo_at(draw, pixel).rgb);
     }
-    vec3 n_out = shade_normal(draw, pixel, true, true, 0.0);
+    float exit_view_dist = length(pixel.world - ray_origin);
+    vec3 n_out = shade_normal(draw, pixel, true, true, exit_view_dist);
+    float exit_metallic =
+        draw.surface.x * dot(texel(draw.textures.y, pixel.uv), draw.metallic_channel);
     vec3 face_out = normalize(-pixel.face);
     if (dot(face_out, n_out) < 0.0) {
         face_out = -face_out;
@@ -965,6 +986,7 @@ BssrdfExit sample_skin_bssrdf(uint target_draw, float scatter_distance_m, vec3 p
     exit_out.normal = n_out;
     exit_out.face = face_out;
     exit_out.base = base_out;
+    exit_out.metallic = exit_metallic;
     exit_out.weight = vec3(burley_profile_f(d_3d, d_rgb.x), burley_profile_f(d_3d, d_rgb.y),
                            burley_profile_f(d_3d, d_rgb.z)) *
                       hit_scale;
@@ -1009,14 +1031,14 @@ vec4 trace_path(float x, float y, uint seed, inout uint counter) {
         bssrdf_exit.hit = false;
         if (is_skin_sss) {
             bssrdf_exit = sample_skin_bssrdf(met.draw_index, met.scatter_distance_m, met.point,
-                                             met.face, seed, counter);
+                                             met.face, origin, seed, counter);
             if (bssrdf_exit.hit) {
                 vec3 diff_light = direct_diffuse_light(draws[met.draw_index].options.z,
                                                        bssrdf_exit.point, bssrdf_exit.face,
                                                        bssrdf_exit.normal, counter);
                 light +=
-                    throughput * bssrdf_exit.weight * bssrdf_exit.base * (1.0 - met.metallic) *
-                    diff_light;
+                    throughput * bssrdf_exit.weight * bssrdf_exit.base *
+                    (1.0 - bssrdf_exit.metallic) * diff_light;
             }
         }
         if (bounce >= paths.z) {
@@ -1042,7 +1064,7 @@ vec4 trace_path(float x, float y, uint seed, inout uint counter) {
             break;
         }
         float specular_share = specular_weight / total;
-        if (diffuse_weight > 0.0) {
+        if (diffuse_weight > 0.0 && (!met.skin_look || specular_weight > 0.0)) {
             specular_share = clamp(specular_share, 0.1, 0.9);
         }
         float pick = next_random(seed, counter);
@@ -1089,8 +1111,9 @@ vec4 trace_path(float x, float y, uint seed, inout uint counter) {
                     if (dot(bssrdf_exit.face, bounced) <= 0.0) {
                         break;
                     }
-                    throughput *= (bssrdf_exit.weight * bssrdf_exit.base * (1.0 - met.metallic)) /
-                                  (1.0 - specular_share);
+                    throughput *=
+                        (bssrdf_exit.weight * bssrdf_exit.base * (1.0 - bssrdf_exit.metallic)) /
+                        (1.0 - specular_share);
                     origin = offset(bssrdf_exit.point, bssrdf_exit.face, bounced);
                 }
             } else {

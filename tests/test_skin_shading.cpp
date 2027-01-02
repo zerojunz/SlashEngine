@@ -473,8 +473,12 @@ TEST_CASE("GPUs scatter Burley skin as the software device does and match analyt
 
     const auto sw = render::create_software_device();
     const Image sw_sss = draw_sss(*sw);
-    if (auto hw = slash::test::gpu_device(); hw != nullptr) {
+    for (const auto& hw : slash::test::hardware_devices()) {
         CAPTURE(render::backend_name(hw->backend()));
+        if (hw->backend() == render::Backend::OpenGl ||
+            hw->backend() == render::Backend::OpenGlEs) {
+            continue;
+        }
         const Image hw_sss = draw_sss(*hw);
         const auto [count, worst] = differing(sw_sss, hw_sss, 2);
         CAPTURE(worst);

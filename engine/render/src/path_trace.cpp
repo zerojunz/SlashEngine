@@ -549,12 +549,13 @@ struct BssrdfExit {
     Float3 face{};
     Float3 base{};
     Float3 weight{};
+    float metallic = 0.0F;
 };
 
 std::optional<BssrdfExit> sample_skin_bssrdf(const PathScene& scene, const PathTextures& textures,
                                              std::uint32_t target_surface, float scatter_distance_m,
                                              const Float3& p_in, const Float3& n_frame,
-                                             Random& random) {
+                                             const Float3& ray_origin, Random& random) {
     const std::array<float, 3> d_rgb{scatter_distance_m * kBurleyRatio.x,
                                      scatter_distance_m * kBurleyRatio.y,
                                      scatter_distance_m * kBurleyRatio.z};
@@ -610,7 +611,9 @@ std::optional<BssrdfExit> sample_skin_bssrdf(const PathScene& scene, const PathT
     MeshPixel pixel = pixel_at(scene, tri, probe.chosen.crossing.u, probe.chosen.crossing.v, true);
     sample_texels(scene, textures, tri.draw,
                   uv_at(scene, tri, probe.chosen.crossing.u, probe.chosen.crossing.v), pixel);
-    const std::optional<PathSurface> exit_surf = path_surface(draw.surface, pixel);
+    const Float3 to_ray = sub(pixel.world, ray_origin);
+    const float exit_view_dist = std::sqrt(dot(to_ray, to_ray));
+    const std::optional<PathSurface> exit_surf = path_surface(draw.surface, pixel, exit_view_dist);
     if (!exit_surf) {
         return std::nullopt;
     }
@@ -653,7 +656,8 @@ std::optional<BssrdfExit> sample_skin_bssrdf(const PathScene& scene, const PathT
                       .normal = exit_surf->normal,
                       .face = face_out,
                       .base = exit_surf->base,
-                      .weight = weight};
+                      .weight = weight,
+                      .metallic = exit_surf->metallic};
 }
 
 struct Met {
@@ -766,16 +770,18 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
         std::optional<BssrdfExit> bssrdf_exit;
         if (is_skin_sss) {
             const PathDraw& draw = scene.draws[met->draw_index];
-            bssrdf_exit = sample_skin_bssrdf(scene, textures, draw.surface_id,
-                                             surface->scatter_distance_m, point, face, random);
+            bssrdf_exit =
+                sample_skin_bssrdf(scene, textures, draw.surface_id, surface->scatter_distance_m,
+                                   point, face, origin, random);
             if (bssrdf_exit) {
                 const Float3 diff_light =
                     direct_diffuse_light(scene, textures, draw, bssrdf_exit->point,
                                          bssrdf_exit->face, bssrdf_exit->normal, random);
-                light = add(light, mul(throughput,
-                                       mul(bssrdf_exit->weight,
-                                           mul(scale(bssrdf_exit->base, 1.0F - surface->metallic),
-                                               diff_light))));
+                light =
+                    add(light, mul(throughput,
+                                   mul(bssrdf_exit->weight,
+                                       mul(scale(bssrdf_exit->base, 1.0F - bssrdf_exit->metallic),
+                                           diff_light))));
             }
         }
         if (bounce >= scene.bounces) {
@@ -802,7 +808,7 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
             break;
         }
         float specular_share = specular_weight / total;
-        if (diffuse_weight > 0.0F) {
+        if (diffuse_weight > 0.0F && (!surface->skin_look || specular_weight > 0.0F)) {
             specular_share = std::clamp(specular_share, 0.1F, 0.9F);
         }
         const float pick = random.next();
@@ -848,10 +854,11 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
                     if (dot(bssrdf_exit->face, next) <= 0.0F) {
                         break;
                     }
-                    throughput = mul(throughput,
-                                     scale(mul(bssrdf_exit->weight,
-                                               scale(bssrdf_exit->base, 1.0F - surface->metallic)),
-                                           1.0F / (1.0F - specular_share)));
+                    throughput =
+                        mul(throughput,
+                            scale(mul(bssrdf_exit->weight,
+                                      scale(bssrdf_exit->base, 1.0F - bssrdf_exit->metallic)),
+                                  1.0F / (1.0F - specular_share)));
                     origin = offset(bssrdf_exit->point, bssrdf_exit->face, next);
                 }
             } else {

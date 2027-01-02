@@ -2041,7 +2041,8 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
 
     const Float3 view =
         normalize(sub({scene.camera[0], scene.camera[1], scene.camera[2]}, pixel.world));
-    const bool is_skin_look = !terrain && surface.look[0] > 0.5F && surface.look[0] < 1.5F;
+    const bool is_skin_look =
+        !terrain && !pixel.game && surface.look[0] > 0.5F && surface.look[0] < 1.5F;
     const float cavity =
         is_skin_look && (flags & kMeshCavityTexture) != 0 ? pixel.texels[7][0] : 1.0F;
     const float cavity_factor = is_skin_look ? (1.0F - (surface.look[3] * (1.0F - cavity))) : 1.0F;

@@ -983,7 +983,9 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
             const auto img_idx = static_cast<int>(out.model.images.size());
             out.model.images.push_back(ModelImage{.path = {}, .image = std::move(rough_img)});
             skin_mat.roughness_image = img_idx;
-            skin_mat.metallic_image = img_idx;
+            if (skin_mat.metallic_image < 0) {
+                skin_mat.metallic_image = img_idx;
+            }
         }
     }
 
