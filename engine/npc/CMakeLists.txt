@@ -1,5 +1,6 @@
 add_library(slash_npc
     src/abilities.cpp
+    src/behavior_tree.cpp
     src/brain.cpp
     src/crowd.cpp
     src/fauna.cpp
