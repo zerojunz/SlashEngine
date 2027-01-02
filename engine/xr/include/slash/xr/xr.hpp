@@ -218,7 +218,7 @@ struct MultiviewEye {
 struct MultiviewState {
     bool requested = false;
     bool active = false;
-    bool depth_layer = false;
+    bool depth_layer_supported = false;
     bool desktop_vsync_decoupled = false;
     std::string mode;
     std::vector<MultiviewEye> eyes;

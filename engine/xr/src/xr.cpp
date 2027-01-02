@@ -6,6 +6,7 @@
 
 #include "slash/asset/assets.hpp"
 #include "slash/core/log.hpp"
+#include "slash/render/mesh.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/world/components.hpp"
 #include "slash/xr/face.hpp"
@@ -14,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string>
 #include <utility>
@@ -1010,6 +1012,10 @@ json::Value state_json(const world::World& world, const std::vector<std::string>
                     runtime["graphics"] = openxr->graphics;
                 }
                 runtime["frames"] = openxr->frames;
+                runtime["multiview"] = openxr->multiview;
+                runtime["depth_layer_supported"] = openxr->depth_layer_supported;
+                runtime["last_predicted_display_time"] = openxr->last_predicted_display_time;
+                runtime["last_pose_display_time"] = openxr->last_pose_display_time;
                 entry["openxr"] = std::move(runtime);
             }
             entry["view_count"] = static_cast<std::int64_t>(interface->view_count());
@@ -1136,58 +1142,25 @@ json::Value state_json(const world::World& world, const std::vector<std::string>
     mv_json["active"] = mv.active;
     mv_json["mode"] = mv.mode;
     mv_json["view_count"] = static_cast<std::int64_t>(mv.eyes.size());
-    mv_json["depth_layer"] = mv.depth_layer;
+    mv_json["depth_layer_supported"] = mv.depth_layer_supported;
     mv_json["desktop_vsync_decoupled"] = mv.desktop_vsync_decoupled;
     out["multiview"] = std::move(mv_json);
     return out;
 }
 
 Matrix4 projection_matrix(const Fov& fov, float near_plane, float far_plane) noexcept {
-    const float n = near_plane > 1.0e-4F ? near_plane : 0.05F;
-    const float f = far_plane > n + 1.0e-3F ? far_plane : n + 1000.0F;
-    auto safe_tan = [](float rad) noexcept -> float {
-        const float clamped = std::clamp(rad, -1.55F, 1.55F);
-        const Vec2f cs = slash::cos_sin(clamped);
-        return cs.y / std::max(1.0e-4F, cs.x);
-    };
-    const float l = safe_tan(fov.left);
-    const float r = safe_tan(fov.right);
-    const float d = safe_tan(fov.down);
-    const float u = safe_tan(fov.up);
-    const float w = std::max(1.0e-4F, r - l);
-    const float h = std::max(1.0e-4F, u - d);
-    Matrix4 m{};
-    m[0] = 2.0F / w;
-    m[5] = 2.0F / h;
-    m[8] = (r + l) / w;
-    m[9] = (u + d) / h;
-    m[10] = -(f + n) / (f - n);
-    m[11] = -1.0F;
-    m[14] = -(2.0F * f * n) / (f - n);
-    return m;
+    const float n = (std::isfinite(near_plane) && near_plane > 1.0e-4F) ? near_plane : 0.05F;
+    const float f =
+        (std::isfinite(far_plane) && far_plane > n + 1.0e-3F) ? far_plane : (n + 1000.0F);
+    const float l = std::isfinite(fov.left) ? fov.left : -1.0F;
+    const float r = (std::isfinite(fov.right) && fov.right > l + 1.0e-4F) ? fov.right : (l + 2.0F);
+    const float d = std::isfinite(fov.down) ? fov.down : -1.0F;
+    const float u = (std::isfinite(fov.up) && fov.up > d + 1.0e-4F) ? fov.up : (d + 2.0F);
+    return render::frustum(l, r, d, u, n, f);
 }
 
 Matrix4 view_matrix(const world::Affine3D& transform) noexcept {
-    const Vec3f rx = to_float(transform.x);
-    const Vec3f ry = to_float(transform.y);
-    const Vec3f rz = to_float(transform.z);
-    const Vec3f o = to_float(transform.origin);
-    auto dot = [](Vec3f a, Vec3f b) noexcept { return (a.x * b.x) + (a.y * b.y) + (a.z * b.z); };
-    Matrix4 m{};
-    m[0] = rx.x;
-    m[1] = ry.x;
-    m[2] = rz.x;
-    m[4] = rx.y;
-    m[5] = ry.y;
-    m[6] = rz.y;
-    m[8] = rx.z;
-    m[9] = ry.z;
-    m[10] = rz.z;
-    m[12] = -dot(rx, o);
-    m[13] = -dot(ry, o);
-    m[14] = -dot(rz, o);
-    m[15] = 1.0F;
-    return m;
+    return world::orthonormalized(transform).inverse().matrix();
 }
 
 XrPacingPolicy pacing_policy(const world::World& world) {
@@ -1214,7 +1187,7 @@ MultiviewState multiview_state(const world::World& world, float near_plane, floa
                                 .projection = projection_matrix(v.fov, near_plane, far_plane)});
         }
         if (const OpenXRInfo* oxr = openxr_info(*primary); oxr != nullptr) {
-            out.depth_layer = oxr->depth_layer;
+            out.depth_layer_supported = oxr->depth_layer_supported;
         }
     }
 
@@ -1224,9 +1197,12 @@ MultiviewState multiview_state(const world::World& world, float near_plane, floa
     } else if (out.eyes.size() >= 2U) {
         out.active = true;
         out.mode = "single_pass_multiview";
+    } else if (out.eyes.size() == 1U) {
+        out.active = false;
+        out.mode = "mono";
     } else {
         out.active = false;
-        out.mode = "dual_pass_fallback";
+        out.mode = "inactive";
     }
     return out;
 }

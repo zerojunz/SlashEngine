@@ -476,9 +476,7 @@ Result<void> OpenXR::create_instance(const Settings& settings, std::string_view 
     }
     info_.api_version = version_text(version_);
     info_.extensions.assign(enabled_.begin(), enabled_.end());
-    info_.depth_layer = enabled_.contains(XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME);
-    info_.multiview =
-        settings.shaders && view_configuration_ == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    info_.depth_layer_supported = enabled_.contains(XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME);
 
     auto instance_properties = made<XrInstanceProperties>(XR_TYPE_INSTANCE_PROPERTIES);
     if (XR_SUCCEEDED(xrGetInstanceProperties(instance_, &instance_properties))) {
@@ -507,8 +505,6 @@ Result<void> OpenXR::create_instance(const Settings& settings, std::string_view 
     view_configuration_ = settings.view_configuration == "mono"
                               ? XR_VIEW_CONFIGURATION_TYPE_PRIMARY_MONO
                               : XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
-    info_.multiview =
-        settings.shaders && view_configuration_ == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
     count = 0;
     if (!check(xrEnumerateViewConfigurations(instance_, system_, 0, &count, nullptr),
                "failed to get view configuration count") ||
@@ -530,6 +526,9 @@ Result<void> OpenXR::create_instance(const Settings& settings, std::string_view 
                "failed to enumerate view configuration views")) {
         return fail("OpenXR: the headset's views couldn't be read");
     }
+    info_.multiview = settings.shaders &&
+                      view_configuration_ == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO &&
+                      view_configuration_views_.size() >= 2U;
     views_.assign(count, made<XrView>(XR_TYPE_VIEW));
     transform_for_view_.assign(count, {});
     for (std::size_t view = 0; view < transform_for_view_.size(); ++view) {
@@ -1275,7 +1274,8 @@ void OpenXR::process(world::World& world) {
     poll_events(world);
     if (running_) {
         if (drawing()) {
-            if (frame_state_.predictedDisplayTime != 0 && !play_space_dirty_) {
+            if (frame_state_.predictedDisplayTime != 0 && info_.last_pose_display_time == 0 &&
+                !play_space_dirty_) {
                 sync_actions(world);
             }
         } else if (wait_frame()) {
@@ -1368,7 +1368,11 @@ Result<OpenXRFrame> OpenXR::begin_frame(world::World& world) {
     info_.last_predicted_display_time = frame_state_.predictedDisplayTime;
     locate_views();
     sync_actions(world);
-    info_.last_pose_display_time = frame_state_.predictedDisplayTime;
+    if (view_pose_valid_) {
+        set_pose(world, "head", "default", head_transform_, head_linear_velocity_,
+                 head_angular_velocity_, head_confidence_);
+        info_.last_pose_display_time = frame_state_.predictedDisplayTime;
+    }
     auto begin = made<XrFrameBeginInfo>(XR_TYPE_FRAME_BEGIN_INFO);
     if (const XrResult result = xrBeginFrame(session_, &begin); XR_FAILED(result)) {
         return fail("OpenXR: failed to begin frame [" + error_string(instance_, result) + "]")
@@ -1377,7 +1381,7 @@ Result<OpenXRFrame> OpenXR::begin_frame(world::World& world) {
     frame_begun_ = true;
     frame.render = frame_state_.shouldRender == XR_TRUE;
     frame.multiview = info_.multiview;
-    frame.depth_layer = info_.depth_layer;
+    frame.depth_layer_supported = info_.depth_layer_supported;
     frame.predicted_display_time = frame_state_.predictedDisplayTime;
     if (!frame.render) {
         return frame;
