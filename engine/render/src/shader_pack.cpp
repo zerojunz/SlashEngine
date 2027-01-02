@@ -18,7 +18,7 @@ constexpr std::array<std::uint8_t, 4U> kMagic{'S', 'L', 'S', 'P'};
 constexpr std::size_t kHeaderBytes = 4U + 4U + 4U + 32U;
 constexpr std::size_t kMaxEntryCount = 100000U;
 constexpr std::size_t kMaxStringBytes = 4096U;
-constexpr std::size_t kMaxBytecodeBytes = 64U * 1024U * 1024U;
+constexpr std::size_t kMaxBytecodeBytes = std::size_t{64U} * 1024U * 1024U;
 constexpr std::uint64_t kMaxPackFileBytes = 256ULL * 1024ULL * 1024ULL;
 
 [[nodiscard]] bool is_valid_stage(ShaderPackStage stage) noexcept {
