@@ -114,6 +114,7 @@ TEST_CASE("P1-04 BUG-05: xr.shaders.enabled produces stereo multiview state matc
     REQUIRE(mv_inactive != nullptr);
     REQUIRE(mv_inactive->find("render_mode") != nullptr);
     CHECK(mv_inactive->find("render_mode")->as_string() == "inactive");
+    REQUIRE(mv_inactive->find("view_count") != nullptr);
     CHECK(mv_inactive->find("view_count")->as_int() == 0);
 
     (void)xr::use_test_interface(mono_world);
@@ -148,8 +149,7 @@ TEST_CASE("P1-04 BUG-05: xr.shaders.enabled produces stereo multiview state matc
     const float nan = std::numeric_limits<float>::quiet_NaN();
     const xr::Fov bad_fov{.left = nan, .right = -2.0F, .down = 1.0F, .up = 0.5F};
     const xr::Matrix4 fallback_proj = xr::projection_matrix(bad_fov, -1.0F, 0.01F);
-    const xr::Matrix4 expected_fallback =
-        render::frustum(-1.0F, 1.0F, 1.0F, 3.0F, 0.05F, 1000.05F);
+    const xr::Matrix4 expected_fallback = render::frustum(-1.0F, 1.0F, 1.0F, 3.0F, 0.05F, 1000.05F);
     for (std::size_t i = 0U; i < 16U; ++i) {
         CHECK(std::isfinite(fallback_proj[i]));
         CHECK(fallback_proj[i] == doctest::Approx(expected_fallback[i]));
