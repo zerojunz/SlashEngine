@@ -20,6 +20,7 @@ add_library(slash_world
     src/face.cpp
     src/shapes.cpp
     src/legend.cpp
+    src/ofpa.cpp
     src/path.cpp
     src/physical_bones.cpp
     src/physics_cache.cpp

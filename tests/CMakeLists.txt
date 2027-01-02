@@ -96,6 +96,7 @@ add_executable(slash_tests
     test_csg.cpp
     test_debug.cpp
     test_editor.cpp
+    test_ofpa_livelink.cpp
     test_decal.cpp
     test_damage.cpp
     test_damage_effects.cpp
