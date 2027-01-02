@@ -72,7 +72,7 @@ const PcgSubgraph* PcgPartitionGrid::find_subgraph(std::string_view name) const 
 
 std::vector<PcgRichPoint>
 PcgPartitionGrid::evaluate_cell(PcgPartitionCoord coord, float spacing, std::uint32_t world_seed,
-                                const std::vector<std::string>& subgraph_pipeline) {
+                                const std::vector<std::string>& subgraph_pipeline) const {
     coord.level = std::min<std::uint8_t>(coord.level, 6U);
     const float cell_size = cell_size_for_level(coord.level);
     if (!std::isfinite(cell_size) || cell_size <= 0.0F) {
@@ -84,10 +84,10 @@ PcgPartitionGrid::evaluate_cell(PcgPartitionCoord coord, float spacing, std::uin
     const double z0_d = static_cast<double>(coord.gz) * static_cast<double>(cell_size);
     const double x1_d = x0_d + static_cast<double>(cell_size);
     const double z1_d = z0_d + static_cast<double>(cell_size);
-    const float x0 = static_cast<float>(x0_d);
-    const float z0 = static_cast<float>(z0_d);
-    const float x1 = static_cast<float>(x1_d);
-    const float z1 = static_cast<float>(z1_d);
+    const auto x0 = static_cast<float>(x0_d);
+    const auto z0 = static_cast<float>(z0_d);
+    const auto x1 = static_cast<float>(x1_d);
+    const auto z1 = static_cast<float>(z1_d);
     if (!std::isfinite(x0) || !std::isfinite(z0) || !std::isfinite(x1) || !std::isfinite(z1) ||
         !(x1 > x0) || !(z1 > z0)) {
         return {};

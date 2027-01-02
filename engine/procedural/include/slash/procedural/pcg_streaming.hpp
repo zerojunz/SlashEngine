@@ -63,7 +63,7 @@ public:
 
     [[nodiscard]] std::vector<PcgRichPoint>
     evaluate_cell(PcgPartitionCoord coord, float spacing, std::uint32_t world_seed,
-                  const std::vector<std::string>& subgraph_pipeline);
+                  const std::vector<std::string>& subgraph_pipeline) const;
 
     std::size_t stream_cells(Vec3 viewer, float load_radius, float unload_radius,
                              std::uint8_t level, float spacing, std::uint32_t world_seed,

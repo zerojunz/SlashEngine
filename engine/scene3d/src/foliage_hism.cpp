@@ -190,7 +190,7 @@ FoliageChunkGrid::build_gpu_batches(const FoliageCullParams& params) const {
             if (!std::isfinite(dist_d) || dist_d > far_d_dbl) {
                 continue;
             }
-            const float dist = static_cast<float>(dist_d);
+            const auto dist = static_cast<float>(dist_d);
 
             FoliageGpuInstance inst = src;
             if (dist > near_d && far_d > near_d) {
@@ -244,8 +244,8 @@ Vec2f encode_octahedral_hemi(Vec3 dir) noexcept {
     }
     const double ox = dx / sum;
     const double oz = dz / sum;
-    const float u = static_cast<float>(0.5 * (ox + oz) + 0.5);
-    const float v = static_cast<float>(0.5 * (ox - oz) + 0.5);
+    const auto u = static_cast<float>(0.5 * (ox + oz) + 0.5);
+    const auto v = static_cast<float>(0.5 * (ox - oz) + 0.5);
     return {clamp01(u), clamp01(v)};
 }
 
