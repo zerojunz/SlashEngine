@@ -8,6 +8,7 @@ if(EMSCRIPTEN)
         test_decal.cpp
         test_forward_post.cpp
         test_frame_generation.cpp
+        test_frame_pacer.cpp
         test_frame_graph.cpp
         test_fsr2.cpp
         test_fsr3.cpp
@@ -122,6 +123,7 @@ add_executable(slash_tests
     test_fsr2.cpp
     test_fsr3.cpp
     test_frame_generation.cpp
+    test_frame_pacer.cpp
     test_generated_frames.cpp
     test_denoiser.cpp
     test_frame_generator.cpp
