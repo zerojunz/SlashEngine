@@ -24,9 +24,9 @@ constexpr float kTwoPi = 2.0F * kPi;
 }
 
 [[nodiscard]] Vec3 normalize_safe(Vec3 v, Vec3 fallback) noexcept {
-    const double vx = static_cast<double>(v.x);
-    const double vy = static_cast<double>(v.y);
-    const double vz = static_cast<double>(v.z);
+    const auto vx = static_cast<double>(v.x);
+    const auto vy = static_cast<double>(v.y);
+    const auto vz = static_cast<double>(v.z);
     const double len2 = vx * vx + vy * vy + vz * vz;
     if (!std::isfinite(len2) ||
         len2 <= static_cast<double>(kEpsilon) * static_cast<double>(kEpsilon)) {
@@ -343,7 +343,7 @@ std::optional<UtilityChoice> UtilitySelector::select(const Blackboard& blackboar
             const float raw = c.score_fn(blackboard);
             const double clamped =
                 std::isfinite(raw) ? static_cast<double>(std::clamp(raw, 0.0F, 1.0F)) : 0.0;
-            const double w = static_cast<double>(c.weight);
+            const auto w = static_cast<double>(c.weight);
             weighted_sum += clamped * w;
             weight_sum += w;
             product *= clamped;
@@ -618,7 +618,7 @@ std::vector<Vec3> EnvironmentQuery::generate_grid(const Vec3& center, float half
     const int steps = (!std::isfinite(raw_steps) || raw_steps >= 64.0F)
                           ? 64
                           : std::max(0, static_cast<int>(raw_steps));
-    const auto side = static_cast<std::size_t>(2 * steps + 1);
+    const std::size_t side = static_cast<std::size_t>(steps) * 2U + 1U;
     out.reserve(side * side);
     for (int iz = -steps; iz <= steps; ++iz) {
         for (int ix = -steps; ix <= steps; ++ix) {
