@@ -1637,10 +1637,14 @@ std::size_t Session::undo_full_snapshot_steps() const noexcept {
 }
 
 std::size_t Session::undo_touched_entities(std::size_t index) const noexcept {
-    if (index >= undo_.size() || !undo_[index].delta.has_value()) {
+    if (index >= undo_.size()) {
         return 0;
     }
-    return undo_[index].delta->entities.size();
+    const std::optional<world::WorldDelta>& delta = undo_[index].delta;
+    if (!delta.has_value()) {
+        return 0;
+    }
+    return delta->entities.size();
 }
 
 std::vector<std::string> Session::undo_labels() const {
