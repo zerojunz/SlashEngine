@@ -2233,7 +2233,7 @@ bool sign(const Preset& preset, const Signing& signing, const fs::path& package,
     return true;
 }
 
-std::optional<SymbolArchiveReport> archive_desktop_symbols(const fs::path& package,
+std::optional<SymbolArchiveResult> archive_desktop_symbols(const fs::path& package,
                                                            const fs::path& work,
                                                            const std::string& platform,
                                                            const std::string& binary, bool debug) {
@@ -2267,7 +2267,7 @@ std::optional<SymbolArchiveReport> archive_desktop_symbols(const fs::path& packa
 }
 
 void publish_archived_symbols(const fs::path& work, const fs::path& output,
-                              std::optional<SymbolArchiveReport>& archived_symbols) {
+                              std::optional<SymbolArchiveResult>& archived_symbols) {
     if (!archived_symbols.has_value()) {
         return;
     }
