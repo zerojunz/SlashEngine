@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -42,13 +43,19 @@ TEST_CASE("VirtualShadowMapPool LRU caching, PCSS, radix splat sort, LTC area li
     CHECK(vsm.evictions() == 2U);
     CHECK(vsm.mark_static_cached({0U, 4, 0}));
     CHECK(vsm.invalidate_dynamic_pages(0U, 3, -1, 5, 1) >= 2U);
+    CHECK(vsm.clear_dynamic_dirty({0U, 4, 0}));
+    const VsmPhysicalPage* p4 = vsm.request_page({0U, 4, 0}, 10U);
+    REQUIRE(p4 != nullptr);
+    CHECK_FALSE(p4->dynamic_dirty);
 
     const float pcss_near = compute_pcss_penumbra_radius(10.0F, 9.0F, 0.5F);
     const float pcss_far = compute_pcss_penumbra_radius(10.0F, 2.0F, 0.5F);
     CHECK(pcss_far > pcss_near);
     CHECK(compute_pcss_penumbra_radius(5.0F, 6.0F, 0.5F) == doctest::Approx(0.0));
+    CHECK(std::isfinite(
+        compute_pcss_penumbra_radius(std::numeric_limits<float>::max(), 2.0e-5F, 10.0F)));
 
-    std::vector<GaussianSplatInput> splats(3U);
+    std::vector<GaussianSplatInput> splats(4U);
     splats[0] = {.splat_id = 1U,
                  .view_depth = 12.0F,
                  .screen_x = 10.0F,
@@ -64,11 +71,17 @@ TEST_CASE("VirtualShadowMapPool LRU caching, PCSS, radix splat sort, LTC area li
                  .screen_x = 10.0F,
                  .screen_y = 10.0F,
                  .screen_radius = 4.0F};
+    splats[3] = {.splat_id = 4U,
+                 .view_depth = -0.0F,
+                 .screen_x = 40.0F,
+                 .screen_y = 40.0F,
+                 .screen_radius = 2.0F};
     const SplatTileSortResult sorted = radix_sort_and_bin_splats(splats, 64U, 64U, 16U);
-    REQUIRE(sorted.sorted_indices.size() == 3U);
-    CHECK(sorted.sorted_indices[0] == 1U);
-    CHECK(sorted.sorted_indices[1] == 2U);
-    CHECK(sorted.sorted_indices[2] == 0U);
+    REQUIRE(sorted.sorted_indices.size() == 4U);
+    CHECK(sorted.sorted_indices[0] == 3U);
+    CHECK(sorted.sorted_indices[1] == 1U);
+    CHECK(sorted.sorted_indices[2] == 2U);
+    CHECK(sorted.sorted_indices[3] == 0U);
     CHECK(sorted.tile_counts[0] == 2U);
 
     LtcAreaLightDesc area;
@@ -84,9 +97,13 @@ TEST_CASE("VirtualShadowMapPool LRU caching, PCSS, radix splat sort, LTC area li
 
     AtmosphereParams atm;
     const auto zenith = evaluate_hillaire_sky_transmittance(0.0F, 1.0F, atm);
+    const auto mid = evaluate_hillaire_sky_transmittance(0.0F, 0.2F, atm);
     const auto horizon = evaluate_hillaire_sky_transmittance(0.0F, 0.05F, atm);
-    CHECK(zenith[0] > horizon[0]);
+    const auto ground = evaluate_hillaire_sky_transmittance(0.0F, -0.2F, atm);
+    CHECK(zenith[0] > mid[0]);
+    CHECK(mid[0] > horizon[0]);
     CHECK(zenith[0] > zenith[2]);
+    CHECK(ground[0] == doctest::Approx(0.0));
 }
 
 }

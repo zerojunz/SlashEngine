@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <vector>
 
 namespace slash::render {
@@ -37,14 +38,16 @@ public:
     std::size_t remove_object(std::uint64_t object_id);
     [[nodiscard]] std::vector<SdfgiBrickCoord> consume_dirty_bricks();
     [[nodiscard]] std::size_t dirty_brick_count() const noexcept { return dirty_bricks_.size(); }
+    [[nodiscard]] std::size_t truncated_updates() const noexcept { return truncated_updates_; }
 
 private:
     std::size_t mark_aabb_dirty(const Vec3& bmin, const Vec3& bmax);
 
     float base_brick_size_ = 2.0F;
     std::uint8_t cascade_count_ = 4U;
+    std::size_t truncated_updates_ = 0U;
     std::map<std::uint64_t, SdfgiDynamicObject> objects_;
-    std::map<SdfgiBrickCoord, bool> dirty_bricks_;
+    std::set<SdfgiBrickCoord> dirty_bricks_;
 };
 
 struct VsmPageCoord {
@@ -70,6 +73,7 @@ public:
 
     const VsmPhysicalPage* request_page(VsmPageCoord coord, std::uint64_t frame_index);
     bool mark_static_cached(VsmPageCoord coord);
+    bool clear_dynamic_dirty(VsmPageCoord coord);
     std::size_t invalidate_dynamic_pages(std::uint32_t clipmap, std::int32_t min_px,
                                          std::int32_t min_py, std::int32_t max_px,
                                          std::int32_t max_py);

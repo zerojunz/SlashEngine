@@ -15,7 +15,10 @@ namespace {
 }
 
 [[nodiscard]] std::uint32_t float_to_sortable_u32(float f) noexcept {
-    const float clean = std::isfinite(f) ? f : std::numeric_limits<float>::max();
+    float clean = std::isfinite(f) ? f : std::numeric_limits<float>::max();
+    if (clean == 0.0F) {
+        clean = 0.0F;
+    }
     const auto bits = std::bit_cast<std::uint32_t>(clean);
     const std::uint32_t mask = (bits & 0x80000000U) != 0U ? 0xFFFFFFFFU : 0x80000000U;
     return bits ^ mask;
@@ -32,8 +35,9 @@ namespace {
 }
 
 SdfgiBrickUpdater::SdfgiBrickUpdater(float base_brick_size, std::uint8_t cascade_count) noexcept
-    : base_brick_size_((std::isfinite(base_brick_size) && base_brick_size > 0.1F) ? base_brick_size
-                                                                                  : 2.0F),
+    : base_brick_size_((std::isfinite(base_brick_size) && base_brick_size >= 0.1F)
+                           ? std::clamp(base_brick_size, 0.1F, 1024.0F)
+                           : 2.0F),
       cascade_count_(std::clamp<std::uint8_t>(cascade_count, 1U, 6U)) {}
 
 float SdfgiBrickUpdater::brick_size_for_cascade(std::uint8_t cascade) const noexcept {
@@ -59,14 +63,20 @@ std::size_t SdfgiBrickUpdater::mark_aabb_dirty(const Vec3& bmin, const Vec3& bma
         const std::int32_t ix0 = clamp_brick_index(min_x / bsize);
         const std::int32_t iy0 = clamp_brick_index(min_y / bsize);
         const std::int32_t iz0 = clamp_brick_index(min_z / bsize);
-        const std::int32_t ix1 = std::min(clamp_brick_index(max_x / bsize), ix0 + 16);
-        const std::int32_t iy1 = std::min(clamp_brick_index(max_y / bsize), iy0 + 16);
-        const std::int32_t iz1 = std::min(clamp_brick_index(max_z / bsize), iz0 + 16);
+        const std::int32_t raw_ix1 = clamp_brick_index(max_x / bsize);
+        const std::int32_t raw_iy1 = clamp_brick_index(max_y / bsize);
+        const std::int32_t raw_iz1 = clamp_brick_index(max_z / bsize);
+        const std::int32_t ix1 = std::min(raw_ix1, ix0 + 16);
+        const std::int32_t iy1 = std::min(raw_iy1, iy0 + 16);
+        const std::int32_t iz1 = std::min(raw_iz1, iz0 + 16);
+        if (ix1 < raw_ix1 || iy1 < raw_iy1 || iz1 < raw_iz1) {
+            ++truncated_updates_;
+        }
         for (std::int32_t bz = iz0; bz <= iz1; ++bz) {
             for (std::int32_t by = iy0; by <= iy1; ++by) {
                 for (std::int32_t bx = ix0; bx <= ix1; ++bx) {
                     const SdfgiBrickCoord coord{.bx = bx, .by = by, .bz = bz, .cascade = c};
-                    if (dirty_bricks_.emplace(coord, true).second) {
+                    if (dirty_bricks_.insert(coord).second) {
                         ++marked;
                     }
                 }
@@ -102,8 +112,7 @@ std::size_t SdfgiBrickUpdater::remove_object(std::uint64_t object_id) {
 std::vector<SdfgiBrickCoord> SdfgiBrickUpdater::consume_dirty_bricks() {
     std::vector<SdfgiBrickCoord> out;
     out.reserve(dirty_bricks_.size());
-    for (const auto& [coord, flag] : dirty_bricks_) {
-        (void)flag;
+    for (const SdfgiBrickCoord& coord : dirty_bricks_) {
         out.push_back(coord);
     }
     dirty_bricks_.clear();
@@ -116,13 +125,13 @@ VirtualShadowMapPool::VirtualShadowMapPool(std::uint32_t max_physical_pages) noe
 const VsmPhysicalPage* VirtualShadowMapPool::request_page(VsmPageCoord coord,
                                                           std::uint64_t frame_index) {
     if (const auto it = pages_.find(coord); it != pages_.end()) {
-        it->second.last_used_frame = frame_index;
+        it->second.last_used_frame = std::max(it->second.last_used_frame, frame_index);
         return &it->second;
     }
     std::uint32_t slot = 0U;
     if (pages_.size() >= max_pages_) {
         auto victim = pages_.begin();
-        for (auto it = pages_.begin(); it != pages_.end(); ++it) {
+        for (auto it = std::next(pages_.begin()); it != pages_.end(); ++it) {
             if (it->second.last_used_frame < victim->second.last_used_frame ||
                 (it->second.last_used_frame == victim->second.last_used_frame &&
                  it->first < victim->first)) {
@@ -156,6 +165,15 @@ bool VirtualShadowMapPool::mark_static_cached(VsmPageCoord coord) {
     return true;
 }
 
+bool VirtualShadowMapPool::clear_dynamic_dirty(VsmPageCoord coord) {
+    const auto it = pages_.find(coord);
+    if (it == pages_.end()) {
+        return false;
+    }
+    it->second.dynamic_dirty = false;
+    return true;
+}
+
 std::size_t VirtualShadowMapPool::invalidate_dynamic_pages(std::uint32_t clipmap,
                                                            std::int32_t min_px, std::int32_t min_py,
                                                            std::int32_t max_px,
@@ -184,7 +202,15 @@ float compute_pcss_penumbra_radius(float receiver_depth, float avg_blocker_depth
         receiver_depth <= avg_blocker_depth || light_angular_size <= 0.0F) {
         return 0.0F;
     }
-    return ((receiver_depth - avg_blocker_depth) / avg_blocker_depth) * light_angular_size;
+    const double r =
+        ((static_cast<double>(receiver_depth) - static_cast<double>(avg_blocker_depth)) /
+         static_cast<double>(avg_blocker_depth)) *
+        static_cast<double>(light_angular_size);
+    if (!std::isfinite(r) || r <= 0.0) {
+        return 0.0F;
+    }
+    const double max_f = static_cast<double>(std::numeric_limits<float>::max());
+    return static_cast<float>(std::min(r, max_f));
 }
 
 SplatTileSortResult radix_sort_and_bin_splats(const std::vector<GaussianSplatInput>& splats,
@@ -285,11 +311,15 @@ std::array<float, 3> evaluate_ltc_area_light(const Vec3& shading_pos, const Vec3
     const double lx = lpx - spx;
     const double ly = lpy - spy;
     const double lz = lpz - spz;
-    const double dist_sq = lx * lx + ly * ly + lz * lz;
-    if (dist_sq <= 1.0e-8) {
+    const double dist = std::hypot(lx, std::hypot(ly, lz));
+    if (!std::isfinite(dist) || dist <= 1.0e-4) {
         return {0.0F, 0.0F, 0.0F};
     }
-    const double inv_d = 1.0 / std::sqrt(dist_sq);
+    const double dist_sq = dist * dist;
+    if (!std::isfinite(dist_sq)) {
+        return {0.0F, 0.0F, 0.0F};
+    }
+    const double inv_d = 1.0 / dist;
     const double dir_x = lx * inv_d;
     const double dir_y = ly * inv_d;
     const double dir_z = lz * inv_d;
@@ -297,32 +327,44 @@ std::array<float, 3> evaluate_ltc_area_light(const Vec3& shading_pos, const Vec3
     const double snx = shading_normal.x;
     const double sny = shading_normal.y;
     const double snz = shading_normal.z;
-    const double sn_len = std::sqrt(snx * snx + sny * sny + snz * snz);
+    const double sn_len = std::hypot(snx, std::hypot(sny, snz));
     const double lnx = light.normal.x;
     const double lny = light.normal.y;
     const double lnz = light.normal.z;
-    const double ln_len = std::sqrt(lnx * lnx + lny * lny + lnz * lnz);
+    const double ln_len = std::hypot(lnx, std::hypot(lny, lnz));
     if (!std::isfinite(sn_len) || !std::isfinite(ln_len) || sn_len <= 1.0e-7 || ln_len <= 1.0e-7) {
         return {0.0F, 0.0F, 0.0F};
     }
     const double ndotl = std::max(0.0, (dir_x * snx + dir_y * sny + dir_z * snz) / sn_len);
     const double ldot = std::max(0.0, ((-dir_x) * lnx + (-dir_y) * lny + (-dir_z) * lnz) / ln_len);
-    if (ndotl <= 0.0 || ldot <= 0.0) {
+    if (!std::isfinite(ndotl) || !std::isfinite(ldot) || ndotl <= 0.0 || ldot <= 0.0) {
         return {0.0F, 0.0F, 0.0F};
     }
     const double area =
         4.0 * static_cast<double>(light.half_width) * static_cast<double>(light.half_height);
-    const double solid_angle = (area * ldot) / (dist_sq + area * 0.25);
+    if (!std::isfinite(area) || area <= 0.0) {
+        return {0.0F, 0.0F, 0.0F};
+    }
+    const double denom = dist_sq + area * 0.25;
+    if (!std::isfinite(denom) || denom <= 1.0e-12) {
+        return {0.0F, 0.0F, 0.0F};
+    }
+    const double solid_angle = (area * ldot) / denom;
     const double rough =
         std::clamp(std::isfinite(roughness) ? static_cast<double>(roughness) : 0.5, 0.05, 1.0);
     const double ltc_scale = (ndotl * solid_angle) / (std::numbers::pi * (0.5 + 0.5 * rough));
-    const auto safe_rad = [](float v) noexcept -> double {
-        return (std::isfinite(v) && v > 0.0F) ? static_cast<double>(v) : 0.0;
+    const double max_f = static_cast<double>(std::numeric_limits<float>::max());
+    const auto safe_chan = [ltc_scale, max_f](float v) noexcept -> float {
+        if (!std::isfinite(v) || v <= 0.0F) {
+            return 0.0F;
+        }
+        const double out = ltc_scale * static_cast<double>(v);
+        return std::isfinite(out) ? static_cast<float>(std::clamp(out, 0.0, max_f)) : 0.0F;
     };
     return {
-        static_cast<float>(std::max(0.0, ltc_scale * safe_rad(light.radiance[0]))),
-        static_cast<float>(std::max(0.0, ltc_scale * safe_rad(light.radiance[1]))),
-        static_cast<float>(std::max(0.0, ltc_scale * safe_rad(light.radiance[2]))),
+        safe_chan(light.radiance[0]),
+        safe_chan(light.radiance[1]),
+        safe_chan(light.radiance[2]),
     };
 }
 
@@ -334,6 +376,9 @@ std::array<float, 3> evaluate_hillaire_sky_transmittance(float altitude_km, floa
             : 100.0F;
     const float h = std::clamp(std::isfinite(altitude_km) ? altitude_km : 0.0F, 0.0F, top_km);
     const float mu = std::clamp(std::isfinite(cos_zenith) ? cos_zenith : 1.0F, -1.0F, 1.0F);
+    if (mu < 0.0F) {
+        return {0.0F, 0.0F, 0.0F};
+    }
     const float hr =
         (std::isfinite(params.rayleigh_scale_height_km) && params.rayleigh_scale_height_km > 0.1F)
             ? params.rayleigh_scale_height_km
@@ -346,8 +391,8 @@ std::array<float, 3> evaluate_hillaire_sky_transmittance(float altitude_km, floa
         std::clamp(std::isfinite(params.multi_scatter_factor) ? params.multi_scatter_factor : 0.25F,
                    0.0F, 1.0F);
 
-    const float airmass =
-        1.0F / (std::max(mu, 0.05F) + 0.15F * slash::exp(-3.885F * std::max(mu, 0.0F)));
+    const float m = std::max(mu, 0.05F);
+    const float airmass = 1.0F / (m + 0.15F * slash::exp(-3.885F * m));
     const float rho_r = slash::exp(-h / hr) * hr * airmass;
     const float rho_m = slash::exp(-h / hm) * hm * airmass;
 
@@ -357,8 +402,8 @@ std::array<float, 3> evaluate_hillaire_sky_transmittance(float altitude_km, floa
     for (std::size_t c = 0U; c < 3U; ++c) {
         const float tau = kBetaRayleigh[c] * rho_r + kBetaMie * rho_m;
         const float direct = slash::exp(-std::min(tau, 40.0F));
-        const float multi = (1.0F - direct) * ms * 0.25F;
-        trans[c] = std::clamp(direct + multi, 0.0F, 1.0F);
+        const float scattered = direct * (1.0F + ms * 0.25F * (1.0F - direct));
+        trans[c] = std::clamp(scattered, 0.0F, 1.0F);
     }
     return trans;
 }
