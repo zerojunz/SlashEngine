@@ -63,14 +63,22 @@ struct CompiledPass {
     std::uint32_t group = 0;
 };
 
+struct HeapAllocation {
+    std::uint32_t heap_index = 0U;
+    std::uint64_t offset_bytes = 0U;
+    std::uint64_t size_bytes = 0U;
+};
+
 struct CompiledGraph {
     std::vector<CompiledPass> passes;
     std::vector<std::uint32_t> culled;
     std::vector<std::uint32_t> slots;
     std::vector<GraphShape> allocations;
+    std::vector<HeapAllocation> heap_allocations;
     std::uint32_t groups = 0;
     std::uint64_t transient_bytes = 0;
     std::uint64_t allocated_bytes = 0;
+    std::uint64_t aliased_bytes = 0;
 };
 
 struct FrameGraphReport {
@@ -86,6 +94,7 @@ struct FrameGraphReport {
     std::uint32_t groups = 0;
     std::uint64_t transient_bytes = 0;
     std::uint64_t allocated_bytes = 0;
+    std::uint64_t aliased_bytes = 0;
 
     void add(const FrameGraphReport& other);
 };

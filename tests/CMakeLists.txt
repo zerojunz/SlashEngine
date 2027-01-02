@@ -122,6 +122,7 @@ add_executable(slash_tests
     test_denoiser.cpp
     test_frame_generator.cpp
     test_frame_summary.cpp
+    test_framegraph_aliasing_hdr.cpp
     test_gameplay.cpp
     test_gaussian_splats.cpp
     test_generators.cpp

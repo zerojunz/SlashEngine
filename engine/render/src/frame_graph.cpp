@@ -132,7 +132,23 @@ Result<CompiledGraph> FrameGraph::compile() const {
     std::ranges::stable_sort(order,
                              [&](GraphResource a, GraphResource b) { return first[a] < first[b]; });
     compiled.slots.assign(resource_count, kNone);
+    compiled.heap_allocations.assign(resource_count, {});
     std::vector<std::uint32_t> free_after;
+    struct LiveHeapBlock {
+        std::uint64_t offset = 0U;
+        std::uint64_t end = 0U;
+        std::uint32_t first_group = 0U;
+        std::uint32_t last_group = 0U;
+    };
+    std::vector<LiveHeapBlock> heap_blocks;
+    constexpr std::uint64_t kHeapAlign = 65536ULL;
+    const auto align_heap = [](std::uint64_t bytes) noexcept -> std::uint64_t {
+        if (bytes == 0U) {
+            return 0U;
+        }
+        return ((bytes + kHeapAlign - 1U) / kHeapAlign) * kHeapAlign;
+    };
+
     for (const GraphResource resource : order) {
         const Resource& made = resources_[resource];
         if (!made.transient) {
@@ -158,6 +174,38 @@ Result<CompiledGraph> FrameGraph::compile() const {
         }
         free_after[slot] = last[resource];
         compiled.slots[resource] = slot;
+
+        const std::uint64_t aligned_sz = align_heap(made.shape.bytes);
+        if (aligned_sz > 0U) {
+            std::vector<std::pair<std::uint64_t, std::uint64_t>> active_ranges;
+            for (const LiveHeapBlock& blk : heap_blocks) {
+                if (blk.first_group <= last[resource] && first[resource] <= blk.last_group) {
+                    active_ranges.emplace_back(blk.offset, blk.end);
+                }
+            }
+            std::ranges::sort(active_ranges);
+            std::uint64_t chosen = 0U;
+            for (const auto& [r_start, r_end] : active_ranges) {
+                if (chosen + aligned_sz <= r_start) {
+                    break;
+                }
+                if (r_end > chosen) {
+                    chosen = r_end;
+                }
+            }
+            heap_blocks.push_back(LiveHeapBlock{
+                .offset = chosen,
+                .end = chosen + aligned_sz,
+                .first_group = first[resource],
+                .last_group = last[resource],
+            });
+            compiled.heap_allocations[resource] = HeapAllocation{
+                .heap_index = 0U,
+                .offset_bytes = chosen,
+                .size_bytes = aligned_sz,
+            };
+            compiled.aliased_bytes = std::max(compiled.aliased_bytes, chosen + aligned_sz);
+        }
     }
     return compiled;
 }
@@ -225,6 +273,7 @@ FrameGraphReport FrameGraph::report(const CompiledGraph& compiled) const {
     report.groups = compiled.groups;
     report.transient_bytes = compiled.transient_bytes;
     report.allocated_bytes = compiled.allocated_bytes;
+    report.aliased_bytes = compiled.aliased_bytes;
     return report;
 }
 
@@ -240,6 +289,7 @@ void FrameGraphReport::add(const FrameGraphReport& other) {
     groups += other.groups;
     transient_bytes += other.transient_bytes;
     allocated_bytes += other.allocated_bytes;
+    aliased_bytes += other.aliased_bytes;
 }
 
 }
