@@ -191,6 +191,9 @@ TEST_CASE("Animation regression: boundary/NaN sampling, 3-joint/4-joint pole IK,
     CHECK(near_end.x == doctest::Approx(1.0F).epsilon(0.01));
     const Vec3 nan_sample = track.sample(std::numeric_limits<double>::quiet_NaN());
     CHECK(std::isfinite(nan_sample.x));
+    CHECK(std::isfinite(nan_sample.y));
+    CHECK(std::isfinite(nan_sample.z));
+    CHECK(nan_sample.x == doctest::Approx(0.0F).epsilon(0.01));
 
     IkChain arm3;
     arm3.joints = {{0.0F, 0.0F, 0.0F}, {0.5F, 0.0F, 0.0F}, {1.0F, 0.0F, 0.0F}};
@@ -214,7 +217,10 @@ TEST_CASE("Animation regression: boundary/NaN sampling, 3-joint/4-joint pole IK,
 
     IkChain chain4;
     chain4.joints = {
-        {0.0F, 0.0F, 0.0F}, {0.4F, 0.0F, 0.0F}, {0.8F, 0.0F, 0.0F}, {1.2F, 0.0F, 0.0F}};
+        {0.0F, 0.0F, 0.0F}, {0.4F, 0.3F, 0.0F}, {0.8F, -0.3F, 0.2F}, {1.2F, 0.0F, 0.0F}};
+    const float seg0 = dist3(chain4.joints[0], chain4.joints[1]);
+    const float seg1 = dist3(chain4.joints[1], chain4.joints[2]);
+    const float seg2 = dist3(chain4.joints[2], chain4.joints[3]);
     chain4.target = {0.8F, 0.6F, 0.0F};
     chain4.pole = {0.4F, 0.3F, 1.0F};
     chain4.use_pole = true;
@@ -222,11 +228,11 @@ TEST_CASE("Animation regression: boundary/NaN sampling, 3-joint/4-joint pole IK,
     const FullBodyIkResult ik4 = solve_full_body_ik({chain4}, 0.0F, 16);
     REQUIRE(ik4.solved_chains.size() == 1U);
     CHECK(dist3(ik4.solved_chains[0][0], ik4.solved_chains[0][1]) ==
-          doctest::Approx(0.4F).epsilon(0.02));
+          doctest::Approx(seg0).epsilon(0.02));
     CHECK(dist3(ik4.solved_chains[0][1], ik4.solved_chains[0][2]) ==
-          doctest::Approx(0.4F).epsilon(0.02));
+          doctest::Approx(seg1).epsilon(0.02));
     CHECK(dist3(ik4.solved_chains[0][2], ik4.solved_chains[0][3]) ==
-          doctest::Approx(0.4F).epsilon(0.02));
+          doctest::Approx(seg2).epsilon(0.02));
 
     const std::vector<RetargetBoneSpec> zero_src{
         {"Hips", -1, {0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F, 1.0F}},
@@ -240,6 +246,7 @@ TEST_CASE("Animation regression: boundary/NaN sampling, 3-joint/4-joint pole IK,
     const std::vector<BonePose> zero_ret = retarget_pose_runtime(zero_src, zero_tgt, zero_pose);
     REQUIRE(zero_ret.size() == 1U);
     CHECK(std::isfinite(zero_ret[0].position.y));
+    CHECK(zero_ret[0].position.y == doctest::Approx(1.5F).epsilon(0.01));
 }
 
 }
