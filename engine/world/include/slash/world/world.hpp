@@ -24,6 +24,8 @@ class Pool;
 namespace slash::world {
 
 class ComponentRegistry;
+class PersistentTree2D;
+class PersistentTree3D;
 class World;
 
 namespace detail {
@@ -202,6 +204,9 @@ public:
     [[nodiscard]] static bool is_valid_id(std::string_view id);
     [[nodiscard]] static bool is_valid_part_id(std::string_view id);
 
+    friend PersistentTree3D& persistent_tree3d(World& world);
+    friend PersistentTree2D& persistent_tree2d(World& world);
+
 private:
     struct Samples {
         std::array<float, Timing::kWindow> ms{};
@@ -244,6 +249,8 @@ private:
     std::vector<Event> events_;
     std::vector<Event> next_events_;
     entt::registry registry_;
+    std::unique_ptr<PersistentTree3D> persistent_tree3d_;
+    std::unique_ptr<PersistentTree2D> persistent_tree2d_;
     std::vector<entt::entity> pooled_;
     std::map<std::string, SlotPool, std::less<>> slot_pools_;
     std::map<entt::entity, SlotRef> active_slots_;

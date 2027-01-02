@@ -3,6 +3,7 @@
 #include "slash/core/jobs.hpp"
 #include "slash/core/profile.hpp"
 #include "slash/world/component_registry.hpp"
+#include "slash/world/persistent_tree.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -89,6 +90,8 @@ World::World(const ComponentRegistry& registry) : components_(&registry) {
 }
 
 World::~World() {
+    persistent_tree3d_.reset();
+    persistent_tree2d_.reset();
     registry_.on_destroy<EntityId>().disconnect(this);
 }
 
@@ -294,6 +297,12 @@ void World::destroy(entt::entity entity) {
 void World::clear() {
     check_structural();
     registry_.clear();
+    if (persistent_tree3d_ != nullptr) {
+        persistent_tree3d_->clear();
+    }
+    if (persistent_tree2d_ != nullptr) {
+        persistent_tree2d_->clear();
+    }
     pooled_.clear();
     slot_pools_.clear();
     active_slots_.clear();
@@ -526,6 +535,12 @@ void World::reset_state() {
     SLASH_ASSERT(!stepping_, "the world cannot be reset while it is stepping");
     for (const auto& reset : resets_) {
         reset(*this);
+    }
+    if (persistent_tree3d_ != nullptr) {
+        persistent_tree3d_->clear();
+    }
+    if (persistent_tree2d_ != nullptr) {
+        persistent_tree2d_->clear();
     }
     for (const entt::entity entity : pooled_) {
         if (registry_.valid(entity)) {
