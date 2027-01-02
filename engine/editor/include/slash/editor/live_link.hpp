@@ -2,7 +2,6 @@
 
 #include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
-#include "slash/core/result.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -65,7 +64,7 @@ struct LiveLinkDelta {
 
 class DccLiveLinkSession {
 public:
-    void register_asset(std::string entity_id, std::filesystem::path source_path,
+    void register_asset(const std::string& entity_id, std::filesystem::path source_path,
                         LiveLinkFormat format);
     bool unregister_asset(std::string_view entity_id);
     [[nodiscard]] std::size_t watched_count() const noexcept { return watched_.size(); }

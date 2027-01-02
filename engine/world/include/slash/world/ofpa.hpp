@@ -3,7 +3,6 @@
 #include "slash/core/json.hpp"
 #include "slash/core/result.hpp"
 
-#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -24,6 +23,7 @@ struct OfpaActorEntry {
 
 struct OfpaManifest {
     std::uint32_t format_version = kOfpaFormatVersion;
+    // NOLINTNEXTLINE(readability-redundant-member-init)
     json::Value header_fields = json::Object{};
     std::vector<OfpaActorEntry> actors;
 };

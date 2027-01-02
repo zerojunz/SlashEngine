@@ -4,9 +4,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
+#include <thread>
 #include <utility>
 
 namespace slash::world {
@@ -14,8 +17,17 @@ namespace {
 
 namespace fs = std::filesystem;
 
+[[nodiscard]] bool is_valid_sha256_hex(std::string_view hex) noexcept {
+    if (hex.size() != 64U) {
+        return false;
+    }
+    return std::ranges::all_of(
+        hex, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
 [[nodiscard]] bool is_safe_rel_path(std::string_view rel) noexcept {
-    if (rel.empty() || rel.front() == '/' || rel.front() == '\\') {
+    if (rel.empty() || rel.front() == '/' || rel.find('\\') != std::string_view::npos ||
+        rel.find('\0') != std::string_view::npos) {
         return false;
     }
     if (rel.size() >= 2U && rel[1] == ':') {
@@ -23,7 +35,7 @@ namespace fs = std::filesystem;
     }
     std::size_t pos = 0U;
     while (pos < rel.size()) {
-        const std::size_t slash = rel.find_first_of("/\\", pos);
+        const std::size_t slash = rel.find('/', pos);
         const std::size_t end = slash == std::string_view::npos ? rel.size() : slash;
         const std::string_view seg = rel.substr(pos, end - pos);
         if (seg.empty() || seg == "." || seg == "..") {
@@ -37,17 +49,30 @@ namespace fs = std::filesystem;
     return true;
 }
 
-[[nodiscard]] bool is_contained_without_symlinks(const fs::path& root,
-                                                 std::string_view rel) noexcept {
+[[nodiscard]] bool is_actor_rel_path(std::string_view rel) noexcept {
+    if (!is_safe_rel_path(rel)) {
+        return false;
+    }
+    if (rel.size() <= kOfpaActorsDir.size() + 1U) {
+        return false;
+    }
+    if (!rel.starts_with(kOfpaActorsDir) || rel[kOfpaActorsDir.size()] != '/') {
+        return false;
+    }
+    const std::string_view leaf = rel.substr(kOfpaActorsDir.size() + 1U);
+    return !leaf.empty() && leaf.find('/') == std::string_view::npos;
+}
+
+[[nodiscard]] bool is_contained_without_symlinks(const fs::path& root, std::string_view rel) {
     if (!is_safe_rel_path(rel)) {
         return false;
     }
     fs::path current = root;
     std::size_t pos = 0U;
     while (pos < rel.size()) {
-        const std::size_t slash = rel.find_first_of("/\\", pos);
+        const std::size_t slash = rel.find('/', pos);
         const std::size_t end = slash == std::string_view::npos ? rel.size() : slash;
-        current /= std::string(rel.substr(pos, end - pos));
+        current /= rel.substr(pos, end - pos);
         std::error_code ec;
         const fs::file_status st = fs::symlink_status(current, ec);
         if (ec) {
@@ -66,9 +91,22 @@ namespace fs = std::filesystem;
 }
 
 [[nodiscard]] Result<std::string> read_text_file(const fs::path& path) {
+    std::error_code ec;
+    const fs::file_status lst = fs::symlink_status(path, ec);
+    if (ec) {
+        if (ec == std::errc::no_such_file_or_directory) {
+            return make_error(ErrorCode::NotFound, "file not found: " + path.string());
+        }
+        return make_error(ErrorCode::PlatformFailure,
+                          "failed inspecting file: " + path.string() + ": " + ec.message());
+    }
+    if (fs::is_symlink(lst) || !fs::is_regular_file(lst)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "refusing to read symlink or non-regular file: " + path.string());
+    }
     std::ifstream in(path, std::ios::binary);
     if (!in.is_open()) {
-        return make_error(ErrorCode::NotFound, "could not open file: " + path.string());
+        return make_error(ErrorCode::PlatformFailure, "could not open file: " + path.string());
     }
     std::ostringstream ss;
     ss << in.rdbuf();
@@ -88,8 +126,25 @@ namespace fs = std::filesystem;
         }
     }
     static std::atomic<std::uint64_t> seq{0U};
-    const fs::path tmp =
-        target.string() + ".tmp." + std::to_string(seq.fetch_add(1U, std::memory_order_relaxed));
+    const auto now_ns = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto tid_hash = std::hash<std::thread::id>{}(std::this_thread::get_id());
+    fs::path tmp;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const std::uint64_t id = seq.fetch_add(1U, std::memory_order_relaxed);
+        const std::string token =
+            std::to_string(now_ns) + "." + std::to_string(tid_hash) + "." + std::to_string(id);
+        fs::path candidate = target.string() + ".tmp." + token;
+        std::error_code st_ec;
+        const fs::file_status st = fs::symlink_status(candidate, st_ec);
+        if (st_ec == std::errc::no_such_file_or_directory || (!st_ec && !fs::exists(st))) {
+            tmp = std::move(candidate);
+            break;
+        }
+    }
+    if (tmp.empty()) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "failed allocating unique temp path for: " + target.string());
+    }
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if (!out.is_open()) {
@@ -115,7 +170,14 @@ namespace fs = std::filesystem;
     return {};
 }
 
-[[nodiscard]] Result<void> write_manifest(const fs::path& ofpa_dir, const OfpaManifest& manifest) {
+[[nodiscard]] Result<void> write_manifest(const fs::path& ofpa_dir, OfpaManifest manifest) {
+    if (!is_contained_without_symlinks(ofpa_dir, kOfpaManifestFile)) {
+        return make_error(ErrorCode::InvalidArgument, "OFPA manifest path is a symlink");
+    }
+    std::sort(
+        manifest.actors.begin(), manifest.actors.end(),
+        [](const OfpaActorEntry& a, const OfpaActorEntry& b) { return a.entity_id < b.entity_id; });
+
     json::Value doc = json::Object{};
     doc["format_version"] = static_cast<std::int64_t>(manifest.format_version);
     doc["header"] = manifest.header_fields;
@@ -165,6 +227,10 @@ Result<OfpaManifest> unpack_scene_to_ofpa(const json::Value& scene_doc, const fs
         return make_error(ErrorCode::PlatformFailure,
                           "failed creating OFPA directory: " + ec.message());
     }
+    if (!is_contained_without_symlinks(ofpa_dir, kOfpaActorsDir) ||
+        !is_contained_without_symlinks(ofpa_dir, kOfpaManifestFile)) {
+        return make_error(ErrorCode::InvalidArgument, "OFPA root contains unsafe symlink");
+    }
 
     OfpaManifest manifest;
     manifest.format_version = kOfpaFormatVersion;
@@ -175,14 +241,20 @@ Result<OfpaManifest> unpack_scene_to_ofpa(const json::Value& scene_doc, const fs
         }
     }
 
+    std::set<std::string> keep_files;
     if (const json::Value* entities = scene_doc.find("entities"); entities != nullptr) {
         if (!entities->is_object()) {
             return make_error(ErrorCode::InvalidArgument,
                               "scene document 'entities' field must be an object");
         }
         for (const auto& [eid, actor_val] : entities->as_object()) {
-            const std::string rel = std::string(kOfpaActorsDir) + "/" + ofpa_actor_filename(eid);
-            if (!is_contained_without_symlinks(ofpa_dir, rel)) {
+            if (eid.empty()) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "OFPA actor entity_id must not be empty");
+            }
+            const std::string filename = ofpa_actor_filename(eid);
+            const std::string rel = std::string(kOfpaActorsDir) + "/" + filename;
+            if (!is_actor_rel_path(rel) || !is_contained_without_symlinks(ofpa_dir, rel)) {
                 return make_error(ErrorCode::InvalidArgument, "unsafe OFPA actor path: " + rel);
             }
             json::Value wrapper = json::Object{};
@@ -192,6 +264,7 @@ Result<OfpaManifest> unpack_scene_to_ofpa(const json::Value& scene_doc, const fs
             if (const auto wrote = write_text_atomic(ofpa_dir / rel, text); !wrote) {
                 return wrote.error();
             }
+            keep_files.insert(filename);
             manifest.actors.push_back(
                 {.entity_id = eid, .relative_path = rel, .sha256 = sha256_hex(text)});
         }
@@ -204,10 +277,26 @@ Result<OfpaManifest> unpack_scene_to_ofpa(const json::Value& scene_doc, const fs
     if (const auto wrote = write_manifest(ofpa_dir, manifest); !wrote) {
         return wrote.error();
     }
+
+    const fs::path actors_dir = ofpa_dir / std::string(kOfpaActorsDir);
+    std::error_code it_ec;
+    for (const fs::directory_entry& de : fs::directory_iterator(actors_dir, it_ec)) {
+        if (it_ec) {
+            break;
+        }
+        const std::string fname = de.path().filename().string();
+        if (fname.ends_with(".actor.json") && !keep_files.contains(fname)) {
+            std::error_code rm_ec;
+            fs::remove(de.path(), rm_ec);
+        }
+    }
     return manifest;
 }
 
 Result<OfpaManifest> read_ofpa_manifest(const fs::path& ofpa_dir) {
+    if (!is_contained_without_symlinks(ofpa_dir, kOfpaManifestFile)) {
+        return make_error(ErrorCode::InvalidArgument, "OFPA manifest path is unsafe or symlinked");
+    }
     const fs::path manifest_path = ofpa_dir / std::string(kOfpaManifestFile);
     const auto text = read_text_file(manifest_path);
     if (!text) {
@@ -219,19 +308,26 @@ Result<OfpaManifest> read_ofpa_manifest(const fs::path& ofpa_dir) {
     }
     const json::Value& doc = parsed.value();
     const json::Value* ver = doc.find("format_version");
-    if (ver == nullptr || !ver->is_int() || ver->as_int() != kOfpaFormatVersion) {
+    if (ver == nullptr || !ver->is_int() ||
+        ver->as_int() != static_cast<std::int64_t>(kOfpaFormatVersion)) {
         return make_error(ErrorCode::InvalidArgument, "unsupported OFPA format_version");
     }
 
     OfpaManifest out;
     out.format_version = static_cast<std::uint32_t>(ver->as_int());
-    if (const json::Value* hdr = doc.find("header"); hdr != nullptr && hdr->is_object()) {
+    if (const json::Value* hdr = doc.find("header"); hdr != nullptr) {
+        if (!hdr->is_object()) {
+            return make_error(ErrorCode::InvalidArgument, "OFPA manifest 'header' must be object");
+        }
         out.header_fields = *hdr;
     }
     const json::Value* actors = doc.find("actors");
     if (actors == nullptr || !actors->is_array()) {
         return make_error(ErrorCode::InvalidArgument, "OFPA manifest missing 'actors' array");
     }
+
+    std::set<std::string> seen_ids;
+    std::set<std::string> seen_paths;
     for (const json::Value& item : actors->as_array()) {
         if (!item.is_object()) {
             return make_error(ErrorCode::InvalidArgument, "OFPA actor entry must be an object");
@@ -240,9 +336,17 @@ Result<OfpaManifest> read_ofpa_manifest(const fs::path& ofpa_dir) {
         const json::Value* path = item.find("path");
         const json::Value* sha = item.find("sha256");
         if (id == nullptr || !id->is_string() || id->as_string().empty() || path == nullptr ||
-            !path->is_string() || !is_safe_rel_path(path->as_string()) || sha == nullptr ||
-            !sha->is_string()) {
+            !path->is_string() || !is_actor_rel_path(path->as_string()) || sha == nullptr ||
+            !sha->is_string() || !is_valid_sha256_hex(sha->as_string())) {
             return make_error(ErrorCode::InvalidArgument, "malformed OFPA actor manifest entry");
+        }
+        if (!seen_ids.insert(id->as_string()).second) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "duplicate OFPA actor id: " + id->as_string());
+        }
+        if (!seen_paths.insert(path->as_string()).second) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "duplicate OFPA actor path: " + path->as_string());
         }
         out.actors.push_back({.entity_id = id->as_string(),
                               .relative_path = path->as_string(),
@@ -266,7 +370,8 @@ Result<json::Value> pack_ofpa_to_scene(const fs::path& ofpa_dir) {
 
     json::Value entities = json::Object{};
     for (const OfpaActorEntry& entry : manifest.value().actors) {
-        if (!is_contained_without_symlinks(ofpa_dir, entry.relative_path)) {
+        if (!is_actor_rel_path(entry.relative_path) ||
+            !is_contained_without_symlinks(ofpa_dir, entry.relative_path)) {
             return make_error(ErrorCode::InvalidArgument,
                               "unsafe or symlinked OFPA actor path: " + entry.relative_path);
         }
@@ -274,7 +379,7 @@ Result<json::Value> pack_ofpa_to_scene(const fs::path& ofpa_dir) {
         if (!actor_text) {
             return actor_text.error();
         }
-        if (!entry.sha256.empty() && sha256_hex(actor_text.value()) != entry.sha256) {
+        if (sha256_hex(actor_text.value()) != entry.sha256) {
             return make_error(ErrorCode::InvalidArgument,
                               "OFPA actor checksum mismatch for " + entry.entity_id);
         }
@@ -282,6 +387,12 @@ Result<json::Value> pack_ofpa_to_scene(const fs::path& ofpa_dir) {
         if (!actor_json || !actor_json.value().is_object()) {
             return make_error(ErrorCode::InvalidArgument,
                               "invalid JSON in OFPA actor file: " + entry.relative_path);
+        }
+        const json::Value* file_id = actor_json.value().find("id");
+        if (file_id == nullptr || !file_id->is_string() ||
+            file_id->as_string() != entry.entity_id) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "OFPA actor file id mismatch for " + entry.entity_id);
         }
         const json::Value* actor_payload = actor_json.value().find("actor");
         if (actor_payload == nullptr) {
@@ -305,7 +416,7 @@ Result<OfpaActorEntry> upsert_ofpa_actor(const fs::path& ofpa_dir, std::string_v
     }
 
     const std::string rel = std::string(kOfpaActorsDir) + "/" + ofpa_actor_filename(entity_id);
-    if (!is_contained_without_symlinks(ofpa_dir, rel)) {
+    if (!is_actor_rel_path(rel) || !is_contained_without_symlinks(ofpa_dir, rel)) {
         return make_error(ErrorCode::InvalidArgument, "unsafe OFPA actor path: " + rel);
     }
 
@@ -319,9 +430,13 @@ Result<OfpaActorEntry> upsert_ofpa_actor(const fs::path& ofpa_dir, std::string_v
 
     OfpaActorEntry updated{
         .entity_id = std::string(entity_id), .relative_path = rel, .sha256 = sha256_hex(text)};
+    std::string old_rel;
     bool replaced = false;
     for (OfpaActorEntry& e : manifest.value().actors) {
         if (e.entity_id == entity_id) {
+            if (e.relative_path != rel) {
+                old_rel = e.relative_path;
+            }
             e = updated;
             replaced = true;
             break;
@@ -329,13 +444,14 @@ Result<OfpaActorEntry> upsert_ofpa_actor(const fs::path& ofpa_dir, std::string_v
     }
     if (!replaced) {
         manifest.value().actors.push_back(updated);
-        std::sort(manifest.value().actors.begin(), manifest.value().actors.end(),
-                  [](const OfpaActorEntry& a, const OfpaActorEntry& b) {
-                      return a.entity_id < b.entity_id;
-                  });
     }
     if (const auto wrote = write_manifest(ofpa_dir, manifest.value()); !wrote) {
         return wrote.error();
+    }
+    if (!old_rel.empty() && is_actor_rel_path(old_rel) &&
+        is_contained_without_symlinks(ofpa_dir, old_rel)) {
+        std::error_code rm_ec;
+        fs::remove(ofpa_dir / old_rel, rm_ec);
     }
     return updated;
 }
@@ -352,13 +468,18 @@ Result<bool> remove_ofpa_actor(const fs::path& ofpa_dir, std::string_view entity
         return false;
     }
     const std::string rel = it->relative_path;
+    if (!is_actor_rel_path(rel) || !is_contained_without_symlinks(ofpa_dir, rel)) {
+        return make_error(ErrorCode::InvalidArgument, "unsafe OFPA actor path: " + rel);
+    }
     manifest.value().actors.erase(it);
     if (const auto wrote = write_manifest(ofpa_dir, manifest.value()); !wrote) {
         return wrote.error();
     }
-    if (is_contained_without_symlinks(ofpa_dir, rel)) {
-        std::error_code ec;
-        fs::remove(ofpa_dir / rel, ec);
+    std::error_code ec;
+    fs::remove(ofpa_dir / rel, ec);
+    if (ec) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "failed removing OFPA actor file: " + ec.message());
     }
     return true;
 }

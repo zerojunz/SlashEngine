@@ -3,13 +3,15 @@
 #include "slash/core/sha256.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <fstream>
-#include <sstream>
 #include <utility>
 
 namespace slash::editor {
 namespace {
+
+namespace fs = std::filesystem;
 
 [[nodiscard]] float snap_value(float v, float step) noexcept {
     if (!std::isfinite(v)) {
@@ -18,10 +20,15 @@ namespace {
     if (!std::isfinite(step) || step <= 1.0e-5F) {
         return v;
     }
-    return std::round(v / step) * step;
+    const double snapped =
+        std::round(static_cast<double>(v) / static_cast<double>(step)) * static_cast<double>(step);
+    if (!std::isfinite(snapped)) {
+        return v;
+    }
+    return static_cast<float>(snapped);
 }
 
-[[nodiscard]] std::string format_name(LiveLinkFormat fmt) {
+[[nodiscard]] std::string_view format_name(LiveLinkFormat fmt) noexcept {
     switch (fmt) {
     case LiveLinkFormat::Usd:
         return "usd";
@@ -33,6 +40,31 @@ namespace {
         return "gltf";
     }
     return "usd";
+}
+
+[[nodiscard]] std::optional<std::string> hash_regular_file(const fs::path& path) {
+    std::error_code ec;
+    const fs::file_status st = fs::status(path, ec);
+    if (ec || !fs::is_regular_file(st)) {
+        return std::nullopt;
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) {
+        return std::nullopt;
+    }
+    Sha256 hasher;
+    std::array<char, 16384> buf{};
+    while (in.good()) {
+        in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+        const std::streamsize got = in.gcount();
+        if (got > 0) {
+            hasher.update(std::string_view(buf.data(), static_cast<std::size_t>(got)));
+        }
+    }
+    if (in.bad()) {
+        return std::nullopt;
+    }
+    return hasher.hex();
 }
 
 }
@@ -59,6 +91,9 @@ GizmoTransform ViewportGizmo::update_drag(float current_scalar) noexcept {
         return initial_;
     }
     const float raw_delta = current_scalar - start_scalar_;
+    if (!std::isfinite(raw_delta)) {
+        return initial_;
+    }
     GizmoTransform out = initial_;
 
     if (mode_ == GizmoMode::Translate) {
@@ -83,6 +118,9 @@ GizmoTransform ViewportGizmo::update_drag(float current_scalar) noexcept {
         }
     } else {
         const float d = snap_value(raw_delta, scale_snap_);
+        if (d == 0.0F) {
+            return out;
+        }
         const real_t min_scale = 0.01F;
         const real_t delta_r = d;
         if (axis_ == GizmoAxis::X || axis_ == GizmoAxis::Uniform) {
@@ -103,15 +141,21 @@ void ViewportGizmo::end_drag() noexcept {
     axis_ = GizmoAxis::None;
 }
 
-void DccLiveLinkSession::register_asset(std::string entity_id, std::filesystem::path source_path,
-                                        LiveLinkFormat format) {
+void DccLiveLinkSession::register_asset(const std::string& entity_id,
+                                        std::filesystem::path source_path, LiveLinkFormat format) {
     if (entity_id.empty()) {
         return;
+    }
+    std::string preserved_hash;
+    if (const auto it = watched_.find(entity_id); it != watched_.end() &&
+                                                  it->second.source_path == source_path &&
+                                                  it->second.format == format) {
+        preserved_hash = it->second.last_sha256;
     }
     watched_[entity_id] = LiveLinkWatchEntry{.entity_id = entity_id,
                                              .source_path = std::move(source_path),
                                              .format = format,
-                                             .last_sha256 = {}};
+                                             .last_sha256 = std::move(preserved_hash)};
 }
 
 bool DccLiveLinkSession::unregister_asset(std::string_view entity_id) {
@@ -130,28 +174,25 @@ std::vector<LiveLinkDelta> DccLiveLinkSession::poll_changes() {
 
     for (const std::string& key : keys) {
         LiveLinkWatchEntry& entry = watched_[key];
-        std::ifstream in(entry.source_path, std::ios::binary);
-        if (!in.is_open()) {
+        const auto hash = hash_regular_file(entry.source_path);
+        if (!hash.has_value()) {
             continue;
         }
-        std::ostringstream ss;
-        ss << in.rdbuf();
-        const std::string hash = sha256_hex(ss.str());
-        if (hash != entry.last_sha256) {
-            entry.last_sha256 = hash;
+        if (*hash != entry.last_sha256) {
+            entry.last_sha256 = *hash;
             ++revision_;
             deltas.push_back({.revision = revision_,
                               .entity_id = entry.entity_id,
                               .format = entry.format,
                               .source_path = entry.source_path,
-                              .content_sha256 = hash});
+                              .content_sha256 = *hash});
         }
     }
     return deltas;
 }
 
 void DccLiveLinkSession::apply_delta_to_scene(json::Value& scene_doc, const LiveLinkDelta& delta) {
-    if (!scene_doc.is_object()) {
+    if (!scene_doc.is_object() || delta.entity_id.empty()) {
         return;
     }
     if (scene_doc.find("entities") == nullptr || !scene_doc["entities"].is_object()) {
@@ -163,7 +204,7 @@ void DccLiveLinkSession::apply_delta_to_scene(json::Value& scene_doc, const Live
     }
     json::Value& actor = entities[delta.entity_id];
     json::Value link = json::Object{};
-    link["format"] = format_name(delta.format);
+    link["format"] = std::string(format_name(delta.format));
     link["source"] = delta.source_path.generic_string();
     link["sha256"] = delta.content_sha256;
     link["revision"] = static_cast<std::int64_t>(delta.revision);
