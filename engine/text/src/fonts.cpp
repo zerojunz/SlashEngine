@@ -4,6 +4,7 @@
 
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/text/line_break.hpp"
 #include "slash/text/text.hpp"
 
 #include <algorithm>
@@ -101,12 +102,13 @@ void record_dirty(AtlasPage& page, std::uint32_t x, std::uint32_t y, std::uint32
     }
 }
 
-void reset_page(AtlasPage& page, std::uint32_t width, std::uint32_t height, bool msdf,
+void reset_page(AtlasPage& page, std::uint32_t width, std::uint32_t height, bool msdf, bool color,
                 std::uint64_t used_tick) {
-    const std::size_t bpp = msdf ? 4U : 1U;
+    const std::size_t bpp = (msdf || color) ? 4U : 1U;
     page.width = width;
     page.height = height;
     page.msdf = msdf;
+    page.color = color;
     page.pixels.assign(static_cast<std::size_t>(width) * height * bpp, 0);
     page.version = 0;
     ++page.epoch;
@@ -287,8 +289,8 @@ struct Chain {
     bool system = false;
 };
 
-using ShapeKey =
-    std::tuple<std::vector<std::uint32_t>, bool, int, Direction, std::string, std::string>;
+using ShapeKey = std::tuple<std::vector<std::uint32_t>, bool, int, Direction, std::string,
+                            std::vector<std::string>, std::string>;
 
 bool supported(const std::map<std::string, bool, std::less<>>& overrides, std::string_view code) {
     if (overrides.empty() || code.empty()) {
@@ -617,7 +619,8 @@ struct Fonts::Impl {
                 page_needs_compact[p] = 0;
             }
             if ((want_reset || want_compact) && page_glyph_counts[p] == 0) {
-                reset_page(pages[p], pages[p].width, pages[p].height, pages[p].msdf, 0);
+                reset_page(pages[p], pages[p].width, pages[p].height, pages[p].msdf, pages[p].color,
+                           0);
                 shelves[p].clear();
                 page_bottoms[p] = 0;
                 page_live_area[p] = 0;
@@ -689,7 +692,8 @@ struct Fonts::Impl {
                 continue;
             }
             if (empty) {
-                reset_page(pages[p], pages[p].width, pages[p].height, pages[p].msdf, use_tick);
+                reset_page(pages[p], pages[p].width, pages[p].height, pages[p].msdf, pages[p].color,
+                           use_tick);
                 shelves[p].clear();
                 page_bottoms[p] = 0;
                 page_live_area[p] = 0;
@@ -995,7 +999,8 @@ struct Fonts::Impl {
 
     std::vector<Glyph> shape_with(std::uint32_t face_id, int size, std::string_view text,
                                   std::size_t start, std::size_t end, bool rtl, hb_script_t script,
-                                  hb_language_t lang) {
+                                  hb_language_t lang,
+                                  const std::vector<hb_feature_t>& features = {}) {
         const Face& face = *faces[face_id];
         const bool round = !face.msdf();
         hb_font_set_scale(face.hb_font, size * 64, size * 64);
@@ -1015,7 +1020,8 @@ struct Fonts::Impl {
         // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): HarfBuzz's flags combine.
         hb_buffer_set_flags(buffer, static_cast<hb_buffer_flags_t>(flags));
         hb_buffer_set_cluster_level(buffer, HB_BUFFER_CLUSTER_LEVEL_MONOTONE_GRAPHEMES);
-        hb_shape(face.hb_font, buffer, nullptr, 0);
+        hb_shape(face.hb_font, buffer, features.empty() ? nullptr : features.data(),
+                 static_cast<unsigned int>(features.size()));
         unsigned int count = 0;
         const hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buffer, &count);
         const hb_glyph_position_t* positions = hb_buffer_get_glyph_positions(buffer, &count);
@@ -1054,6 +1060,7 @@ struct Fonts::Impl {
         std::vector<std::uint32_t> fonts;
         bool system = false;
         std::vector<std::uint32_t> tried;
+        std::vector<hb_feature_t> features;
     };
 
     void shape_run(std::vector<Glyph>& out, RunContext& run, std::size_t start, std::size_t end,
@@ -1069,13 +1076,13 @@ struct Fonts::Impl {
         }
         if (!face) {
             std::vector<Glyph> boxes = shape_with(run.fonts[0], run.size, run.text, start, end,
-                                                  run.rtl, run.script, run.lang);
+                                                  run.rtl, run.script, run.lang, run.features);
             out.insert(out.end(), boxes.begin(), boxes.end());
             return;
         }
         run.tried.push_back(*face);
-        const std::vector<Glyph> shaped_glyphs =
-            shape_with(*face, run.size, run.text, start, end, run.rtl, run.script, run.lang);
+        const std::vector<Glyph> shaped_glyphs = shape_with(
+            *face, run.size, run.text, start, end, run.rtl, run.script, run.lang, run.features);
         std::optional<std::size_t> failed;
         std::size_t g = 0;
         while (g < shaped_glyphs.size()) {
@@ -1180,10 +1187,18 @@ struct Fonts::Impl {
 
     const Shaped& shape(const Chain& chain, int size, std::string_view text,
                         const LayoutOptions& options) {
-        ShapeKey key{chain.faces,       chain.system,     size,
-                     options.direction, options.language, std::string(text)};
+        ShapeKey key{chain.faces,      chain.system,     size, options.direction, options.language,
+                     options.features, std::string(text)};
         if (const auto found = shaped.find(key); found != shaped.end()) {
             return found->second;
+        }
+        std::vector<hb_feature_t> parsed_features;
+        parsed_features.reserve(options.features.size());
+        for (const std::string& spec : options.features) {
+            hb_feature_t feat{};
+            if (hb_feature_from_string(spec.c_str(), static_cast<int>(spec.size()), &feat) != 0) {
+                parsed_features.push_back(feat);
+            }
         }
         Shaped out;
         auto [levels, base] = bidi_levels(text, options.direction);
@@ -1203,6 +1218,7 @@ struct Fonts::Impl {
             run.script_code = script_code(each.script);
             run.fonts = ordered(chain, run.script_code, options.language);
             run.system = chain.system;
+            run.features = parsed_features;
             shape_run(out.glyphs, run, each.start, each.end, 0);
         }
         if (shaped.size() >= kShapeCacheSize) {
@@ -1231,12 +1247,16 @@ struct Fonts::Impl {
             clusters.back().last = i + 1;
             clusters.back().advance += glyphs[i].advance;
         }
+        const std::vector<std::uint32_t> uax14_breaks = line_break_offsets_utf8(text);
         for (std::size_t k = 1; k < clusters.size(); ++k) {
-            const char32_t before = char_at(text, previous_char(text, clusters[k].start));
             const char32_t after = char_at(text, clusters[k].start);
-            clusters[k].may_break_before = options.autowrap == Autowrap::Arbitrary
-                                               ? !is_space(after)
-                                               : may_break(before, after);
+            if (options.autowrap == Autowrap::Arbitrary) {
+                clusters[k].may_break_before = !is_space(after);
+            } else {
+                const bool uax = std::ranges::binary_search(uax14_breaks, clusters[k].start);
+                const char32_t before = char_at(text, previous_char(text, clusters[k].start));
+                clusters[k].may_break_before = uax || may_break(before, after);
+            }
         }
 
         const auto emit = [&](std::size_t from, std::size_t to, bool paragraph_end) {
@@ -1351,13 +1371,14 @@ struct Fonts::Impl {
         }
     }
 
-    std::pair<std::uint32_t, Shelf> allocate(std::uint32_t w, std::uint32_t h, bool msdf) {
+    std::pair<std::uint32_t, Shelf> allocate(std::uint32_t w, std::uint32_t h, bool msdf,
+                                             bool color = false) {
         const std::uint32_t needed_w = std::max(kPageSize, ((w + 255U) / 256U) * 256U);
         const std::uint32_t needed_h = std::max(kPageSize, ((h + 255U) / 256U) * 256U);
         const std::uint64_t area = std::uint64_t{w} * h;
         for (std::uint32_t p = 0; p < pages.size(); ++p) {
             AtlasPage& page = pages[p];
-            if (page.msdf != msdf || w > page.width) {
+            if (page.msdf != msdf || page.color != color || w > page.width) {
                 continue;
             }
             for (Shelf& shelf : shelves[p]) {
@@ -1384,8 +1405,9 @@ struct Fonts::Impl {
         for (std::uint32_t p = 0; p < pages.size(); ++p) {
             if (page_glyph_counts[p] == 0 && !is_pinned(p)) {
                 AtlasPage& page = pages[p];
-                if (page.msdf != msdf || page.width < needed_w || page.height < needed_h) {
-                    reset_page(page, needed_w, needed_h, msdf, ++use_tick);
+                if (page.msdf != msdf || page.color != color || page.width < needed_w ||
+                    page.height < needed_h) {
+                    reset_page(page, needed_w, needed_h, msdf, color, ++use_tick);
                 } else {
                     page.last_used = ++use_tick;
                 }
@@ -1413,7 +1435,7 @@ struct Fonts::Impl {
             }
             if (found_victim) {
                 evict_page(victim);
-                reset_page(pages[victim], needed_w, needed_h, msdf, ++use_tick);
+                reset_page(pages[victim], needed_w, needed_h, msdf, color, ++use_tick);
                 shelves[victim] = {{.y = 0, .height = h, .x = w}};
                 page_bottoms[victim] = h;
                 page_live_area[victim] = 0;
@@ -1425,7 +1447,7 @@ struct Fonts::Impl {
             }
         }
         AtlasPage page;
-        const std::size_t bpp = msdf ? 4U : 1U;
+        const std::size_t bpp = (msdf || color) ? 4U : 1U;
         page.width = needed_w;
         page.height = needed_h;
         page.pixels.assign(static_cast<std::size_t>(page.width) * page.height * bpp, 0);
@@ -1433,6 +1455,7 @@ struct Fonts::Impl {
         page.incarnation = next_incarnation();
         page.last_used = ++use_tick;
         page.msdf = msdf;
+        page.color = color;
         pages.push_back(std::move(page));
         shelves.push_back({{.y = 0, .height = h, .x = w}});
         page_bottoms.push_back(h);
@@ -1468,8 +1491,47 @@ struct Fonts::Impl {
                 .scale = 1.0F};
     }
 
+    GlyphImage put_color_rgba(const FT_Bitmap& bitmap, int left, int top) {
+        const std::uint32_t width = bitmap.width;
+        const std::uint32_t rows = bitmap.rows;
+        const std::uint32_t w = width + 2U;
+        const std::uint32_t h = rows + 2U;
+        const auto [p, at] = allocate(w, h, false, true);
+        AtlasPage& page = pages[p];
+        const int pitch = bitmap.pitch;
+        for (std::uint32_t y = 0; y < rows; ++y) {
+            const unsigned char* src_row =
+                pitch >= 0 ? bitmap.buffer +
+                                 (static_cast<std::size_t>(y) * static_cast<std::size_t>(pitch))
+                           : bitmap.buffer + (static_cast<std::size_t>(rows - 1U - y) *
+                                              static_cast<std::size_t>(-pitch));
+            for (std::uint32_t x = 0; x < width; ++x) {
+                const std::size_t dst =
+                    (((static_cast<std::size_t>(at.y + 1U + y) * page.width) + at.x + 1U + x) * 4U);
+                const std::size_t s = static_cast<std::size_t>(x) * 4U;
+                page.pixels[dst + 0U] = src_row[s + 2U];
+                page.pixels[dst + 1U] = src_row[s + 1U];
+                page.pixels[dst + 2U] = src_row[s + 0U];
+                page.pixels[dst + 3U] = src_row[s + 3U];
+            }
+        }
+        record_dirty(page, at.x, at.y, w, h);
+        return {.page = p,
+                .x = at.x,
+                .y = at.y,
+                .width = w,
+                .height = h,
+                .left = static_cast<float>(left - 1),
+                .top = static_cast<float>(-top - 1),
+                .scale = 1.0F,
+                .color = true};
+    }
+
     std::optional<GlyphImage> rasterize(Face& face, std::uint32_t index, int size, int outline) {
         FT_Int32 flags = FT_LOAD_DEFAULT;
+        if (outline == 0 && FT_HAS_COLOR(face.ft)) {
+            flags |= FT_LOAD_COLOR;
+        }
         if (face.settings.antialiasing == Antialiasing::None) {
             flags |=
                 face.settings.hinting == Hinting::None ? FT_LOAD_NO_HINTING : FT_LOAD_TARGET_MONO;
@@ -1491,12 +1553,17 @@ struct Fonts::Impl {
             return std::nullopt;
         }
         if (outline == 0) {
-            if (FT_Render_Glyph(face.ft->glyph, mode) != 0) {
+            if (face.ft->glyph->format != FT_GLYPH_FORMAT_BITMAP &&
+                FT_Render_Glyph(face.ft->glyph, mode) != 0) {
                 return std::nullopt;
             }
             const FT_Bitmap& bitmap = face.ft->glyph->bitmap;
             if (bitmap.width == 0 || bitmap.rows == 0) {
                 return std::nullopt;
+            }
+            if (bitmap.pixel_mode == FT_PIXEL_MODE_BGRA) {
+                return put_color_rgba(bitmap, face.ft->glyph->bitmap_left,
+                                      face.ft->glyph->bitmap_top);
             }
             return put_coverage(coverage(bitmap), bitmap.width, bitmap.rows,
                                 face.ft->glyph->bitmap_left, face.ft->glyph->bitmap_top);
@@ -1551,8 +1618,8 @@ struct Fonts::Impl {
         }
         const double range = face.settings.msdf_pixel_range;
         const msdfgen::Shape::Bounds bounds = shape.getBounds(range / 2.0);
-        const int w = static_cast<int>(std::ceil(bounds.r - bounds.l));
-        const int h = static_cast<int>(std::ceil(bounds.t - bounds.b));
+        const auto w = static_cast<int>(std::ceil(bounds.r - bounds.l));
+        const auto h = static_cast<int>(std::ceil(bounds.t - bounds.b));
         if (w <= 0 || h <= 0) {
             return std::nullopt;
         }
@@ -1868,12 +1935,287 @@ std::optional<GlyphImage> Fonts::glyph(std::uint32_t face_id, std::uint32_t inde
     return image;
 }
 
+std::size_t Fonts::prewarm_msdf(std::string_view font, std::u32string_view codepoints,
+                                jobs::Pool* pool) {
+    auto chain = impl_->chain_for(font);
+    if (!chain || chain.value().faces.empty()) {
+        return 0U;
+    }
+    const std::uint32_t face_id = chain.value().faces[0];
+    Face& face = *impl_->faces[face_id];
+    if (!face.msdf()) {
+        return 0U;
+    }
+
+    struct MsdfJob {
+        std::uint32_t index = 0;
+        msdfgen::Shape shape;
+        msdfgen::Shape::Bounds bounds{};
+        int w = 0;
+        int h = 0;
+        double range = 16.0;
+        std::vector<std::uint8_t> rgba;
+    };
+
+    std::vector<MsdfJob> jobs;
+    std::vector<std::uint32_t> seen;
+    impl_->set_size(face, face.settings.msdf_size);
+
+    for (const char32_t cp : codepoints) {
+        const std::uint32_t glyph_index = FT_Get_Char_Index(face.ft, static_cast<FT_ULong>(cp));
+        if (glyph_index == 0U || std::ranges::find(seen, glyph_index) != seen.end()) {
+            continue;
+        }
+        seen.push_back(glyph_index);
+        const auto key = std::make_tuple(face_id, glyph_index, 0, 0);
+        if (impl_->glyphs.contains(key)) {
+            continue;
+        }
+        if (FT_Load_Glyph(face.ft, glyph_index, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) != 0 ||
+            face.ft->glyph->format != FT_GLYPH_FORMAT_OUTLINE) {
+            continue;
+        }
+        FT_Outline& outline = face.ft->glyph->outline;
+        msdfgen::Shape shape;
+        ShapeBuilder builder{.shape = &shape, .contour = nullptr, .position = {}};
+        FT_Outline_Funcs funcs{};
+        funcs.move_to = &ShapeBuilder::move_to;
+        funcs.line_to = &ShapeBuilder::line_to;
+        funcs.conic_to = &ShapeBuilder::conic_to;
+        funcs.cubic_to = &ShapeBuilder::cubic_to;
+        if (FT_Outline_Decompose(&outline, &funcs, &builder) != 0) {
+            continue;
+        }
+        if (!shape.contours.empty() && shape.contours.back().edges.empty()) {
+            shape.contours.pop_back();
+        }
+        if (FT_Outline_Get_Orientation(&outline) == FT_ORIENTATION_POSTSCRIPT) {
+            for (msdfgen::Contour& contour : shape.contours) {
+                contour.reverse();
+            }
+        }
+        shape.normalize();
+        if (shape.contours.empty() || !shape.validate()) {
+            continue;
+        }
+        const double range = face.settings.msdf_pixel_range;
+        const msdfgen::Shape::Bounds bounds = shape.getBounds(range / 2.0);
+        const auto w = static_cast<int>(std::ceil(bounds.r - bounds.l));
+        const auto h = static_cast<int>(std::ceil(bounds.t - bounds.b));
+        if (w <= 0 || h <= 0) {
+            continue;
+        }
+        jobs.push_back({.index = glyph_index,
+                        .shape = std::move(shape),
+                        .bounds = bounds,
+                        .w = w,
+                        .h = h,
+                        .range = range,
+                        .rgba = {}});
+    }
+
+    auto run_one = [&](std::size_t idx) {
+        MsdfJob& job = jobs[idx];
+        msdfgen::edgeColoringSimple(job.shape, 3.0);
+        msdfgen::Bitmap<float, 4> field(job.w, job.h);
+        const msdfgen::Projection projection(msdfgen::Vector2(1.0, 1.0),
+                                             msdfgen::Vector2(-job.bounds.l, -job.bounds.b));
+        msdfgen::generateMTSDF(field, job.shape, projection, msdfgen::Range(job.range),
+                               msdfgen::MSDFGeneratorConfig(true));
+        job.rgba.resize(static_cast<std::size_t>(job.w) * static_cast<std::size_t>(job.h) * 4U);
+        for (int y = 0; y < job.h; ++y) {
+            const float* row = field(0, job.h - 1 - y);
+            for (int x = 0; x < job.w; ++x) {
+                const std::size_t dst =
+                    ((static_cast<std::size_t>(y) * static_cast<std::size_t>(job.w)) +
+                     static_cast<std::size_t>(x)) *
+                    4U;
+                for (std::size_t c = 0; c < 4U; ++c) {
+                    const float value = row[(static_cast<std::size_t>(x) * 4U) + c] * 256.0F;
+                    job.rgba[dst + c] = static_cast<std::uint8_t>(std::clamp(value, 0.0F, 255.0F));
+                }
+            }
+        }
+    };
+
+    if (pool != nullptr && pool->thread_count() > 0 && jobs.size() > 1U) {
+        pool->parallel_for(jobs.size(), run_one);
+    } else {
+        for (std::size_t i = 0; i < jobs.size(); ++i) {
+            run_one(i);
+        }
+    }
+
+    std::size_t inserted = 0U;
+    for (const MsdfJob& job : jobs) {
+        const auto uw = static_cast<std::uint32_t>(job.w);
+        const auto uh = static_cast<std::uint32_t>(job.h);
+        const auto [p, at] = impl_->allocate(uw, uh, true);
+        AtlasPage& page = impl_->pages[p];
+        for (int y = 0; y < job.h; ++y) {
+            const std::size_t dst =
+                (((static_cast<std::size_t>(at.y) + static_cast<std::size_t>(y)) * page.width) +
+                 at.x) *
+                4U;
+            const std::size_t src =
+                static_cast<std::size_t>(y) * static_cast<std::size_t>(job.w) * 4U;
+            std::copy_n(job.rgba.data() + src, static_cast<std::size_t>(job.w) * 4U,
+                        page.pixels.data() + dst);
+        }
+        record_dirty(page, at.x, at.y, uw, uh);
+        const GlyphImage image{.page = p,
+                               .x = at.x,
+                               .y = at.y,
+                               .width = uw,
+                               .height = uh,
+                               .left = static_cast<float>(job.bounds.l),
+                               .top = static_cast<float>(-job.bounds.t),
+                               .scale = 1.0F};
+        const auto key = std::make_tuple(face_id, job.index, 0, 0);
+        impl_->glyphs.emplace(key, image);
+        ++impl_->glyph_images;
+        ++impl_->page_glyph_counts[p];
+        impl_->page_live_area[p] += std::uint64_t{uw} * uh;
+        impl_->pages[p].last_used = ++impl_->use_tick;
+        impl_->pin_page(p);
+        ++inserted;
+    }
+    return inserted;
+}
+
+Result<BakedMsdfAtlas> Fonts::export_msdf_atlas(std::string_view font,
+                                                std::u32string_view codepoints, jobs::Pool* pool) {
+    auto chain = impl_->chain_for(font);
+    if (!chain || chain.value().faces.empty()) {
+        return make_error(ErrorCode::NotFound, "font not found for MSDF export");
+    }
+    const std::uint32_t face_id = chain.value().faces[0];
+    const Face& face = *impl_->faces[face_id];
+    if (!face.msdf()) {
+        return make_error(ErrorCode::InvalidArgument, "font does not have MSDF enabled");
+    }
+    (void)prewarm_msdf(font, codepoints, pool);
+
+    BakedMsdfAtlas atlas;
+    atlas.font_key = std::string(font);
+    atlas.msdf_size = face.settings.msdf_size;
+    atlas.msdf_pixel_range = face.settings.msdf_pixel_range;
+
+    std::map<std::uint32_t, std::uint32_t> page_remap;
+    std::vector<char32_t> seen_cp;
+    for (const char32_t cp : codepoints) {
+        if (std::ranges::find(seen_cp, cp) != seen_cp.end()) {
+            continue;
+        }
+        seen_cp.push_back(cp);
+        const std::uint32_t glyph_index = FT_Get_Char_Index(face.ft, static_cast<FT_ULong>(cp));
+        if (glyph_index == 0U) {
+            continue;
+        }
+        const auto it = impl_->glyphs.find(std::make_tuple(face_id, glyph_index, 0, 0));
+        if (it == impl_->glyphs.end() || !it->second.has_value()) {
+            continue;
+        }
+        const GlyphImage& img = *it->second;
+        auto [pit, inserted] =
+            page_remap.emplace(img.page, static_cast<std::uint32_t>(atlas.pages.size()));
+        if (inserted) {
+            const AtlasPage& src = impl_->pages[img.page];
+            atlas.pages.push_back({.width = src.width, .height = src.height, .rgba = src.pixels});
+        }
+        atlas.glyphs.push_back({.codepoint = static_cast<std::uint32_t>(cp),
+                                .glyph_index = glyph_index,
+                                .page = pit->second,
+                                .x = img.x,
+                                .y = img.y,
+                                .width = img.width,
+                                .height = img.height,
+                                .left = img.left,
+                                .top = img.top});
+    }
+    return atlas;
+}
+
+Result<std::size_t> Fonts::import_msdf_atlas(const BakedMsdfAtlas& atlas) {
+    auto chain = impl_->chain_for(atlas.font_key);
+    if (!chain || chain.value().faces.empty()) {
+        return make_error(ErrorCode::NotFound, "font not found for MSDF import");
+    }
+    const std::uint32_t face_id = chain.value().faces[0];
+    const Face& face = *impl_->faces[face_id];
+    if (!face.msdf()) {
+        return make_error(ErrorCode::InvalidArgument, "font does not have MSDF enabled");
+    }
+    if (atlas.msdf_size != face.settings.msdf_size ||
+        atlas.msdf_pixel_range != face.settings.msdf_pixel_range) {
+        return make_error(ErrorCode::InvalidArgument, "MSDF atlas parameters do not match font");
+    }
+
+    const auto base_page = static_cast<std::uint32_t>(impl_->pages.size());
+    for (const BakedMsdfPage& src : atlas.pages) {
+        const std::uint64_t expected =
+            static_cast<std::uint64_t>(src.width) * static_cast<std::uint64_t>(src.height) * 4U;
+        if (src.rgba.size() != expected) {
+            return make_error(ErrorCode::InvalidArgument, "MSDF atlas page buffer size mismatch");
+        }
+        AtlasPage page;
+        page.width = src.width;
+        page.height = src.height;
+        page.pixels = src.rgba;
+        page.version = 1;
+        page.epoch = 1;
+        page.incarnation = next_incarnation();
+        page.last_used = ++impl_->use_tick;
+        page.msdf = true;
+        record_dirty(page, 0U, 0U, src.width, src.height);
+        impl_->pages.push_back(std::move(page));
+        impl_->shelves.emplace_back();
+        impl_->page_bottoms.push_back(src.height);
+        impl_->page_glyph_counts.push_back(0U);
+        impl_->page_live_area.push_back(0U);
+        impl_->page_allocated_area.push_back(static_cast<std::uint64_t>(src.width) * src.height);
+        impl_->page_pinned.push_back(impl_->frame_pin_depth > 0 ? 1 : 0);
+        impl_->page_needs_reset.push_back(0);
+        impl_->page_needs_compact.push_back(0);
+    }
+
+    std::size_t imported = 0U;
+    for (const BakedMsdfGlyph& g : atlas.glyphs) {
+        if (g.page >= atlas.pages.size()) {
+            continue;
+        }
+        const std::uint32_t target_page = base_page + g.page;
+        const AtlasPage& page = impl_->pages[target_page];
+        if (g.x > page.width || g.y > page.height || g.width > page.width - g.x ||
+            g.height > page.height - g.y) {
+            continue;
+        }
+        const GlyphImage image{.page = target_page,
+                               .x = g.x,
+                               .y = g.y,
+                               .width = g.width,
+                               .height = g.height,
+                               .left = g.left,
+                               .top = g.top,
+                               .scale = 1.0F};
+        const auto key = std::make_tuple(face_id, g.glyph_index, 0, 0);
+        if (impl_->glyphs.try_emplace(key, image).second) {
+            ++impl_->glyph_images;
+            ++impl_->page_glyph_counts[target_page];
+            impl_->page_live_area[target_page] += std::uint64_t{g.width} * g.height;
+            ++imported;
+        }
+    }
+    return imported;
+}
+
 FaceInfo Fonts::face_info(std::uint32_t face_id) const {
     if (face_id >= impl_->faces.size() || !impl_->faces[face_id]) {
         return {};
     }
     const Face& face = *impl_->faces[face_id];
     return {.msdf = face.msdf(),
+            .color = FT_HAS_COLOR(face.ft) != 0,
             .msdf_pixel_range = face.msdf() ? face.settings.msdf_pixel_range : 0,
             .antialiasing = face.settings.antialiasing,
             .path = face.path,

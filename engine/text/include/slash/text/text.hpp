@@ -3,9 +3,12 @@
 #pragma once
 
 #include "slash/asset/assets.hpp"
+#include "slash/core/jobs.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"
 #include "slash/core/result.hpp"
+#include "slash/text/line_break.hpp"
+#include "slash/text/msdf_atlas.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -109,8 +112,9 @@ struct LayoutOptions {
     Autowrap autowrap = Autowrap::Off;
     float width = 0.0F;
     Direction direction = Direction::Auto;
-    std::string language{};         // NOLINT(readability-redundant-member-init)
-    std::vector<float> tab_stops{}; // NOLINT(readability-redundant-member-init)
+    std::string language{};              // NOLINT(readability-redundant-member-init)
+    std::vector<float> tab_stops{};      // NOLINT(readability-redundant-member-init)
+    std::vector<std::string> features{}; // NOLINT(readability-redundant-member-init)
 };
 
 struct Glyph {
@@ -156,6 +160,7 @@ struct GlyphImage {
     float left = 0.0F;
     float top = 0.0F;
     float scale = 1.0F;
+    bool color = false;
 };
 
 struct DirtyRect {
@@ -175,16 +180,20 @@ struct AtlasPage {
     std::uint64_t incarnation = 0;
     std::uint64_t last_used = 0;
     bool msdf = false;
+    bool color = false;
     std::vector<DirtyRect> dirty;
     std::uint64_t dirty_base = 0;
 
-    [[nodiscard]] std::uint32_t bytes_per_texel() const noexcept { return msdf ? 4U : 1U; }
+    [[nodiscard]] std::uint32_t bytes_per_texel() const noexcept {
+        return (msdf || color) ? 4U : 1U;
+    }
     [[nodiscard]] std::size_t byte_size() const noexcept { return pixels.size(); }
     [[nodiscard]] std::vector<DirtyRect> dirty_regions_since(std::uint64_t uploaded_version) const;
 };
 
 struct FaceInfo {
     bool msdf = false;
+    bool color = false;
     int msdf_pixel_range = 0;
     Antialiasing antialiasing = Antialiasing::Grayscale;
     std::string path;
@@ -251,6 +260,12 @@ public:
 
     [[nodiscard]] std::optional<GlyphImage> glyph(std::uint32_t face, std::uint32_t index, int size,
                                                   int outline_size = 0);
+    [[nodiscard]] std::size_t prewarm_msdf(std::string_view font, std::u32string_view codepoints,
+                                           jobs::Pool* pool = nullptr);
+    [[nodiscard]] Result<BakedMsdfAtlas> export_msdf_atlas(std::string_view font,
+                                                           std::u32string_view codepoints,
+                                                           jobs::Pool* pool = nullptr);
+    [[nodiscard]] Result<std::size_t> import_msdf_atlas(const BakedMsdfAtlas& atlas);
     [[nodiscard]] FaceInfo face_info(std::uint32_t face) const;
 
     [[nodiscard]] const std::vector<AtlasPage>& pages() const;
