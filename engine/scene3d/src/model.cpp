@@ -275,11 +275,13 @@ ModelMaterial material_of(const cgltf_data& data, std::size_t index) {
                     if (val == nullptr || !val->is_number()) {
                         return -1;
                     }
-                    const auto tex_idx = static_cast<std::int64_t>(val->as_double());
-                    if (tex_idx < 0 || static_cast<cgltf_size>(tex_idx) >= data.textures_count) {
+                    const double raw = val->as_double();
+                    if (!std::isfinite(raw) || std::trunc(raw) != raw || raw < 0.0 ||
+                        raw >= static_cast<double>(data.textures_count)) {
                         return -1;
                     }
-                    const cgltf_texture& tex = data.textures[static_cast<cgltf_size>(tex_idx)];
+                    const auto tex_idx = static_cast<cgltf_size>(raw);
+                    const cgltf_texture& tex = data.textures[tex_idx];
                     if (tex.image == nullptr) {
                         return -1;
                     }
@@ -302,6 +304,18 @@ ModelMaterial material_of(const cgltf_data& data, std::size_t index) {
                 if (const json::Value* mix = skin->find("skin_lobe_mix");
                     mix != nullptr && mix->is_number()) {
                     standard.skin_lobe_mix = static_cast<float>(mix->as_double());
+                }
+                if (const json::Value* sss = skin->find("subsurface_enabled");
+                    sss != nullptr && sss->is_bool()) {
+                    standard.subsurface_enabled = sss->as_bool();
+                }
+                if (const json::Value* strength = skin->find("subsurface_strength");
+                    strength != nullptr && strength->is_number()) {
+                    standard.subsurface_strength = static_cast<float>(strength->as_double());
+                }
+                if (const json::Value* skin_mode = skin->find("subsurface_skin_mode");
+                    skin_mode != nullptr && skin_mode->is_bool()) {
+                    standard.subsurface_skin_mode = skin_mode->as_bool();
                 }
                 if (const json::Value* trans = skin->find("subsurface_transmittance_enabled");
                     trans != nullptr && trans->is_bool()) {

@@ -655,6 +655,10 @@ TEST_CASE("Painted skin regressions: validation, map errors, cache healing, glTF
         CHECK(rm.cavity_image >= 0);
         CHECK(rm.standard.look == "skin");
         CHECK(rm.standard.scatter_distance_mm == doctest::Approx(sm.standard.scatter_distance_mm));
+        CHECK(rm.standard.subsurface_enabled);
+        CHECK(rm.standard.subsurface_strength == doctest::Approx(sm.standard.subsurface_strength));
+        CHECK(rm.standard.subsurface_skin_mode);
+        CHECK(rm.standard.subsurface_transmittance_enabled);
     }
 
     {

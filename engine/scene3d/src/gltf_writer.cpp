@@ -404,8 +404,10 @@ struct Writer {
             out["alphaMode"] = "MASK";
             out["alphaCutoff"] = standard.alpha_scissor_threshold;
         }
-        const bool has_skin_extras =
-            in.scatter_image >= 0 || in.cavity_image >= 0 || standard.look == "skin";
+        const bool has_skin_extras = in.scatter_image >= 0 || in.cavity_image >= 0 ||
+                                     !standard.scatter_texture.empty() ||
+                                     !standard.cavity_texture.empty() || standard.look == "skin" ||
+                                     standard.subsurface_enabled;
         if (has_skin_extras) {
             json::Value skin = json::Object{};
             if (standard.look == "skin") {
@@ -413,6 +415,11 @@ struct Writer {
                 skin["scatter_distance_mm"] = standard.scatter_distance_mm;
                 skin["skin_roughness_2"] = standard.skin_roughness_2;
                 skin["skin_lobe_mix"] = standard.skin_lobe_mix;
+            }
+            if (standard.subsurface_enabled) {
+                skin["subsurface_enabled"] = standard.subsurface_enabled;
+                skin["subsurface_strength"] = standard.subsurface_strength;
+                skin["subsurface_skin_mode"] = standard.subsurface_skin_mode;
                 skin["subsurface_transmittance_enabled"] =
                     standard.subsurface_transmittance_enabled;
             }
