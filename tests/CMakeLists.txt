@@ -2,6 +2,7 @@ if(EMSCRIPTEN)
     add_executable(slash_web_tests
         test_main.cpp
         test_alpha_hash.cpp
+        test_bindless_mdi_logz.cpp
         test_cluster_cull.cpp
         test_cluster_shadow.cpp
         test_clusters.cpp
@@ -80,6 +81,7 @@ add_executable(slash_tests
     test_audio_analysis.cpp
     test_audio_rt.cpp
     test_bench.cpp
+    test_bindless_mdi_logz.cpp
     test_blend.cpp
     test_blender_nodes.cpp
     test_bone_attachment.cpp
