@@ -119,6 +119,7 @@ public:
 
 private:
     [[nodiscard]] const UiStateStyle& style_for(VisualState state) const noexcept;
+    void apply_state(VisualState state, bool immediate, bool force);
 
     UiStatePalette palette_;
     VisualState state_ = VisualState::Normal;

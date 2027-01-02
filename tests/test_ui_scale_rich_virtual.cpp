@@ -56,17 +56,34 @@ TEST_CASE("RichTextLabel parses BBCode styles, inline icons, links, escapes, and
     CHECK(saw_orange);
     CHECK(saw_link);
     CHECK(saw_image);
+
+    const RichTextDocument multi_img =
+        parse_rich_text("A [img=icons/a.png] mid [IMG=12x12]icons/b.png[/IMG] [img=20x20]unclosed");
+    std::vector<std::string> img_paths;
+    for (const RichTextRun& run : multi_img.runs) {
+        if (run.kind == RichTextRun::Kind::Image) {
+            img_paths.push_back(run.image_path);
+        }
+    }
+    REQUIRE(img_paths.size() == 2U);
+    CHECK(img_paths[0] == "icons/a.png");
+    CHECK(img_paths[1] == "icons/b.png");
+    CHECK(multi_img.plain_text.find("[img=20x20]unclosed") != std::string::npos);
 }
 
-TEST_CASE("RichTextLabel lays out wrapped lines and hit-tests clickable links") {
+TEST_CASE("RichTextLabel lays out wrapped lines, preserves hard-newline indentation, and "
+          "hit-tests links") {
     const RichTextDocument doc = parse_rich_text(
-        "Click [url=docs/start]here[/url] to begin\nSecond line [img=icons/ok.png] done");
+        "Click [url=docs/start]here[/url] to begin\n  Second line [img=icons/ok.png] done");
     RichTextLayoutOptions opts;
-    opts.max_width = 160.0F;
+    opts.max_width = 240.0F;
     opts.default_image_size = 18.0F;
     const RichTextLayout laid = layout_rich_text(doc, opts, nullptr);
 
     REQUIRE(laid.lines.size() >= 2U);
+    const RichTextLine& line2 = laid.lines[1];
+    REQUIRE(line2.span_count >= 1U);
+    CHECK(laid.spans[line2.first_span].text.starts_with("  Second"));
     REQUIRE(laid.links.size() == 1U);
     CHECK(laid.links[0].url == "docs/start");
     const Vec4 r = laid.links[0].rect;
@@ -207,6 +224,12 @@ TEST_CASE("VirtualTreeView expands, collapses, recycles rows, and supports keybo
     CHECK_FALSE(tree.is_expanded(child_a1));
     CHECK(tree.move_selection(NavDirection::Left));
     CHECK(tree.selected_id() == root_a);
+
+    CHECK(tree.remove_node(root_a));
+    CHECK(tree.visible_row_count() == 1U);
+    CHECK(tree.selected_id() == kInvalidTreeNode);
+    tree.clear();
+    CHECK(tree.visible_row_count() == 0U);
 }
 
 TEST_CASE("CanvasScaling computes DPI, ultrawide/4K stretch modes, safe area, and integrates with "
@@ -224,10 +247,37 @@ TEST_CASE("CanvasScaling computes DPI, ultrawide/4K stretch modes, safe area, an
     CHECK(ultrawide.content_scale.y == doctest::Approx(2.0F));
     CHECK(ultrawide.offset.x == doctest::Approx(440.0F));
     CHECK(ultrawide.offset.y == doctest::Approx(0.0F));
-    CHECK(ultrawide.safe_rect.x == doctest::Approx(22.0F));
+    CHECK(ultrawide.safe_rect.x == doctest::Approx(0.0F));
     CHECK(ultrawide.safe_rect.y == doctest::Approx(24.0F));
-    CHECK(ultrawide.safe_rect.z == doctest::Approx(1280.0F - 44.0F));
+    CHECK(ultrawide.safe_rect.z == doctest::Approx(1280.0F));
     CHECK(ultrawide.safe_rect.w == doctest::Approx(720.0F - 41.0F));
+
+    CanvasScaling tiny_dpi;
+    tiny_dpi.mode = StretchMode::Disabled;
+    tiny_dpi.dpi_scale = 1.0e-6F;
+    const ScaledViewport tiny_vp = compute_scaled_viewport({1280.0F, 720.0F}, tiny_dpi);
+    const Vec2 tiny_rt =
+        physical_to_logical(tiny_vp, logical_to_physical(tiny_vp, {100.0F, 200.0F}));
+    CHECK(tiny_rt.x == doctest::Approx(100.0F));
+    CHECK(tiny_rt.y == doctest::Approx(200.0F));
+
+    CanvasScaling keep_w = scaling;
+    keep_w.aspect = StretchAspect::KeepWidth;
+    const ScaledViewport kw_vp = compute_scaled_viewport({2560.0F, 1600.0F}, keep_w);
+    CHECK(kw_vp.logical_size.x == doctest::Approx(1280.0F));
+    CHECK(kw_vp.logical_size.y == doctest::Approx(800.0F));
+
+    CanvasScaling keep_h = scaling;
+    keep_h.aspect = StretchAspect::KeepHeight;
+    const ScaledViewport kh_vp = compute_scaled_viewport({3440.0F, 1440.0F}, keep_h);
+    CHECK(kh_vp.logical_size.x == doctest::Approx(1720.0F));
+    CHECK(kh_vp.logical_size.y == doctest::Approx(720.0F));
+
+    CanvasScaling ignore_aspect = scaling;
+    ignore_aspect.aspect = StretchAspect::Ignore;
+    const ScaledViewport ig_vp = compute_scaled_viewport({2560.0F, 720.0F}, ignore_aspect);
+    CHECK(ig_vp.content_scale.x == doctest::Approx(2.0F));
+    CHECK(ig_vp.content_scale.y == doctest::Approx(1.0F));
 
     const Vec2 roundtrip =
         physical_to_logical(ultrawide, logical_to_physical(ultrawide, {640.0F, 360.0F}));
@@ -271,6 +321,15 @@ TEST_CASE("CanvasScaling computes DPI, ultrawide/4K stretch modes, safe area, an
     CHECK(laid.viewport.x == doctest::Approx(1920.0F));
     CHECK(laid.viewport.y == doctest::Approx(1080.0F));
     CHECK(laid.scaled_viewport.content_scale.x == doctest::Approx(2.0F));
+
+    const auto cached1 = cached_layout(w, *fonts(w), {3840.0F, 2160.0F});
+    const std::uint64_t rebuilds1 = layout_rebuilds(w);
+    s.scaling.design_size = {1280.0F, 720.0F};
+    set_settings(w, s);
+    const auto cached2 = cached_layout(w, *fonts(w), {3840.0F, 2160.0F});
+    CHECK(layout_rebuilds(w) > rebuilds1);
+    CHECK(cached2->viewport.x == doctest::Approx(1280.0F));
+    (void)cached1;
 }
 
 TEST_CASE(
@@ -312,9 +371,13 @@ TEST_CASE(
     CHECK(mid_scale > 1.0F);
     CHECK(mid_scale < 1.1F);
 
+    tr.set_state(VisualState::Hover);
+    CHECK(tr.advance(0.05F));
+    CHECK(tr.current().scale == doctest::Approx(1.1F));
+    CHECK_FALSE(tr.animating());
+
     tr.set_state(VisualState::Pressed);
     CHECK(tr.advance(0.0F) == false);
-    CHECK(tr.current().scale == doctest::Approx(mid_scale));
     CHECK(tr.advance(0.1F));
     CHECK(tr.current().scale == doctest::Approx(0.95F));
     CHECK_FALSE(tr.animating());

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace slash::ui {
@@ -194,6 +195,7 @@ private:
 
     TreeNodeId next_id_ = 1;
     std::vector<Node> nodes_;
+    std::unordered_map<TreeNodeId, std::size_t> id_to_index_;
     std::vector<TreeNodeId> roots_;
     mutable bool dirty_ = true;
     mutable std::vector<FlatEntry> flat_;

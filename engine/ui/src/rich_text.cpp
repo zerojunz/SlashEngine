@@ -354,27 +354,54 @@ RichTextDocument parse_rich_text(std::string_view markup, const RichTextStyle& b
                 current.font_size = std::clamp(*sz, kMinRichFontSize, kMaxRichFontSize);
                 handled = true;
             }
-        } else if (tag_name == "url" && eq != std::string_view::npos && !arg.empty()) {
-            flush_buffer();
-            stack.push_back({TagKind::Url, current});
-            current.url = std::string(arg);
-            handled = true;
-        } else if (tag_name == "img") {
-            const std::size_t end_img = markup.find("[/img]", close + 1U);
-            if (end_img != std::string_view::npos) {
-                flush_buffer();
-                RichTextRun img;
-                img.kind = RichTextRun::Kind::Image;
-                img.image_path = std::string(markup.substr(close + 1U, end_img - (close + 1U)));
-                img.image_size = eq != std::string_view::npos ? parse_image_size(arg) : Vec2{};
-                img.style = current;
-                if (!img.image_path.empty()) {
-                    doc.runs.push_back(std::move(img));
-                }
-                i = end_img + 6U;
-                continue;
+        } else if (tag_name == "url" && eq != std::string_view::npos) {
+            std::string_view trimmed_url = arg;
+            while (!trimmed_url.empty() &&
+                   (trimmed_url.front() == ' ' || trimmed_url.front() == '\t')) {
+                trimmed_url.remove_prefix(1U);
             }
-            if (eq != std::string_view::npos && !arg.empty()) {
+            while (!trimmed_url.empty() &&
+                   (trimmed_url.back() == ' ' || trimmed_url.back() == '\t')) {
+                trimmed_url.remove_suffix(1U);
+            }
+            if (!trimmed_url.empty()) {
+                flush_buffer();
+                stack.push_back({TagKind::Url, current});
+                current.url = std::string(trimmed_url);
+                handled = true;
+            }
+        } else if (tag_name == "img") {
+            const Vec2 parsed_size = eq != std::string_view::npos ? parse_image_size(arg) : Vec2{};
+            const bool expects_closing =
+                eq == std::string_view::npos || (parsed_size.x > 0.0F && parsed_size.y > 0.0F);
+            if (expects_closing) {
+                std::size_t end_img = std::string_view::npos;
+                for (std::size_t scan = close + 1U; scan + 6U <= markup.size(); ++scan) {
+                    if (markup[scan] == '[' && markup[scan + 1U] == '/' &&
+                        ascii_lower(markup[scan + 2U]) == 'i' &&
+                        ascii_lower(markup[scan + 3U]) == 'm' &&
+                        ascii_lower(markup[scan + 4U]) == 'g' && markup[scan + 5U] == ']') {
+                        end_img = scan;
+                        break;
+                    }
+                    if (markup[scan] == '[') {
+                        break;
+                    }
+                }
+                if (end_img != std::string_view::npos) {
+                    flush_buffer();
+                    RichTextRun img;
+                    img.kind = RichTextRun::Kind::Image;
+                    img.image_path = std::string(markup.substr(close + 1U, end_img - (close + 1U)));
+                    img.image_size = parsed_size;
+                    img.style = current;
+                    if (!img.image_path.empty()) {
+                        doc.runs.push_back(std::move(img));
+                    }
+                    i = end_img + 6U;
+                    continue;
+                }
+            } else if (!arg.empty()) {
                 flush_buffer();
                 RichTextRun img;
                 img.kind = RichTextRun::Kind::Image;
@@ -403,8 +430,9 @@ RichTextLayout layout_rich_text(const RichTextDocument& document,
 
     RichTextLine current_line;
     current_line.first_span = 0;
+    bool soft_wrapped = false;
 
-    auto finish_line = [&](bool force_empty) {
+    auto finish_line = [&](bool force_empty, bool was_soft_wrap) {
         if (current_line.span_count == 0U && !force_empty) {
             return;
         }
@@ -433,11 +461,12 @@ RichTextLayout layout_rich_text(const RichTextDocument& document,
 
         current_line = RichTextLine{};
         current_line.first_span = out.spans.size();
+        soft_wrapped = was_soft_wrap;
     };
 
     for (const RichTextRun& run : document.runs) {
         if (run.kind == RichTextRun::Kind::NewLine) {
-            finish_line(true);
+            finish_line(true, false);
             continue;
         }
         if (run.kind == RichTextRun::Kind::Image) {
@@ -447,7 +476,7 @@ RichTextLayout layout_rich_text(const RichTextDocument& document,
                                                     : std::max(1.0F, options.default_image_size);
             if (max_width > 0.0F && current_line.span_count > 0U &&
                 current_line.width + w > max_width) {
-                finish_line(false);
+                finish_line(false, true);
             }
             RichTextPlacedSpan span;
             span.kind = RichTextRun::Kind::Image;
@@ -460,6 +489,7 @@ RichTextLayout layout_rich_text(const RichTextDocument& document,
             current_line.height = std::max(current_line.height, h);
             current_line.ascent = std::max(current_line.ascent, h);
             ++current_line.span_count;
+            soft_wrapped = false;
             continue;
         }
 
@@ -469,12 +499,13 @@ RichTextLayout layout_rich_text(const RichTextDocument& document,
             const MeasuredToken m = measure_text_token(token, run.style, options, fonts);
             if (max_width > 0.0F && current_line.span_count > 0U && !is_space &&
                 current_line.width + m.width > max_width) {
-                finish_line(false);
+                finish_line(false, true);
             }
-            if (is_space && current_line.span_count == 0U && max_width > 0.0F &&
-                !out.lines.empty()) {
+            if (is_space && current_line.span_count == 0U && soft_wrapped) {
+                soft_wrapped = false;
                 continue;
             }
+            soft_wrapped = false;
             if (current_line.span_count > 0U && out.spans.back().kind == RichTextRun::Kind::Text &&
                 out.spans.back().style == run.style) {
                 out.spans.back().text.append(token);
@@ -496,14 +527,15 @@ RichTextLayout layout_rich_text(const RichTextDocument& document,
         }
     }
 
-    finish_line(false);
+    finish_line(false, false);
     return out;
 }
 
 std::optional<std::string_view> hit_test_rich_text_link(const RichTextLayout& layout, Vec2 point) {
     for (const RichTextLinkRegion& link : layout.links) {
-        if (point.x >= link.rect.x && point.x <= link.rect.x + link.rect.z &&
-            point.y >= link.rect.y && point.y <= link.rect.y + link.rect.w) {
+        if (link.rect.z > 0.0F && link.rect.w > 0.0F && point.x >= link.rect.x &&
+            point.x < link.rect.x + link.rect.z && point.y >= link.rect.y &&
+            point.y < link.rect.y + link.rect.w) {
             return link.url;
         }
     }

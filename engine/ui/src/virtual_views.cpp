@@ -29,13 +29,11 @@ float sanitize_non_negative(float value) noexcept {
 void VirtualListView::set_item_count(std::size_t count) {
     item_count_ = count;
     if (variable_heights_) {
-        const std::size_t old_count = heights_.size();
         heights_.resize(count, uniform_height_);
         fenwick_.assign(count + 1U, 0.0);
         for (std::size_t i = 0; i < count; ++i) {
             fenwick_add(i, static_cast<double>(heights_[i]));
         }
-        (void)old_count;
     }
     if (selected_ && *selected_ >= item_count_) {
         selected_.reset();
@@ -234,20 +232,29 @@ const std::vector<VirtualListSlot>& VirtualListView::update() {
 
     std::size_t first = 0U;
     std::size_t last_exclusive = 0U;
+    const double view_top = static_cast<double>(scroll_y_);
+    const double view_bottom = view_top + static_cast<double>(viewport_height_);
     if (variable_heights_) {
-        first = fenwick_lower_bound(static_cast<double>(scroll_y_));
-        last_exclusive = fenwick_lower_bound(static_cast<double>(scroll_y_ + viewport_height_));
+        first = fenwick_lower_bound(view_top);
+        last_exclusive = fenwick_lower_bound(view_bottom);
         if (last_exclusive < item_count_) {
             ++last_exclusive;
         }
     } else {
-        const double inv = 1.0 / static_cast<double>(uniform_height_);
-        first = static_cast<std::size_t>(std::floor(static_cast<double>(scroll_y_) * inv));
-        last_exclusive = static_cast<std::size_t>(
-            std::ceil(static_cast<double>(scroll_y_ + viewport_height_) * inv));
+        const double item_h = static_cast<double>(uniform_height_);
+        first = static_cast<std::size_t>(std::floor(view_top / item_h));
+        last_exclusive = static_cast<std::size_t>(std::ceil(view_bottom / item_h));
     }
+    first = std::min(first, item_count_);
     first = first > overscan_ ? first - overscan_ : 0U;
     last_exclusive = std::min(item_count_, last_exclusive + overscan_);
+    if (first >= last_exclusive) {
+        for (const VirtualListSlot& slot : active_slots_) {
+            free_slots_.push_back(slot.slot_index);
+        }
+        active_slots_.clear();
+        return active_slots_;
+    }
 
     std::unordered_map<std::size_t, std::size_t> retained;
     retained.reserve(active_slots_.size());
@@ -440,15 +447,23 @@ const std::vector<VirtualGridSlot>& VirtualGridView::update() {
     const std::size_t cols = columns();
     const double row_stride = static_cast<double>(cell_size_.y) + static_cast<double>(spacing_.y);
     const double col_stride = static_cast<double>(cell_size_.x) + static_cast<double>(spacing_.x);
-    auto first_row =
-        static_cast<std::size_t>(std::floor(static_cast<double>(scroll_y_) / row_stride));
-    auto last_row_excl = static_cast<std::size_t>(
-        std::ceil(static_cast<double>(scroll_y_ + viewport_size_.y) / row_stride));
+    const double view_top = static_cast<double>(scroll_y_);
+    const double view_bottom = view_top + static_cast<double>(viewport_size_.y);
+    auto first_row = static_cast<std::size_t>(std::floor(view_top / row_stride));
+    auto last_row_excl = static_cast<std::size_t>(std::ceil(view_bottom / row_stride));
+    first_row = std::min(first_row, total_rows);
     first_row = first_row > overscan_rows_ ? first_row - overscan_rows_ : 0U;
     last_row_excl = std::min(total_rows, last_row_excl + overscan_rows_);
 
-    const std::size_t first_item = first_row * cols;
+    const std::size_t first_item = std::min(item_count_, first_row * cols);
     const std::size_t last_item_excl = std::min(item_count_, last_row_excl * cols);
+    if (first_item >= last_item_excl) {
+        for (const VirtualGridSlot& slot : active_slots_) {
+            free_slots_.push_back(slot.slot_index);
+        }
+        active_slots_.clear();
+        return active_slots_;
+    }
 
     std::unordered_map<std::size_t, std::size_t> retained;
     retained.reserve(active_slots_.size());
@@ -492,10 +507,8 @@ const std::vector<VirtualGridSlot>& VirtualGridView::update() {
 }
 
 std::optional<std::size_t> VirtualTreeView::find_node_index(TreeNodeId id) const noexcept {
-    for (std::size_t i = 0; i < nodes_.size(); ++i) {
-        if (nodes_[i].id == id) {
-            return i;
-        }
+    if (const auto it = id_to_index_.find(id); it != id_to_index_.end()) {
+        return it->second;
     }
     return std::nullopt;
 }
@@ -510,7 +523,9 @@ TreeNodeId VirtualTreeView::add_node(TreeNodeId parent, std::string label, bool 
     node.parent = parent;
     node.label = std::move(label);
     node.expanded = expanded;
+    const std::size_t new_index = nodes_.size();
     nodes_.push_back(std::move(node));
+    id_to_index_.emplace(id, new_index);
     if (parent == kInvalidTreeNode) {
         roots_.push_back(id);
     } else if (const auto pidx = find_node_index(parent)) {
@@ -521,19 +536,28 @@ TreeNodeId VirtualTreeView::add_node(TreeNodeId parent, std::string label, bool 
 }
 
 void VirtualTreeView::erase_subtree(TreeNodeId id) {
-    const auto idx = find_node_index(id);
-    if (!idx) {
-        return;
-    }
-    const std::vector<TreeNodeId> children = nodes_[*idx].children;
-    for (const TreeNodeId child : children) {
-        erase_subtree(child);
-    }
-    if (selected_id_ == id) {
-        selected_id_ = kInvalidTreeNode;
-    }
-    if (const auto now = find_node_index(id)) {
-        nodes_.erase(nodes_.begin() + static_cast<std::ptrdiff_t>(*now));
+    std::vector<TreeNodeId> stack{id};
+    while (!stack.empty()) {
+        const TreeNodeId cur = stack.back();
+        stack.pop_back();
+        const auto idx = find_node_index(cur);
+        if (!idx) {
+            continue;
+        }
+        for (const TreeNodeId child : nodes_[*idx].children) {
+            stack.push_back(child);
+        }
+        if (selected_id_ == cur) {
+            selected_id_ = kInvalidTreeNode;
+        }
+        const std::size_t pos = *idx;
+        const std::size_t last = nodes_.size() - 1U;
+        if (pos != last) {
+            nodes_[pos] = std::move(nodes_[last]);
+            id_to_index_[nodes_[pos].id] = pos;
+        }
+        nodes_.pop_back();
+        id_to_index_.erase(cur);
     }
 }
 
@@ -555,6 +579,7 @@ bool VirtualTreeView::remove_node(TreeNodeId id) {
 
 void VirtualTreeView::clear() {
     nodes_.clear();
+    id_to_index_.clear();
     roots_.clear();
     flat_.clear();
     visible_rows_.clear();
@@ -613,11 +638,6 @@ void VirtualTreeView::rebuild_flat() const {
         return;
     }
     flat_.clear();
-    std::unordered_map<TreeNodeId, std::size_t> by_id;
-    by_id.reserve(nodes_.size());
-    for (std::size_t i = 0; i < nodes_.size(); ++i) {
-        by_id.emplace(nodes_[i].id, i);
-    }
 
     struct StackItem {
         TreeNodeId id;
@@ -630,8 +650,8 @@ void VirtualTreeView::rebuild_flat() const {
     while (!stack.empty()) {
         const StackItem cur = stack.back();
         stack.pop_back();
-        const auto it = by_id.find(cur.id);
-        if (it == by_id.end()) {
+        const auto it = id_to_index_.find(cur.id);
+        if (it == id_to_index_.end()) {
             continue;
         }
         flat_.push_back({cur.id, cur.depth});
@@ -732,12 +752,6 @@ const std::vector<VirtualTreeRow>& VirtualTreeView::update() {
     list_.select(sel_flat);
     const auto& slots = list_.update();
 
-    std::unordered_map<TreeNodeId, std::size_t> by_id;
-    by_id.reserve(nodes_.size());
-    for (std::size_t i = 0; i < nodes_.size(); ++i) {
-        by_id.emplace(nodes_[i].id, i);
-    }
-
     visible_rows_.clear();
     visible_rows_.reserve(slots.size());
     for (const VirtualListSlot& slot : slots) {
@@ -745,8 +759,8 @@ const std::vector<VirtualTreeRow>& VirtualTreeView::update() {
             continue;
         }
         const FlatEntry& entry = flat_[slot.item_index];
-        const auto it = by_id.find(entry.id);
-        if (it == by_id.end()) {
+        const auto it = id_to_index_.find(entry.id);
+        if (it == id_to_index_.end()) {
             continue;
         }
         const Node& node = nodes_[it->second];

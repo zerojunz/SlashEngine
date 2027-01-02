@@ -98,7 +98,7 @@ ScaledViewport compute_scaled_viewport(Vec2 physical_viewport,
                     sanitize_positive(physical_viewport.y, kMinViewportAxis)};
     const Vec2 design{sanitize_positive(scaling.design_size.x, 1280.0F),
                       sanitize_positive(scaling.design_size.y, 720.0F)};
-    const float dpi = sanitize_positive(scaling.dpi_scale, 1.0F);
+    const float dpi = std::max(kMinScale, sanitize_positive(scaling.dpi_scale, 1.0F));
 
     ScaledViewport out;
     out.physical_size = phys;
@@ -149,10 +149,15 @@ ScaledViewport compute_scaled_viewport(Vec2 physical_viewport,
         }
     }
 
-    const float raw_left = sanitize_inset(scaling.safe_area.left) / out.content_scale.x;
-    const float raw_right = sanitize_inset(scaling.safe_area.right) / out.content_scale.x;
-    const float raw_top = sanitize_inset(scaling.safe_area.top) / out.content_scale.y;
-    const float raw_bottom = sanitize_inset(scaling.safe_area.bottom) / out.content_scale.y;
+    const float raw_left =
+        std::max(0.0F, sanitize_inset(scaling.safe_area.left) - out.offset.x) / out.content_scale.x;
+    const float raw_right = std::max(0.0F, sanitize_inset(scaling.safe_area.right) - out.offset.x) /
+                            out.content_scale.x;
+    const float raw_top =
+        std::max(0.0F, sanitize_inset(scaling.safe_area.top) - out.offset.y) / out.content_scale.y;
+    const float raw_bottom =
+        std::max(0.0F, sanitize_inset(scaling.safe_area.bottom) - out.offset.y) /
+        out.content_scale.y;
 
     const float x0 = std::clamp(raw_left, 0.0F, out.logical_size.x);
     const float y0 = std::clamp(raw_top, 0.0F, out.logical_size.y);
@@ -264,7 +269,7 @@ UiStateTransition::UiStateTransition(const UiStatePalette& palette, float durati
 
 void UiStateTransition::set_palette(const UiStatePalette& palette) {
     palette_ = palette;
-    set_state(state_, !progress_.active);
+    apply_state(state_, !progress_.active, true);
 }
 
 void UiStateTransition::set_duration(float duration_sec) noexcept {
@@ -291,7 +296,10 @@ const UiStateStyle& UiStateTransition::style_for(VisualState state) const noexce
     return palette_.normal;
 }
 
-void UiStateTransition::set_state(VisualState state, bool immediate) {
+void UiStateTransition::apply_state(VisualState state, bool immediate, bool force) {
+    if (!force && !immediate && state == state_) {
+        return;
+    }
     state_ = state;
     const UiStateStyle& next = style_for(state);
     if (immediate || duration_ <= 0.0F) {
@@ -307,17 +315,25 @@ void UiStateTransition::set_state(VisualState state, bool immediate) {
     progress_.start(0.0F, 1.0F, duration_, ease_, 0.0F);
 }
 
+void UiStateTransition::set_state(VisualState state, bool immediate) {
+    apply_state(state, immediate, false);
+}
+
 bool UiStateTransition::advance(float dt) {
     if (!progress_.advance(dt)) {
         return false;
     }
     const float t = progress_.current;
-    current_.bg_color = lerp_vec4(start_.bg_color, target_.bg_color, t);
-    current_.border_color = lerp_vec4(start_.border_color, target_.border_color, t);
-    current_.text_color = lerp_vec4(start_.text_color, target_.text_color, t);
+    auto clamp_rgba = [](Vec4 c) noexcept {
+        return Vec4{std::clamp(c.x, 0.0F, 1.0F), std::clamp(c.y, 0.0F, 1.0F),
+                    std::clamp(c.z, 0.0F, 1.0F), std::clamp(c.w, 0.0F, 1.0F)};
+    };
+    current_.bg_color = clamp_rgba(lerp_vec4(start_.bg_color, target_.bg_color, t));
+    current_.border_color = clamp_rgba(lerp_vec4(start_.border_color, target_.border_color, t));
+    current_.text_color = clamp_rgba(lerp_vec4(start_.text_color, target_.text_color, t));
     current_.offset = lerp_vec2(start_.offset, target_.offset, t);
     current_.scale = lerp_float(start_.scale, target_.scale, t);
-    current_.opacity = lerp_float(start_.opacity, target_.opacity, t);
+    current_.opacity = std::clamp(lerp_float(start_.opacity, target_.opacity, t), 0.0F, 1.0F);
     return true;
 }
 

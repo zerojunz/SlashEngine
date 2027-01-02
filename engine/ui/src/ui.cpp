@@ -823,13 +823,21 @@ void read_settings(const json::Value& gui, Settings& settings) {
     if (const json::Value* design = gui.find("design_size");
         design != nullptr && design->is_array() && design->size() == 2 &&
         design->as_array()[0].is_number() && design->as_array()[1].is_number()) {
-        settings.scaling.design_size = {static_cast<float>(design->as_array()[0].as_double()),
-                                        static_cast<float>(design->as_array()[1].as_double())};
+        const double w = design->as_array()[0].as_double();
+        const double h = design->as_array()[1].as_double();
+        if (std::isfinite(w) && std::isfinite(h) && w > 0.0 && h > 0.0) {
+            settings.scaling.design_size = {static_cast<float>(w), static_cast<float>(h)};
+        }
     }
-    number("dpi_scale", 0.01, settings.scaling.dpi_scale);
+    if (const json::Value* dpi = gui.find("dpi_scale"); dpi != nullptr && dpi->is_number() &&
+                                                        std::isfinite(dpi->as_double()) &&
+                                                        dpi->as_double() >= 0.01) {
+        settings.scaling.dpi_scale = static_cast<float>(dpi->as_double());
+    }
     if (const json::Value* safe = gui.find("safe_area"); safe != nullptr && safe->is_object()) {
         const auto safe_num = [&](std::string_view key, float& out_val) {
-            if (const json::Value* v = safe->find(key); v != nullptr && v->is_number()) {
+            if (const json::Value* v = safe->find(key);
+                v != nullptr && v->is_number() && std::isfinite(v->as_double())) {
                 out_val = static_cast<float>(std::max(0.0, v->as_double()));
             }
         };
