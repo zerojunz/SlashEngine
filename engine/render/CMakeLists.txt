@@ -82,6 +82,7 @@ add_library(slash_render
     src/mesh_cull.cpp
     src/skin_gpu.cpp
     src/shader.cpp
+    src/shader_pack.cpp
     src/shader_vm.cpp
     src/shadow.cpp
     src/sky.cpp
