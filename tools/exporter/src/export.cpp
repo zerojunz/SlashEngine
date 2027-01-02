@@ -2283,6 +2283,70 @@ void publish_archived_symbols(const fs::path& work, const fs::path& output,
     }
 }
 
+void populate_archived_symbols_json(json::Value& out, const fs::path& work, const fs::path& output,
+                                    const std::optional<SymbolArchiveResult>& archived_symbols) {
+    if (!archived_symbols.has_value()) {
+        return;
+    }
+    std::error_code error;
+    const fs::path rel_sym =
+        fs::relative(archived_symbols->archived_symbol_path, work / "symbols", error);
+    error.clear();
+    const fs::path rel_man = fs::relative(archived_symbols->manifest_path, work / "symbols", error);
+    json::Value sym_json = json::Object{};
+    sym_json["kind"] = std::string(symbol_kind_name(archived_symbols->kind));
+    sym_json["path"] = display(output / "symbols" / rel_sym);
+    sym_json["manifest"] = display(output / "symbols" / rel_man);
+    sym_json["binary_sha256"] = archived_symbols->binary_sha256;
+    sym_json["symbol_sha256"] = archived_symbols->symbol_sha256;
+    sym_json["stripped"] = archived_symbols->stripped;
+    out["symbols"] = std::move(sym_json);
+}
+
+void run_export_self_test(ExportResult& result, const ExportPreset& preset,
+                          const std::string& platform, const std::string& arch,
+                          const std::optional<detail::AndroidSdk>& android, bool build_android_apk,
+                          const detail::ApkInfo& apk_info, const detail::IosSigning& ios_signing,
+                          const std::string& ios_bundle_id, const fs::path& work,
+                          const fs::path& output, const fs::path& program, const fs::path& log_path,
+                          const std::string& node_exe) {
+    std::error_code error;
+    json::Value test;
+    if (android && !build_android_apk) {
+        test["skipped"] = "Android App Bundles (.aab) cannot be installed directly with adb; "
+                          "export with \"format\": \"apk\" or \"both\" to test on a device";
+    } else if (android) {
+        test = detail::test_apk(*android, fs::absolute(program, error), apk_info.package,
+                                preset.android.abis, log_path);
+    } else if (platform == "ios" && ios_signing.device) {
+        test["skipped"] = "device builds don't run in the Simulator; export with "
+                          "\"destination\": \"simulator\" to test";
+    } else if (platform == "ios") {
+        test = detail::test_ios(fs::absolute(program, error), ios_bundle_id,
+                                fs::absolute(work, error), log_path);
+    } else if ((platform == "macos" && preset.macos.package != kMacosPackageApp) ||
+               (platform == "windows" && preset.windows.package != kWindowsPackageFolder) ||
+               (platform == "linux" && preset.linux_options.package != kLinuxPackageFolder)) {
+        test["skipped"] = "packaged installer outputs cannot be launched directly; export a "
+                          "folder or .app preset to test";
+    } else {
+        test = run_test(platform, arch, fs::absolute(output, error), fs::absolute(program, error),
+                        log_path, node_exe);
+    }
+    if (const json::Value* passed = test.find("passed"); passed != nullptr && !passed->as_bool()) {
+        result.ok = false;
+        const json::Value* message = test.find("message");
+        const json::Value* tail = test.find("tail");
+        log::error(
+            "export test failed",
+            {{"platform", platform},
+             {"message",
+              message != nullptr && message->is_string() ? message->as_string() : std::string()},
+             {"tail", tail != nullptr && tail->is_string() ? tail->as_string() : std::string()}});
+    }
+    result.json["test"] = std::move(test);
+}
+
 }
 
 std::optional<std::string> find_engine(const std::string& engine) {
@@ -3190,22 +3254,7 @@ ExportResult export_game(const ExportOptions& options) {
     out["executable"] = display(executable);
     out["bytes"] = folder_bytes(output);
     out["log"] = display(log_path);
-    if (archived_symbols.has_value()) {
-        const fs::path rel_sym =
-            fs::relative(archived_symbols->archived_symbol_path, work / "symbols", error);
-        error.clear();
-        const fs::path rel_man =
-            fs::relative(archived_symbols->manifest_path, work / "symbols", error);
-        error.clear();
-        json::Value sym_json = json::Object{};
-        sym_json["kind"] = std::string(symbol_kind_name(archived_symbols->kind));
-        sym_json["path"] = display(output / "symbols" / rel_sym);
-        sym_json["manifest"] = display(output / "symbols" / rel_man);
-        sym_json["binary_sha256"] = archived_symbols->binary_sha256;
-        sym_json["symbol_sha256"] = archived_symbols->symbol_sha256;
-        sym_json["stripped"] = archived_symbols->stripped;
-        out["symbols"] = std::move(sym_json);
-    }
+    populate_archived_symbols_json(out, work, output, archived_symbols);
     if (preset.dedicated_server) {
         json::Value& server = out["dedicated_server"];
         server["stripped_files"] = stripped.files;
@@ -3271,42 +3320,9 @@ ExportResult export_game(const ExportOptions& options) {
         }
     }
     if (options.test) {
-        json::Value test;
-        if (android && !build_android_apk) {
-            test["skipped"] = "Android App Bundles (.aab) cannot be installed directly with adb; "
-                              "export with \"format\": \"apk\" or \"both\" to test on a device";
-        } else if (android) {
-            test = detail::test_apk(*android, fs::absolute(program, error), apk_info.package,
-                                    preset.android.abis, log_path);
-        } else if (platform == "ios" && ios_signing.device) {
-            test["skipped"] = "device builds don't run in the Simulator; export with "
-                              "\"destination\": \"simulator\" to test";
-        } else if (platform == "ios") {
-            test = detail::test_ios(fs::absolute(program, error), ios_bundle_id,
-                                    fs::absolute(work, error), log_path);
-        } else if ((platform == "macos" && preset.macos.package != kMacosPackageApp) ||
-                   (platform == "windows" && preset.windows.package != kWindowsPackageFolder) ||
-                   (platform == "linux" && preset.linux_options.package != kLinuxPackageFolder)) {
-            test["skipped"] = "packaged installer outputs cannot be launched directly; export a "
-                              "folder or .app preset to test";
-        } else {
-            test = run_test(platform, arch, fs::absolute(output, error),
-                            fs::absolute(program, error), log_path, cross.node);
-        }
-        if (const json::Value* passed = test.find("passed");
-            passed != nullptr && !passed->as_bool()) {
-            result.ok = false;
-            const json::Value* message = test.find("message");
-            const json::Value* tail = test.find("tail");
-            log::error(
-                "export test failed",
-                {{"platform", platform},
-                 {"message", message != nullptr && message->is_string() ? message->as_string()
-                                                                        : std::string()},
-                 {"tail",
-                  tail != nullptr && tail->is_string() ? tail->as_string() : std::string()}});
-        }
-        out["test"] = std::move(test);
+        run_export_self_test(result, preset, platform, arch, android, build_android_apk, apk_info,
+                             ios_signing, ios_bundle_id, work, output, program, log_path,
+                             cross.node);
     }
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
     out["seconds"] = static_cast<double>(static_cast<std::int64_t>(elapsed.count() * 10.0)) / 10.0;
