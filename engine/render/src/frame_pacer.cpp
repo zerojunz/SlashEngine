@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <ranges>
 #include <utility>
 
 namespace slash::render {
@@ -314,9 +315,9 @@ void AdaptiveLatencyReducer::mark(LatencyMarker marker, std::uint64_t frame) {
     const double t_ns = now_ns();
     const std::scoped_lock lock(mutex_);
     LatencyFrameRecord* rec = nullptr;
-    for (auto it = history_.rbegin(); it != history_.rend(); ++it) {
-        if (it->frame == frame) {
-            rec = &(*it);
+    for (LatencyFrameRecord& item : std::ranges::reverse_view(history_)) {
+        if (item.frame == frame) {
+            rec = &item;
             break;
         }
     }
