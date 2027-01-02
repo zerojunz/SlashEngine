@@ -25,6 +25,8 @@
 #include "slash/exporter/plugins.hpp"
 #include "slash/exporter/presets.hpp"
 #include "slash/exporter/sdk.hpp"
+#include "slash/exporter/symbols.hpp"
+#include "slash/exporter/template.hpp"
 #include "slash/exporter/toolchains.hpp"
 #include "slash/l10n/translation.hpp"
 #include "slash/library/library.hpp"
@@ -2562,6 +2564,17 @@ ExportResult export_game(const ExportOptions& options) {
                                        "-DSLASH_GAME_ID=" + project.value().bundle_id(),
                                        "-DSLASH_GAME_VERSION=" + project.value().version,
                                        "-DSLASH_GAME_DATA=" + data.generic_string()};
+    if (!options.template_dir.empty()) {
+        if (auto validated = validate_export_template(options.template_dir); validated) {
+            configure.push_back("-DSLASH_PREBUILT_TEMPLATE_DIR=" +
+                                fs::absolute(options.template_dir, error)
+                                    .lexically_normal()
+                                    .generic_string());
+        } else {
+            log::warn("ignoring invalid prebuilt export template; falling back to source build",
+                      {{"dir", options.template_dir}, {"error", validated.error().message}});
+        }
+    }
     std::string sources;
     for (const std::string& source : project.value().gameplay_sources) {
         if (!sources.empty()) {

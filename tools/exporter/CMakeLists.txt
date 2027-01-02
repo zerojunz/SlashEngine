@@ -30,7 +30,10 @@ add_library(slash_exporter
     src/presets.cpp
     src/publish.cpp
     src/sdk.cpp
+    src/staging.cpp
     src/steps.cpp
+    src/symbols.cpp
+    src/template.cpp
     src/toolchains.cpp
     src/xml.cpp)
 add_library(slash::exporter ALIAS slash_exporter)
