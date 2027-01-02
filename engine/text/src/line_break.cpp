@@ -385,8 +385,8 @@ std::vector<std::uint32_t> line_break_offsets_utf8(std::string_view utf8) {
     return breaks;
 }
 
-bool may_break_uax14(char32_t prev, char32_t next) {
-    const std::array<char32_t, 2> pair{prev, next};
+bool may_break_uax14(char32_t before, char32_t after) {
+    const std::array<char32_t, 2> pair{before, after};
     const std::vector<BreakAction> actions =
         uax14_break_opportunities(std::u32string_view(pair.data(), pair.size()));
     return actions.size() >= 2U && actions[1] != BreakAction::Prohibited;

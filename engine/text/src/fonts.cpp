@@ -2067,10 +2067,14 @@ Result<BakedMsdfAtlas> Fonts::export_msdf_atlas(std::string_view font,
             continue;
         }
         const auto it = impl_->glyphs.find(std::make_tuple(face_id, glyph_index, 0, 0));
-        if (it == impl_->glyphs.end() || !it->second.has_value()) {
+        if (it == impl_->glyphs.end()) {
             continue;
         }
-        const GlyphImage& img = *it->second;
+        const std::optional<GlyphImage>& maybe_img = it->second;
+        if (!maybe_img.has_value()) {
+            continue;
+        }
+        const GlyphImage& img = *maybe_img;
         auto [pit, inserted] =
             page_remap.emplace(img.page, static_cast<std::uint32_t>(atlas.pages.size()));
         if (inserted) {
