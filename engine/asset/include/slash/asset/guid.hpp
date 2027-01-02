@@ -3,6 +3,7 @@
 #include "slash/core/json.hpp"
 #include "slash/core/result.hpp"
 
+#include <algorithm>
 #include <array>
 #include <compare>
 #include <cstddef>
@@ -18,12 +19,7 @@ struct Guid {
     std::array<std::uint8_t, 16> bytes{};
 
     [[nodiscard]] constexpr bool is_zero() const noexcept {
-        for (const std::uint8_t b : bytes) {
-            if (b != 0) {
-                return false;
-            }
-        }
-        return true;
+        return std::ranges::all_of(bytes, [](std::uint8_t b) { return b == 0; });
     }
 
     [[nodiscard]] constexpr bool operator==(const Guid&) const noexcept = default;

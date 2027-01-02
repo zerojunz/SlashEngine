@@ -74,10 +74,10 @@ private:
 
 class PakReader : public std::enable_shared_from_this<PakReader> {
 public:
-    [[nodiscard]] static Result<std::shared_ptr<PakReader>> open_file(std::string_view file_path,
-                                                                      PakOpenOptions options = {});
-    [[nodiscard]] static Result<std::shared_ptr<PakReader>> open_bytes(std::string bytes,
-                                                                       PakOpenOptions options = {});
+    [[nodiscard]] static Result<std::shared_ptr<PakReader>>
+    open_file(std::string_view file_path, const PakOpenOptions& options = {});
+    [[nodiscard]] static Result<std::shared_ptr<PakReader>>
+    open_bytes(std::string bytes, const PakOpenOptions& options = {});
 
     [[nodiscard]] bool contains(std::string_view path) const;
     [[nodiscard]] std::optional<PakEntry> find(std::string_view path) const;
@@ -114,6 +114,6 @@ private:
     std::map<Guid, std::size_t> by_guid_;
 };
 
-[[nodiscard]] FileSource pak_source(std::shared_ptr<const PakReader> reader);
+[[nodiscard]] FileSource pak_source(const std::shared_ptr<const PakReader>& reader);
 
 }

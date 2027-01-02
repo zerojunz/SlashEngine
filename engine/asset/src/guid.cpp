@@ -3,7 +3,6 @@
 #include "slash/core/sha256.hpp"
 #include "slash/core/text.hpp"
 
-#include <cctype>
 #include <cstring>
 
 namespace slash::asset {
@@ -179,7 +178,7 @@ json::Value GuidRegistry::to_json() const {
     json::Object root;
     root.emplace("version", json::Value(1));
     root.emplace("entries", json::Value(std::move(entries)));
-    return json::Value(std::move(root));
+    return {std::move(root)};
 }
 
 Result<GuidRegistry> GuidRegistry::from_json(const json::Value& doc) {

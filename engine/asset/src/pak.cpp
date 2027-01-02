@@ -19,8 +19,9 @@ constexpr std::uint32_t kFlagCompressedToc = 1U << 0;
 constexpr std::uint32_t kFlagSigned = 1U << 1;
 constexpr std::size_t kHeaderSize = 72;
 constexpr std::size_t kDigestSize = 32;
-constexpr std::size_t kMaxTocRawBytes = 128U * 1024U * 1024U;
-constexpr std::size_t kMaxEntryRawBytes = 1024U * 1024U * 1024U;
+constexpr std::size_t kMinTocEntrySize = 81;
+constexpr std::size_t kMaxTocRawBytes = std::size_t{128} * 1024U * 1024U;
+constexpr std::size_t kMaxEntryRawBytes = std::size_t{1024} * 1024U * 1024U;
 
 void append_u32(std::string& out, std::uint32_t v) {
     out.push_back(static_cast<char>(v & 0xFFU));
@@ -42,21 +43,21 @@ std::uint32_t read_u32(const unsigned char* p) noexcept {
 
 std::uint64_t read_u64(const unsigned char* p) noexcept {
     std::uint64_t v = 0;
-    for (int i = 0; i < 8; ++i) {
-        v |= static_cast<std::uint64_t>(p[i]) << (8 * i);
+    for (unsigned i = 0; i < 8U; ++i) {
+        v |= static_cast<std::uint64_t>(p[i]) << (8U * i);
     }
     return v;
 }
 
-int hex_val(char c) noexcept {
+std::uint8_t hex_val(char c) noexcept {
     if (c >= '0' && c <= '9') {
-        return c - '0';
+        return static_cast<std::uint8_t>(c - '0');
     }
     if (c >= 'a' && c <= 'f') {
-        return 10 + (c - 'a');
+        return static_cast<std::uint8_t>(10 + (c - 'a'));
     }
     if (c >= 'A' && c <= 'F') {
-        return 10 + (c - 'A');
+        return static_cast<std::uint8_t>(10 + (c - 'A'));
     }
     return 0;
 }
@@ -65,7 +66,9 @@ std::array<std::uint8_t, 32> sha256_bytes(std::string_view data) {
     const std::string hex = sha256_hex(data);
     std::array<std::uint8_t, 32> out{};
     for (std::size_t i = 0; i < out.size(); ++i) {
-        out[i] = static_cast<std::uint8_t>((hex_val(hex[2 * i]) << 4) | hex_val(hex[(2 * i) + 1]));
+        const unsigned hi = hex_val(hex[2 * i]);
+        const unsigned lo = hex_val(hex[(2 * i) + 1]);
+        out[i] = static_cast<std::uint8_t>((hi << 4U) | lo);
     }
     return out;
 }
@@ -75,7 +78,7 @@ std::array<std::uint8_t, 32> hmac_sha256(std::string_view key, std::string_view 
     std::array<std::uint8_t, 64> block_key{};
     if (key.size() > block_key.size()) {
         const auto hashed = sha256_bytes(key);
-        std::copy(hashed.begin(), hashed.end(), block_key.begin());
+        std::ranges::copy(hashed, block_key.begin());
     } else {
         for (std::size_t i = 0; i < key.size(); ++i) {
             block_key[i] = static_cast<std::uint8_t>(static_cast<unsigned char>(key[i]));
@@ -96,8 +99,9 @@ std::array<std::uint8_t, 32> hmac_sha256(std::string_view key, std::string_view 
     const std::string inner_hex = inner.hex();
     std::string inner_raw(32, '\0');
     for (std::size_t i = 0; i < 32; ++i) {
-        inner_raw[i] =
-            static_cast<char>((hex_val(inner_hex[2 * i]) << 4) | hex_val(inner_hex[(2 * i) + 1]));
+        const unsigned hi = hex_val(inner_hex[2 * i]);
+        const unsigned lo = hex_val(inner_hex[(2 * i) + 1]);
+        inner_raw[i] = static_cast<char>((hi << 4U) | lo);
     }
 
     Sha256 outer;
@@ -106,8 +110,9 @@ std::array<std::uint8_t, 32> hmac_sha256(std::string_view key, std::string_view 
     const std::string outer_hex = outer.hex();
     std::array<std::uint8_t, 32> mac{};
     for (std::size_t i = 0; i < 32; ++i) {
-        mac[i] = static_cast<std::uint8_t>((hex_val(outer_hex[2 * i]) << 4) |
-                                           hex_val(outer_hex[(2 * i) + 1]));
+        const unsigned hi = hex_val(outer_hex[2 * i]);
+        const unsigned lo = hex_val(outer_hex[(2 * i) + 1]);
+        mac[i] = static_cast<std::uint8_t>((hi << 4U) | lo);
     }
     return mac;
 }
@@ -136,6 +141,15 @@ Result<std::string> zstd_compress(std::string_view input, int level) {
 
 Result<std::string> zstd_decompress(std::string_view input, std::size_t expected_raw_size) {
     if (expected_raw_size == 0) {
+        if (input.empty()) {
+            return std::string{};
+        }
+        char dummy = 0;
+        const std::size_t decoded = ZSTD_decompress(&dummy, 0, input.data(), input.size());
+        if (ZSTD_isError(decoded) != 0 || decoded != 0) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "invalid zstd payload for empty archive entry");
+        }
         return std::string{};
     }
     std::string out(expected_raw_size, '\0');
@@ -167,7 +181,14 @@ Result<void> PakWriter::add_bytes(std::string_view path, std::string_view data,
     if (guid.is_zero()) {
         return make_error(ErrorCode::InvalidArgument, "pak entry GUID cannot be all zeros");
     }
-    std::string owned_path(path);
+    for (const auto& [existing_path, existing_entry] : staged_) {
+        if (existing_path != path && existing_entry.guid == guid) {
+            return make_error(ErrorCode::Conflict, "pak entry GUID " + guid.to_string() +
+                                                       " is already used by " +
+                                                       quoted(existing_path));
+        }
+    }
+    const std::string owned_path(path);
     staged_[owned_path] = StagedEntry{
         .guid = guid,
         .path = owned_path,
@@ -253,7 +274,7 @@ Result<std::string> PakWriter::finish_to_bytes(std::string_view signing_key) con
         flags |= kFlagSigned;
     }
 
-    const std::uint64_t toc_offset = static_cast<std::uint64_t>(out.size());
+    const auto toc_offset = static_cast<std::uint64_t>(out.size());
     const auto toc_digest = sha256_bytes(toc_raw);
 
     std::string header;
@@ -287,7 +308,7 @@ Result<void> PakWriter::write_to_file(std::string_view file_path,
 }
 
 Result<std::shared_ptr<PakReader>> PakReader::open_file(std::string_view file_path,
-                                                        PakOpenOptions options) {
+                                                        const PakOpenOptions& options) {
     auto stream = platform::ReadStream::open(file_path);
     if (!stream) {
         return stream.error();
@@ -297,6 +318,10 @@ Result<std::shared_ptr<PakReader>> PakReader::open_file(std::string_view file_pa
         return make_error(ErrorCode::InvalidArgument,
                           "pak archive " + quoted(file_path) + " is truncated");
     }
+    if (static_cast<std::uint64_t>(size) > std::numeric_limits<std::size_t>::max()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "pak archive " + quoted(file_path) + " exceeds addressable size");
+    }
     auto reader = std::shared_ptr<PakReader>(new PakReader());
     reader->file_path_ = std::string(file_path);
     reader->file_stream_ = std::move(stream).value();
@@ -304,7 +329,7 @@ Result<std::shared_ptr<PakReader>> PakReader::open_file(std::string_view file_pa
     if (const auto st = platform::file_stamp(file_path); st) {
         reader->archive_modified_ = st->modified;
     }
-    auto parsed = reader->parse_archive(options);
+    const auto parsed = reader->parse_archive(options);
     if (!parsed) {
         return parsed.error();
     }
@@ -312,14 +337,14 @@ Result<std::shared_ptr<PakReader>> PakReader::open_file(std::string_view file_pa
 }
 
 Result<std::shared_ptr<PakReader>> PakReader::open_bytes(std::string bytes,
-                                                         PakOpenOptions options) {
+                                                         const PakOpenOptions& options) {
     if (bytes.size() < kHeaderSize) {
         return make_error(ErrorCode::InvalidArgument, "pak archive buffer is truncated");
     }
     auto reader = std::shared_ptr<PakReader>(new PakReader());
     reader->archive_bytes_ = bytes.size();
     reader->memory_bytes_ = std::make_shared<const std::string>(std::move(bytes));
-    auto parsed = reader->parse_archive(options);
+    const auto parsed = reader->parse_archive(options);
     if (!parsed) {
         return parsed.error();
     }
@@ -336,7 +361,7 @@ Result<std::string> PakReader::read_raw_slice(std::uint64_t offset, std::size_t 
     if (memory_bytes_ != nullptr) {
         return memory_bytes_->substr(static_cast<std::size_t>(offset), length);
     }
-    std::scoped_lock lock(file_mutex_);
+    const std::scoped_lock lock(file_mutex_);
     if (!file_stream_.seek(static_cast<std::int64_t>(offset),
                            platform::ReadStream::SeekOrigin::Start)) {
         return make_error(ErrorCode::PlatformFailure, "could not seek in pak archive");
@@ -382,7 +407,7 @@ Result<void> PakReader::parse_archive(const PakOpenOptions& options) {
     std::memcpy(expected_toc_sha.data(), h + 40, expected_toc_sha.size());
 
     signed_ = (flags & kFlagSigned) != 0U;
-    if (options.require_signature && !signed_) {
+    if ((options.require_signature || !options.signing_key.empty()) && !signed_) {
         return make_error(ErrorCode::PermissionDenied, "pak archive is unsigned");
     }
     if (toc_offset < kHeaderSize || toc_offset > archive_bytes_ ||
@@ -396,14 +421,14 @@ Result<void> PakReader::parse_archive(const PakOpenOptions& options) {
         return toc_stored.error();
     }
 
+    const std::uint64_t toc_end = toc_offset + toc_stored_size;
     if (signed_) {
-        const std::uint64_t sig_offset = toc_offset + toc_stored_size;
-        if (sig_offset > archive_bytes_ || archive_bytes_ - sig_offset != kDigestSize) {
+        if (toc_end > archive_bytes_ || archive_bytes_ - toc_end != kDigestSize) {
             return make_error(ErrorCode::InvalidArgument,
                               "pak archive signature trailer is invalid");
         }
         if (!options.signing_key.empty()) {
-            auto sig_bytes = read_raw_slice(sig_offset, kDigestSize);
+            auto sig_bytes = read_raw_slice(toc_end, kDigestSize);
             if (!sig_bytes) {
                 return sig_bytes.error();
             }
@@ -419,6 +444,8 @@ Result<void> PakReader::parse_archive(const PakOpenOptions& options) {
             return make_error(ErrorCode::InvalidArgument,
                               "require_signature set without a signing_key");
         }
+    } else if (toc_end != archive_bytes_) {
+        return make_error(ErrorCode::InvalidArgument, "pak archive has unexpected trailing bytes");
     }
 
     std::string toc_raw;
@@ -442,6 +469,11 @@ Result<void> PakReader::parse_archive(const PakOpenOptions& options) {
         }
     }
 
+    if (static_cast<std::size_t>(entry_count) > toc_raw.size() / kMinTocEntrySize) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "pak archive entry count exceeds table of contents size");
+    }
+
     entries_.clear();
     by_path_.clear();
     by_guid_.clear();
@@ -450,7 +482,7 @@ Result<void> PakReader::parse_archive(const PakOpenOptions& options) {
     const auto* cursor = reinterpret_cast<const unsigned char*>(toc_raw.data());
     const unsigned char* const end = cursor + toc_raw.size();
     for (std::uint32_t i = 0; i < entry_count; ++i) {
-        if (static_cast<std::size_t>(end - cursor) < 20) {
+        if (static_cast<std::size_t>(end - cursor) < 20U) {
             return make_error(ErrorCode::InvalidArgument, "truncated pak TOC entry header");
         }
         PakEntry entry;
@@ -458,7 +490,8 @@ Result<void> PakReader::parse_archive(const PakOpenOptions& options) {
         cursor += 16;
         const std::uint32_t path_len = read_u32(cursor);
         cursor += 4;
-        if (static_cast<std::size_t>(end - cursor) < static_cast<std::size_t>(path_len) + 60) {
+        const auto remaining = static_cast<std::size_t>(end - cursor);
+        if (remaining < 60U || static_cast<std::size_t>(path_len) > remaining - 60U) {
             return make_error(ErrorCode::InvalidArgument, "truncated pak TOC entry payload");
         }
         entry.path.assign(reinterpret_cast<const char*>(cursor), path_len);
@@ -498,8 +531,9 @@ Result<void> PakReader::parse_archive(const PakOpenOptions& options) {
             return make_error(ErrorCode::InvalidArgument,
                               "duplicate path in pak archive: " + quoted(entry.path));
         }
-        if (!entry.guid.is_zero()) {
-            by_guid_.emplace(entry.guid, idx);
+        if (!entry.guid.is_zero() && !by_guid_.emplace(entry.guid, idx).second) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "duplicate GUID in pak archive: " + entry.guid.to_string());
         }
         entries_.push_back(std::move(entry));
     }
@@ -631,7 +665,7 @@ FileSource PakReader::file_source() const {
     return pak_source(shared_from_this());
 }
 
-FileSource pak_source(std::shared_ptr<const PakReader> reader) {
+FileSource pak_source(const std::shared_ptr<const PakReader>& reader) {
     const std::size_t bytes = reader != nullptr ? reader->archive_bytes() : 0;
     return FileSource{
         .read = [reader](std::string_view path) -> Result<std::string> {

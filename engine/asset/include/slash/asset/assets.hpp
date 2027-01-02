@@ -140,7 +140,7 @@ public:
         if (request_ == nullptr) {
             return false;
         }
-        std::scoped_lock lock(request_->mutex);
+        const std::scoped_lock lock(request_->mutex);
         return request_->done;
     }
 
@@ -152,7 +152,7 @@ public:
         if (request_ == nullptr) {
             return false;
         }
-        std::scoped_lock lock(request_->mutex);
+        const std::scoped_lock lock(request_->mutex);
         return request_->done && (!request_->result.has_value() || !request_->result->ok());
     }
 
@@ -165,7 +165,7 @@ public:
             return;
         }
         request_->cancelled.store(true, std::memory_order_release);
-        std::scoped_lock lock(request_->mutex);
+        const std::scoped_lock lock(request_->mutex);
         if (!request_->started && !request_->done) {
             request_->result = make_error(ErrorCode::Conflict, "async asset load was cancelled");
             request_->done = true;

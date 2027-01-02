@@ -8,6 +8,7 @@
 #include <list>
 #include <map>
 #include <set>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -23,7 +24,7 @@ struct LoadingGuard {
         g_loading_stacks[owner].emplace_back(path);
     }
     ~LoadingGuard() {
-        auto it = g_loading_stacks.find(owner);
+        const auto it = g_loading_stacks.find(owner);
         if (it != g_loading_stacks.end()) {
             if (!it->second.empty()) {
                 it->second.pop_back();
@@ -77,9 +78,17 @@ struct Assets::State {
         bool retained_after_error = false;
     };
 
+    struct InFlightLoad {
+        std::thread::id owner_thread;
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool done = false;
+        std::optional<Result<std::shared_ptr<detail::Record>>> result;
+    };
+
     explicit State(FileSource src) : source(std::move(src)) {}
 
-    void bump_revision() noexcept {
+    void bump_revision() const noexcept {
         if (revision != nullptr) {
             revision->fetch_add(1, std::memory_order_acq_rel);
         }
@@ -166,7 +175,7 @@ struct Assets::State {
     std::size_t evict_lru_locked(std::size_t target_bytes) {
         std::size_t removed = 0;
         while (cached_bytes > target_bytes && !lru.empty()) {
-            auto last = std::prev(lru.end());
+            const auto last = std::prev(lru.end());
             cached_bytes -= last->bytes;
             lru_index.erase(last->key);
             lru.erase(last);
@@ -178,7 +187,7 @@ struct Assets::State {
 
     Result<std::shared_ptr<detail::Record>> load_record(std::string_view path, entt::id_type id) {
         if (path.starts_with(kMadePrefix)) {
-            std::scoped_lock lock(mutex);
+            const std::scoped_lock lock(mutex);
             const auto it = made.find(path);
             if (it == made.end()) {
                 return make_error(ErrorCode::NotFound,
@@ -206,8 +215,10 @@ struct Assets::State {
 
         Type type_copy;
         std::string key;
+        std::shared_ptr<InFlightLoad> wait_flight;
+        std::shared_ptr<InFlightLoad> own_flight;
         {
-            std::scoped_lock lock(mutex);
+            const std::scoped_lock lock(mutex);
             const Type* type = type_for(file, id);
             if (type == nullptr) {
                 std::string known;
@@ -231,13 +242,56 @@ struct Assets::State {
                     return record;
                 }
             }
-            type_copy = *type;
+            if (const auto fl = in_flight.find(key);
+                fl != in_flight.end() && fl->second->owner_thread != std::this_thread::get_id()) {
+                wait_flight = fl->second;
+            } else {
+                type_copy = *type;
+                if (!in_flight.contains(key)) {
+                    own_flight = std::make_shared<InFlightLoad>();
+                    own_flight->owner_thread = std::this_thread::get_id();
+                    in_flight.emplace(key, own_flight);
+                }
+            }
         }
+
+        if (wait_flight != nullptr) {
+            std::unique_lock fl_lock(wait_flight->mutex);
+            wait_flight->cv.wait(fl_lock, [&]() { return wait_flight->done; });
+            if (wait_flight->result.has_value()) {
+                if (wait_flight->result->ok()) {
+                    const std::scoped_lock lock(mutex);
+                    touch_lru_locked(key, wait_flight->result->value());
+                }
+                return *wait_flight->result;
+            }
+            return make_error(ErrorCode::Unknown, "concurrent asset load produced no result");
+        }
+
+        const auto finish_flight = [&](Result<std::shared_ptr<detail::Record>> out)
+            -> Result<std::shared_ptr<detail::Record>> {
+            if (own_flight != nullptr) {
+                {
+                    const std::scoped_lock lock(mutex);
+                    if (const auto it = in_flight.find(key);
+                        it != in_flight.end() && it->second == own_flight) {
+                        in_flight.erase(it);
+                    }
+                }
+                {
+                    const std::scoped_lock fl_lock(own_flight->mutex);
+                    own_flight->result = out;
+                    own_flight->done = true;
+                }
+                own_flight->cv.notify_all();
+            }
+            return out;
+        };
 
         const std::optional<FileStamp> st =
             source.stamp ? source.stamp(file) : std::optional<FileStamp>{};
         {
-            std::scoped_lock lock(mutex);
+            const std::scoped_lock lock(mutex);
             if (const auto seen = seen_stamps.find(file); seen != seen_stamps.end()) {
                 if (seen->second != st) {
                     seen->second = st;
@@ -253,29 +307,30 @@ struct Assets::State {
             loaded_res = run_stream_loader(type_copy, path);
             if (!*loaded_res) {
                 if (loaded_res->error().code == ErrorCode::NotFound && !st) {
-                    return make_error(ErrorCode::NotFound,
-                                      "asset " + quoted(path) + " could not be read: no such file");
+                    return finish_flight(
+                        make_error(ErrorCode::NotFound,
+                                   "asset " + quoted(path) + " could not be read: no such file"));
                 }
-                return make_error(loaded_res->error().code,
-                                  "asset " + quoted(path) +
-                                      " did not load: " + loaded_res->error().message);
+                return finish_flight(make_error(
+                    loaded_res->error().code,
+                    "asset " + quoted(path) + " did not load: " + loaded_res->error().message));
             }
         } else {
             auto text = source.read(file);
             if (!text) {
-                return make_error(ErrorCode::NotFound,
-                                  "asset " + quoted(path) +
-                                      " could not be read: " + text.error().message);
+                return finish_flight(make_error(ErrorCode::NotFound,
+                                                "asset " + quoted(path) +
+                                                    " could not be read: " + text.error().message));
             }
             loaded_res = run_loader(type_copy, text.value(), path);
             if (!*loaded_res) {
-                return make_error(loaded_res->error().code,
-                                  "asset " + quoted(path) +
-                                      " did not load: " + loaded_res->error().message);
+                return finish_flight(make_error(
+                    loaded_res->error().code,
+                    "asset " + quoted(path) + " did not load: " + loaded_res->error().message));
             }
         }
 
-        auto record = std::make_shared<detail::Record>(detail::Record{
+        const auto record = std::make_shared<detail::Record>(detail::Record{
             .path = std::string(path),
             .type = type_copy.name,
             .value = std::move((*loaded_res).value().value),
@@ -284,33 +339,36 @@ struct Assets::State {
             .bytes = (*loaded_res).value().bytes,
         });
 
-        std::scoped_lock lock(mutex);
-        if (const auto it = loaded.find(key); it != loaded.end()) {
-            if (auto existing = it->second.record.lock(); existing != nullptr) {
-                touch_lru_locked(key, existing);
-                return existing;
+        std::shared_ptr<detail::Record> committed = record;
+        {
+            const std::scoped_lock lock(mutex);
+            if (const auto it = loaded.find(key); it != loaded.end()) {
+                if (auto existing = it->second.record.lock(); existing != nullptr) {
+                    committed = std::move(existing);
+                } else {
+                    if (it->second.retained_after_error) {
+                        bump_revision();
+                    }
+                    it->second = LoadedEntry{.record = record};
+                }
+            } else {
+                loaded.emplace(key, LoadedEntry{.record = record});
             }
-            if (it->second.retained_after_error) {
-                bump_revision();
-            }
-            it->second = LoadedEntry{.record = record};
-        } else {
-            loaded.emplace(key, LoadedEntry{.record = record});
+            touch_lru_locked(key, committed);
         }
-        touch_lru_locked(key, record);
-        return record;
+        return finish_flight(std::move(committed));
     }
 
     static void drain_one_async(const std::shared_ptr<State>& self) {
         std::shared_ptr<detail::AsyncRequest> picked;
         {
-            std::scoped_lock lock(self->async_mutex);
+            const std::scoped_lock lock(self->async_mutex);
             auto best = self->pending_async.end();
             for (auto it = self->pending_async.begin(); it != self->pending_async.end();) {
                 if ((*it)->cancelled.load(std::memory_order_acquire)) {
-                    auto cancelled_req = *it;
+                    const auto cancelled_req = *it;
                     it = self->pending_async.erase(it);
-                    std::scoped_lock req_lock(cancelled_req->mutex);
+                    const std::scoped_lock req_lock(cancelled_req->mutex);
                     if (!cancelled_req->done) {
                         cancelled_req->result =
                             make_error(ErrorCode::Conflict, "async asset load was cancelled");
@@ -335,7 +393,7 @@ struct Assets::State {
         if (picked != nullptr) {
             bool should_run = false;
             {
-                std::scoped_lock req_lock(picked->mutex);
+                const std::scoped_lock req_lock(picked->mutex);
                 if (!picked->done) {
                     if (picked->cancelled.load(std::memory_order_acquire)) {
                         picked->result =
@@ -350,7 +408,7 @@ struct Assets::State {
             }
             if (should_run) {
                 auto result = self->load_record(picked->path, picked->type_id);
-                std::scoped_lock req_lock(picked->mutex);
+                const std::scoped_lock req_lock(picked->mutex);
                 picked->result = std::move(result);
                 picked->done = true;
                 picked->cv.notify_all();
@@ -358,7 +416,7 @@ struct Assets::State {
         }
 
         {
-            std::scoped_lock lock(self->async_mutex);
+            const std::scoped_lock lock(self->async_mutex);
             if (self->active_async_workers > 0) {
                 --self->active_async_workers;
             }
@@ -376,7 +434,7 @@ struct Assets::State {
             leftover.swap(pending_async);
             for (const auto& req : leftover) {
                 req->cancelled.store(true, std::memory_order_release);
-                std::scoped_lock req_lock(req->mutex);
+                const std::scoped_lock req_lock(req->mutex);
                 if (!req->done) {
                     req->result = make_error(ErrorCode::Conflict, "async asset load was cancelled");
                     req->done = true;
@@ -394,6 +452,7 @@ struct Assets::State {
     std::map<std::string, Watched, std::less<>> watched;
     std::map<std::string, Made, std::less<>> made;
     std::map<std::string, std::optional<FileStamp>, std::less<>> seen_stamps;
+    std::map<std::string, std::shared_ptr<InFlightLoad>, std::less<>> in_flight;
     std::shared_ptr<std::atomic<std::uint64_t>> revision =
         std::make_shared<std::atomic<std::uint64_t>>(1);
 
@@ -491,7 +550,7 @@ void Assets::set_job_pool(jobs::Pool* pool) noexcept {
     if (state_ == nullptr) {
         return;
     }
-    std::scoped_lock lock(state_->async_mutex);
+    const std::scoped_lock lock(state_->async_mutex);
     state_->pool = pool;
 }
 
@@ -499,7 +558,7 @@ jobs::Pool* Assets::job_pool() const noexcept {
     if (state_ == nullptr) {
         return nullptr;
     }
-    std::scoped_lock lock(state_->async_mutex);
+    const std::scoped_lock lock(state_->async_mutex);
     return state_->pool;
 }
 
@@ -507,7 +566,7 @@ void Assets::set_budget(std::size_t max_bytes) {
     if (state_ == nullptr) {
         return;
     }
-    std::scoped_lock lock(state_->mutex);
+    const std::scoped_lock lock(state_->mutex);
     state_->budget_bytes = max_bytes;
     if (state_->budget_bytes == 0) {
         state_->lru.clear();
@@ -522,7 +581,7 @@ std::size_t Assets::budget() const noexcept {
     if (state_ == nullptr) {
         return 0;
     }
-    std::scoped_lock lock(state_->mutex);
+    const std::scoped_lock lock(state_->mutex);
     return state_->budget_bytes;
 }
 
@@ -530,7 +589,7 @@ std::size_t Assets::evict_lru() {
     if (state_ == nullptr) {
         return 0;
     }
-    std::scoped_lock lock(state_->mutex);
+    const std::scoped_lock lock(state_->mutex);
     return state_->evict_lru_locked(state_->budget_bytes);
 }
 
@@ -538,7 +597,7 @@ std::size_t Assets::evict_lru(std::size_t target_bytes) {
     if (state_ == nullptr) {
         return 0;
     }
-    std::scoped_lock lock(state_->mutex);
+    const std::scoped_lock lock(state_->mutex);
     return state_->evict_lru_locked(target_bytes);
 }
 
@@ -548,7 +607,7 @@ Assets::Stats Assets::stats() const {
         return out;
     }
     {
-        std::scoped_lock lock(state_->mutex);
+        const std::scoped_lock lock(state_->mutex);
         out.budget_bytes = state_->budget_bytes;
         out.cached_assets = state_->lru.size();
         out.cached_bytes = state_->cached_bytes;
@@ -565,7 +624,7 @@ Assets::Stats Assets::stats() const {
         }
     }
     {
-        std::scoped_lock lock(state_->async_mutex);
+        const std::scoped_lock lock(state_->async_mutex);
         out.pending_async = state_->pending_async.size();
     }
     return out;
@@ -576,7 +635,7 @@ void Assets::add_loader(std::string name, entt::id_type id, std::vector<std::str
     if (state_ == nullptr) {
         return;
     }
-    std::scoped_lock lock(state_->mutex);
+    const std::scoped_lock lock(state_->mutex);
     State::Type type{std::move(name), id, std::move(suffixes), std::move(load),
                      std::move(load_stream)};
     const auto same = std::ranges::find(state_->types, type.name, &State::Type::name);
@@ -598,8 +657,8 @@ Result<void> Assets::put_record(std::string_view path, entt::id_type id, detail:
                           "\"_-./\"; got " +
                               quoted(path));
     }
-    std::scoped_lock lock(state_->mutex);
-    auto it = state_->made.find(path);
+    const std::scoped_lock lock(state_->mutex);
+    const auto it = state_->made.find(path);
     if (it != state_->made.end() && it->second.id == id) {
         it->second.record->value = std::move(value);
         it->second.record->bytes = bytes;
@@ -625,7 +684,7 @@ bool Assets::drop(std::string_view path) {
     if (state_ == nullptr) {
         return false;
     }
-    std::scoped_lock lock(state_->mutex);
+    const std::scoped_lock lock(state_->mutex);
     const auto it = state_->made.find(path);
     if (it == state_->made.end()) {
         return false;
@@ -656,10 +715,10 @@ std::shared_ptr<detail::AsyncRequest> Assets::enqueue_async(std::string_view pat
     }
 
     {
-        std::scoped_lock lock(state_->mutex);
+        const std::scoped_lock lock(state_->mutex);
         if (path.starts_with(kMadePrefix)) {
             auto result = state_->load_record(path, id);
-            std::scoped_lock req_lock(request->mutex);
+            const std::scoped_lock req_lock(request->mutex);
             request->started = true;
             request->result = std::move(result);
             request->done = true;
@@ -673,7 +732,7 @@ std::shared_ptr<detail::AsyncRequest> Assets::enqueue_async(std::string_view pat
                 if (const auto it = state_->loaded.find(key); it != state_->loaded.end()) {
                     if (auto existing = it->second.record.lock(); existing != nullptr) {
                         state_->touch_lru_locked(key, existing);
-                        std::scoped_lock req_lock(request->mutex);
+                        const std::scoped_lock req_lock(request->mutex);
                         request->started = true;
                         request->result = std::move(existing);
                         request->done = true;
@@ -684,35 +743,34 @@ std::shared_ptr<detail::AsyncRequest> Assets::enqueue_async(std::string_view pat
         }
     }
 
-    jobs::Pool* target_pool = nullptr;
+    bool run_sync = false;
     {
-        std::scoped_lock lock(state_->async_mutex);
+        const std::scoped_lock lock(state_->async_mutex);
         if (state_->shutting_down) {
-            std::scoped_lock req_lock(request->mutex);
+            const std::scoped_lock req_lock(request->mutex);
             request->result = make_error(ErrorCode::Conflict, "async asset load was cancelled");
             request->done = true;
             return request;
         }
-        target_pool = state_->pool;
-        if (target_pool != nullptr && target_pool->thread_count() > 0) {
+        if (state_->pool != nullptr && state_->pool->thread_count() > 0) {
             request->sequence = ++state_->async_sequence;
             state_->pending_async.push_back(request);
             ++state_->active_async_workers;
+            std::shared_ptr<State> state = state_;
+            state_->pool->add_task([state = std::move(state)]() { State::drain_one_async(state); });
+        } else {
+            run_sync = true;
         }
     }
 
-    if (target_pool == nullptr || target_pool->thread_count() == 0) {
+    if (run_sync) {
         auto result = state_->load_record(request->path, request->type_id);
-        std::scoped_lock req_lock(request->mutex);
+        const std::scoped_lock req_lock(request->mutex);
         request->started = true;
         request->result = std::move(result);
         request->done = true;
         request->cv.notify_all();
-        return request;
     }
-
-    std::shared_ptr<State> state = state_;
-    target_pool->add_task([state = std::move(state)]() { State::drain_one_async(state); });
     return request;
 }
 
@@ -758,7 +816,7 @@ Result<std::string> Assets::read(std::string_view path, std::string_view type) {
     const std::optional<FileStamp> st =
         state_->source.stamp ? state_->source.stamp(path) : std::optional<FileStamp>{};
     {
-        std::scoped_lock lock(state_->mutex);
+        const std::scoped_lock lock(state_->mutex);
         if (const auto seen = state_->seen_stamps.find(path); seen != state_->seen_stamps.end()) {
             if (seen->second != st) {
                 seen->second = st;
@@ -772,7 +830,7 @@ Result<std::string> Assets::read(std::string_view path, std::string_view type) {
     if (!text) {
         return text;
     }
-    std::scoped_lock lock(state_->mutex);
+    const std::scoped_lock lock(state_->mutex);
     auto it = state_->watched.find(path);
     if (it == state_->watched.end()) {
         State::Watched watched;
@@ -791,85 +849,158 @@ std::vector<Assets::Change> Assets::poll() {
     if (state_ == nullptr) {
         return {};
     }
-    std::scoped_lock lock(state_->mutex);
     std::vector<Change> changes;
     bool bumped = false;
-    for (auto& [path, prev_stamp] : state_->seen_stamps) {
-        const std::optional<FileStamp> current = state_->source.stamp(path);
-        if (current != prev_stamp) {
-            prev_stamp = current;
-            bumped = true;
+
+    std::vector<std::string> seen_paths;
+    std::vector<std::string> watched_paths;
+    {
+        const std::scoped_lock lock(state_->mutex);
+        seen_paths.reserve(state_->seen_stamps.size());
+        for (const auto& [path, unused] : state_->seen_stamps) {
+            seen_paths.push_back(path);
+        }
+        watched_paths.reserve(state_->watched.size());
+        for (const auto& [path, unused] : state_->watched) {
+            watched_paths.push_back(path);
         }
     }
-    for (auto& [path, watched] : state_->watched) {
-        const std::optional<FileStamp> st = state_->source.stamp(path);
-        if (st == watched.stamp && !watched.changed) {
-            continue;
-        }
-        watched.stamp = st;
-        watched.changed = false;
-        bumped = true;
-        for (const std::string& reader : watched.readers) {
-            mark_changed(reader);
-        }
-        changes.push_back({path, watched.type, ++watched.version,
-                           st ? std::string() : std::string("the file is missing")});
+
+    std::vector<std::pair<std::string, std::optional<FileStamp>>> seen_updates;
+    seen_updates.reserve(seen_paths.size());
+    for (const std::string& path : seen_paths) {
+        seen_updates.emplace_back(path, state_->source.stamp ? state_->source.stamp(path)
+                                                             : std::optional<FileStamp>{});
     }
-    for (auto it = state_->loaded.begin(); it != state_->loaded.end();) {
-        State::LoadedEntry& entry = it->second;
-        const std::shared_ptr<detail::Record> record = entry.record.lock();
-        if (record == nullptr) {
-            if (entry.retained_after_error) {
+
+    std::vector<std::pair<std::string, std::optional<FileStamp>>> watched_updates;
+    watched_updates.reserve(watched_paths.size());
+    for (const std::string& path : watched_paths) {
+        watched_updates.emplace_back(path, state_->source.stamp ? state_->source.stamp(path)
+                                                                : std::optional<FileStamp>{});
+    }
+
+    struct LoadedCandidate {
+        std::string key;
+        std::shared_ptr<detail::Record> record;
+        std::string path;
+        std::string type;
+        std::optional<FileStamp> prev_stamp;
+        bool forced_changed = false;
+    };
+    std::vector<LoadedCandidate> candidates;
+    {
+        const std::scoped_lock lock(state_->mutex);
+        for (const auto& [path, current] : seen_updates) {
+            if (const auto it = state_->seen_stamps.find(path);
+                it != state_->seen_stamps.end() && it->second != current) {
+                it->second = current;
                 bumped = true;
             }
-            state_->erase_lru_locked(it->first);
-            it = state_->loaded.erase(it);
-            continue;
         }
-        const std::string entry_key = it->first;
-        ++it;
-        const std::string_view file = file_of(record->path);
-        const std::optional<FileStamp> st = state_->source.stamp(file);
-        if (st == record->stamp && !record->changed) {
-            continue;
-        }
-        record->stamp = st;
-        record->changed = false;
-        bumped = true;
-        Change change{record->path, record->type, record->version, {}};
-        if (!st) {
-            change.error = "the file is missing";
-            entry.retained_after_error = true;
-        } else if (const State::Type* type = state_->type_named(record->type); type == nullptr) {
-            change.error = "no asset type " + record->type + " loads it any more";
-            entry.retained_after_error = true;
-        } else if (type->load_stream && state_->source.open) {
-            if (auto loaded_res = state_->run_stream_loader(*type, record->path); !loaded_res) {
-                change.error = loaded_res.error().message;
-                entry.retained_after_error = true;
-            } else {
-                record->value = std::move(loaded_res.value().value);
-                record->bytes = loaded_res.value().bytes;
-                change.version = ++record->version;
-                entry.retained_after_error = false;
-                state_->touch_lru_locked(entry_key, record);
+        for (const auto& [path, st] : watched_updates) {
+            const auto it = state_->watched.find(path);
+            if (it == state_->watched.end()) {
+                continue;
             }
-        } else if (auto text = state_->source.read(file); !text) {
-            change.error = text.error().message;
-            entry.retained_after_error = true;
-        } else if (auto loaded_res = state_->run_loader(*type, text.value(), record->path);
-                   !loaded_res) {
-            change.error = loaded_res.error().message;
-            entry.retained_after_error = true;
+            if (st == it->second.stamp && !it->second.changed) {
+                continue;
+            }
+            it->second.stamp = st;
+            it->second.changed = false;
+            bumped = true;
+            for (const std::string& reader : it->second.readers) {
+                mark_changed(reader);
+            }
+            changes.push_back({path, it->second.type, ++it->second.version,
+                               st ? std::string() : std::string("the file is missing")});
+        }
+        for (auto it = state_->loaded.begin(); it != state_->loaded.end();) {
+            State::LoadedEntry& entry = it->second;
+            const std::shared_ptr<detail::Record> record = entry.record.lock();
+            if (record == nullptr) {
+                if (entry.retained_after_error) {
+                    bumped = true;
+                }
+                state_->erase_lru_locked(it->first);
+                it = state_->loaded.erase(it);
+                continue;
+            }
+            candidates.push_back(LoadedCandidate{
+                .key = it->first,
+                .record = record,
+                .path = record->path,
+                .type = record->type,
+                .prev_stamp = record->stamp,
+                .forced_changed = record->changed,
+            });
+            ++it;
+        }
+    }
+
+    for (const LoadedCandidate& cand : candidates) {
+        const std::string_view file = file_of(cand.path);
+        const std::optional<FileStamp> st =
+            state_->source.stamp ? state_->source.stamp(file) : std::optional<FileStamp>{};
+        if (st == cand.prev_stamp && !cand.forced_changed) {
+            continue;
+        }
+
+        std::optional<State::Type> type_copy;
+        {
+            const std::scoped_lock lock(state_->mutex);
+            if (const State::Type* t = state_->type_named(cand.type); t != nullptr) {
+                type_copy = *t;
+            }
+        }
+
+        std::string error_msg;
+        std::optional<detail::Loaded> reloaded;
+        if (!st) {
+            error_msg = "the file is missing";
+        } else if (!type_copy) {
+            error_msg = "no asset type " + cand.type + " loads it any more";
+        } else if (type_copy->load_stream && state_->source.open) {
+            auto loaded_res = state_->run_stream_loader(*type_copy, cand.path);
+            if (!loaded_res) {
+                error_msg = loaded_res.error().message;
+            } else {
+                reloaded = std::move(loaded_res).value();
+            }
         } else {
-            record->value = std::move(loaded_res.value().value);
-            record->bytes = loaded_res.value().bytes;
-            change.version = ++record->version;
-            entry.retained_after_error = false;
-            state_->touch_lru_locked(entry_key, record);
+            auto text = state_->source.read(file);
+            if (!text) {
+                error_msg = text.error().message;
+            } else {
+                auto loaded_res = state_->run_loader(*type_copy, text.value(), cand.path);
+                if (!loaded_res) {
+                    error_msg = loaded_res.error().message;
+                } else {
+                    reloaded = std::move(loaded_res).value();
+                }
+            }
+        }
+
+        const std::scoped_lock lock(state_->mutex);
+        cand.record->stamp = st;
+        cand.record->changed = false;
+        bumped = true;
+        Change change{cand.path, cand.type, cand.record->version, error_msg};
+        auto entry_it = state_->loaded.find(cand.key);
+        if (reloaded) {
+            cand.record->value = std::move(reloaded->value);
+            cand.record->bytes = reloaded->bytes;
+            change.version = ++cand.record->version;
+            if (entry_it != state_->loaded.end()) {
+                entry_it->second.retained_after_error = false;
+            }
+            state_->touch_lru_locked(cand.key, cand.record);
+        } else if (entry_it != state_->loaded.end()) {
+            entry_it->second.retained_after_error = true;
         }
         changes.push_back(std::move(change));
     }
+
     if (bumped) {
         state_->bump_revision();
     }
@@ -881,7 +1012,7 @@ void Assets::mark_changed(std::string_view path) {
     if (state_ == nullptr) {
         return;
     }
-    std::scoped_lock lock(state_->mutex);
+    const std::scoped_lock lock(state_->mutex);
     bool hit = false;
     for (const auto& [key, entry] : state_->loaded) {
         const std::shared_ptr<detail::Record> record = entry.record.lock();
@@ -906,7 +1037,7 @@ std::vector<Assets::Info> Assets::list() const {
     if (state_ == nullptr) {
         return {};
     }
-    std::scoped_lock lock(state_->mutex);
+    const std::scoped_lock lock(state_->mutex);
     std::vector<Info> infos;
     for (const auto& [key, entry] : state_->loaded) {
         if (const std::shared_ptr<detail::Record> record = entry.record.lock(); record != nullptr) {

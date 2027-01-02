@@ -1,5 +1,6 @@
 #include "slash/asset/vfs.hpp"
 
+#include "slash/core/log.hpp"
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
 
@@ -34,7 +35,7 @@ std::string join_path(std::string_view base, std::string_view child) {
 Vfs::Vfs() : state_(std::make_shared<State>()) {}
 
 void Vfs::mount(FileSource source, int priority, std::string name, std::string prefix) {
-    std::scoped_lock lock(state_->mutex);
+    const std::scoped_lock lock(state_->mutex);
     const std::uint64_t order = state_->next_order++;
     if (name.empty()) {
         name = "mount:" + std::to_string(order);
@@ -55,9 +56,9 @@ void Vfs::mount_folder(std::string folder, int priority, std::string name, std::
     mount(folder_source(std::move(folder)), priority, std::move(name), std::move(prefix));
 }
 
-Result<void> Vfs::mount_pak(std::string_view pak_path, int priority, PakOpenOptions options,
+Result<void> Vfs::mount_pak(std::string_view pak_path, int priority, const PakOpenOptions& options,
                             std::string prefix) {
-    auto pak = PakReader::open_file(pak_path, std::move(options));
+    auto pak = PakReader::open_file(pak_path, options);
     if (!pak) {
         return pak.error();
     }
@@ -65,20 +66,20 @@ Result<void> Vfs::mount_pak(std::string_view pak_path, int priority, PakOpenOpti
     return {};
 }
 
-void Vfs::mount_pak(std::shared_ptr<const PakReader> pak, int priority, std::string name,
+void Vfs::mount_pak(const std::shared_ptr<const PakReader>& pak, int priority, std::string name,
                     std::string prefix) {
-    mount(pak_source(std::move(pak)), priority, std::move(name), std::move(prefix));
+    mount(pak_source(pak), priority, std::move(name), std::move(prefix));
 }
 
 bool Vfs::unmount(std::string_view name) {
-    std::scoped_lock lock(state_->mutex);
+    const std::scoped_lock lock(state_->mutex);
     const auto before = state_->mounts.size();
     std::erase_if(state_->mounts, [&](const MountEntry& entry) { return entry.name == name; });
     return state_->mounts.size() != before;
 }
 
 void Vfs::clear() {
-    std::scoped_lock lock(state_->mutex);
+    const std::scoped_lock lock(state_->mutex);
     state_->mounts.clear();
 }
 
@@ -110,7 +111,7 @@ std::optional<std::string_view> Vfs::strip_prefix(std::string_view path,
 }
 
 std::vector<Vfs::MountEntry> Vfs::snapshot_sorted(const State& state) {
-    std::scoped_lock lock(state.mutex);
+    const std::scoped_lock lock(state.mutex);
     std::vector<MountEntry> copy = state.mounts;
     std::ranges::sort(copy, [](const MountEntry& a, const MountEntry& b) {
         if (a.priority != b.priority) {
@@ -121,12 +122,8 @@ std::vector<Vfs::MountEntry> Vfs::snapshot_sorted(const State& state) {
     return copy;
 }
 
-bool Vfs::exists(std::string_view path) const {
-    return stamp(path).has_value();
-}
-
-std::optional<platform::FileStamp> Vfs::stamp(std::string_view path) const {
-    for (const MountEntry& entry : snapshot_sorted(*state_)) {
+std::optional<platform::FileStamp> Vfs::stamp_state(const State& state, std::string_view path) {
+    for (const MountEntry& entry : snapshot_sorted(state)) {
         const auto rel = strip_prefix(path, entry.prefix);
         if (!rel || !entry.source.stamp) {
             continue;
@@ -138,9 +135,9 @@ std::optional<platform::FileStamp> Vfs::stamp(std::string_view path) const {
     return std::nullopt;
 }
 
-Result<std::string> Vfs::read(std::string_view path) const {
+Result<std::string> Vfs::read_state(const State& state, std::string_view path) {
     std::optional<Error> last_error;
-    for (const MountEntry& entry : snapshot_sorted(*state_)) {
+    for (const MountEntry& entry : snapshot_sorted(state)) {
         const auto rel = strip_prefix(path, entry.prefix);
         if (!rel || !entry.source.read) {
             continue;
@@ -163,9 +160,10 @@ Result<std::string> Vfs::read(std::string_view path) const {
     return make_error(ErrorCode::NotFound, "file not found in VFS: " + quoted(path));
 }
 
-Result<std::unique_ptr<platform::ReadStream>> Vfs::open_stream(std::string_view path) const {
+Result<std::unique_ptr<platform::ReadStream>> Vfs::open_stream_state(const State& state,
+                                                                     std::string_view path) {
     std::optional<Error> last_error;
-    for (const MountEntry& entry : snapshot_sorted(*state_)) {
+    for (const MountEntry& entry : snapshot_sorted(state)) {
         const auto rel = strip_prefix(path, entry.prefix);
         if (!rel) {
             continue;
@@ -205,36 +203,46 @@ Result<std::unique_ptr<platform::ReadStream>> Vfs::open_stream(std::string_view 
     return make_error(ErrorCode::NotFound, "file not found in VFS: " + quoted(path));
 }
 
+bool Vfs::exists(std::string_view path) const {
+    return stamp(path).has_value();
+}
+
+std::optional<platform::FileStamp> Vfs::stamp(std::string_view path) const {
+    return stamp_state(*state_, path);
+}
+
+Result<std::string> Vfs::read(std::string_view path) const {
+    return read_state(*state_, path);
+}
+
+Result<std::unique_ptr<platform::ReadStream>> Vfs::open_stream(std::string_view path) const {
+    return open_stream_state(*state_, path);
+}
+
 FileSource Vfs::file_source() const {
-    std::shared_ptr<State> state = state_;
+    const std::shared_ptr<State> state = state_;
     std::size_t total_bytes = 0;
     {
-        std::scoped_lock lock(state->mutex);
+        const std::scoped_lock lock(state->mutex);
         for (const MountEntry& entry : state->mounts) {
             total_bytes += entry.source.source_bytes;
         }
     }
     return FileSource{
         .read = [state](std::string_view path) -> Result<std::string> {
-            Vfs view;
-            view.state_ = state;
-            return view.read(path);
+            return read_state(*state, path);
         },
         .stamp = [state](std::string_view path) -> std::optional<FileStamp> {
-            Vfs view;
-            view.state_ = state;
-            return view.stamp(path);
+            return stamp_state(*state, path);
         },
         .open = [state](std::string_view path) -> Result<std::unique_ptr<platform::ReadStream>> {
-            Vfs view;
-            view.state_ = state;
-            return view.open_stream(path);
+            return open_stream_state(*state, path);
         },
         .source_bytes = total_bytes,
     };
 }
 
-FileSource Vfs::mount_data_directory(std::string data_dir, PakOpenOptions options) {
+FileSource Vfs::mount_data_directory(std::string data_dir, const PakOpenOptions& options) {
     std::vector<std::string> base_paks;
     std::vector<std::string> patch_paks;
 
@@ -261,14 +269,20 @@ FileSource Vfs::mount_data_directory(std::string data_dir, PakOpenOptions option
     std::ranges::sort(patch_paks);
 
     Vfs vfs;
-    int base_prio = 10;
     for (const std::string& pak_name : base_paks) {
-        (void)vfs.mount_pak(join_path(data_dir, pak_name), base_prio++, options);
+        const std::string full = join_path(data_dir, pak_name);
+        if (const auto mounted = vfs.mount_pak(full, 10, options); !mounted) {
+            log::warn("could not mount pak archive",
+                      {{"path", full}, {"error", mounted.error().message}});
+        }
     }
     vfs.mount_folder(data_dir, 50, "data");
-    int patch_prio = 100;
     for (const std::string& pak_name : patch_paks) {
-        (void)vfs.mount_pak(join_path(patches_dir, pak_name), patch_prio++, options);
+        const std::string full = join_path(patches_dir, pak_name);
+        if (const auto mounted = vfs.mount_pak(full, 100, options); !mounted) {
+            log::warn("could not mount patch pak archive",
+                      {{"path", full}, {"error", mounted.error().message}});
+        }
     }
     return vfs.file_source();
 }

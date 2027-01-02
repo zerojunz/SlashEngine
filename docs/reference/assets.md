@@ -27,19 +27,24 @@ and `serve` poll between ticks. `asset.list` shows what is loaded and the bytes 
 - **`.pak` archives (`slash/asset/pak.hpp`):** `PakWriter` and `PakReader` read and write the
   little-endian `SLPK` v1 binary archive format with per-entry and TOC Zstd compression
   (`PakCompression::Zstd` with automatic raw fallback when compression does not shrink an entry),
-  per-entry and TOC SHA-256 verification, optional HMAC-SHA256 archive signing, thread-safe random
-  reads, GUID lookup (`read_by_guid`), and `open_stream`.
+  per-entry and TOC SHA-256 verification, optional HMAC-SHA256 archive signing (supplying a
+  `signing_key` or setting `require_signature = true` rejects unsigned archives), thread-safe random
+  reads, GUID lookup (`read_by_guid`), and `open_stream`. `open_stream` streams directly from disk
+  without buffering for uncompressed entries when `verify_hashes` is `false`, and buffers verified or
+  Zstd-compressed entries in memory.
 - **Layered VFS (`slash/asset/vfs.hpp`):** `asset::Vfs` mounts loose folders and `.pak` archives
   with integer priorities and optional path prefixes (higher priority wins; ties break by later
-  mount). `Vfs::mount_data_directory(data_dir)` mounts `data/*.pak` (base), loose `data/`
-  (development overrides), and `data/patches/*.pak` (highest-priority patches); `runtime::Game`
-  uses it automatically when opening a game's data folder.
+  mount). `Vfs::mount_data_directory(data_dir)` mounts `data/*.pak` (priority 10), loose `data/`
+  (priority 50, development overrides), and `data/patches/*.pak` (priority 100, highest-priority
+  patches); `runtime::Game` uses it automatically when opening a game's data folder.
 
 ## Async loading, memory budget and LRU cache
 
-`Assets` is thread-safe for concurrent loads across worker threads. Call `set_job_pool(&pool)` and
+`Assets` is thread-safe for concurrent loads across worker threads with in-flight deduplication and
+lock-free I/O outside cache locks. Call `set_job_pool(&pool)` and
 `load_async<T>(path, LoadPriority)` to queue background loads ordered by priority
-(`Critical > High > Normal > Low`) with cancellation (`AsyncHandle::cancel()`). When no pool is
+(`Critical > High > Normal > Low`) with best-effort cancellation (`AsyncHandle::cancel()` cancels
+queued requests before start; a request already executing completes normally). When no pool is
 attached or `pool.thread_count() == 0`, `load_async` completes synchronously for deterministic runs.
 `set_budget(max_bytes)` retains loaded assets in an LRU cache up to `max_bytes`, automatically
 evicting the least-recently-used cached entries when over budget (`evict_lru`, `stats`).

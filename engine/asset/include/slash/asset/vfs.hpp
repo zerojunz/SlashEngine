@@ -29,9 +29,9 @@ public:
     void mount_folder(std::string folder, int priority = 0, std::string name = {},
                       std::string prefix = {});
     Result<void> mount_pak(std::string_view pak_path, int priority = 10,
-                           PakOpenOptions options = {}, std::string prefix = {});
-    void mount_pak(std::shared_ptr<const PakReader> pak, int priority = 10, std::string name = {},
-                   std::string prefix = {});
+                           const PakOpenOptions& options = {}, std::string prefix = {});
+    void mount_pak(const std::shared_ptr<const PakReader>& pak, int priority = 10,
+                   std::string name = {}, std::string prefix = {});
 
     bool unmount(std::string_view name);
     void clear();
@@ -45,7 +45,7 @@ public:
     [[nodiscard]] FileSource file_source() const;
 
     [[nodiscard]] static FileSource mount_data_directory(std::string data_dir,
-                                                         PakOpenOptions options = {});
+                                                         const PakOpenOptions& options = {});
 
 private:
     struct MountEntry {
@@ -65,6 +65,11 @@ private:
     static std::optional<std::string_view> strip_prefix(std::string_view path,
                                                         std::string_view prefix) noexcept;
     static std::vector<MountEntry> snapshot_sorted(const State& state);
+    static Result<std::string> read_state(const State& state, std::string_view path);
+    static std::optional<platform::FileStamp> stamp_state(const State& state,
+                                                          std::string_view path);
+    static Result<std::unique_ptr<platform::ReadStream>> open_stream_state(const State& state,
+                                                                           std::string_view path);
 
     std::shared_ptr<State> state_;
 };
