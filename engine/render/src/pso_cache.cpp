@@ -8,9 +8,7 @@
 #include <array>
 #include <chrono>
 #include <cstring>
-#include <filesystem>
-#include <limits>
-#include <thread>
+#include <memory>
 #include <utility>
 
 #ifdef _WIN32
@@ -28,6 +26,8 @@ constexpr std::size_t kDigestSize = 64U;
 constexpr std::size_t kHeaderSize = 4U + 4U + kDigestSize + 8U + kDigestSize;
 constexpr std::size_t kMaxSerializedKeyLength = 65536U;
 constexpr std::uint32_t kMaxEntries = 1U << 20U;
+constexpr std::size_t kMinKeyEntryBytes = (4U * 4U) + 4U;
+constexpr std::size_t kMinBlobEntryBytes = 4U + 8U;
 
 void append_u8(std::string& out, std::uint8_t value) {
     out.push_back(static_cast<char>(value));
@@ -45,9 +45,13 @@ void append_u64(std::string& out, std::uint64_t value) {
     }
 }
 
-void append_string(std::string& out, std::string_view text) {
+bool append_string(std::string& out, std::string_view text) {
+    if (text.size() > kMaxSerializedKeyLength) {
+        return false;
+    }
     append_u32(out, static_cast<std::uint32_t>(text.size()));
     out.append(text.data(), text.size());
+    return true;
 }
 
 bool read_u8(std::string_view bytes, std::size_t& cursor, std::uint8_t& out) {
@@ -98,8 +102,10 @@ std::string fingerprint_digest(const PsoCacheFingerprint& fp) {
     std::string buf;
     append_u8(buf, static_cast<std::uint8_t>(fp.backend));
     append_u32(buf, fp.engine_version);
-    append_string(buf, fp.driver);
-    append_string(buf, fp.device_name);
+    append_u32(buf, static_cast<std::uint32_t>(fp.driver.size()));
+    buf.append(fp.driver);
+    append_u32(buf, static_cast<std::uint32_t>(fp.device_name.size()));
+    buf.append(fp.device_name);
     return sha256_hex(buf);
 }
 
@@ -115,6 +121,11 @@ std::uint64_t current_pid() {
 
 PsoCache::PsoCache(PsoCacheFingerprint fingerprint, std::size_t max_bytes)
     : fingerprint_(std::move(fingerprint)), max_bytes_(max_bytes) {}
+
+std::size_t PsoCache::max_bytes() const {
+    const std::scoped_lock lock(mutex_);
+    return max_bytes_;
+}
 
 void PsoCache::set_max_bytes(std::size_t max_bytes) {
     const std::scoped_lock lock(mutex_);
@@ -135,6 +146,9 @@ std::vector<PipelineKey> PsoCache::keys() const {
 }
 
 void PsoCache::evict_locked() {
+    if (max_bytes_ == 0U) {
+        return;
+    }
     while (bytes_used_ > max_bytes_ && !lru_.empty()) {
         const std::string victim = lru_.back();
         lru_.pop_back();
@@ -153,30 +167,36 @@ void PsoCache::put_blob(std::string_view key, std::span<const std::uint8_t> data
     }
     const std::scoped_lock lock(mutex_);
     if (max_bytes_ > 0U && data.size() > max_bytes_) {
+        if (const auto it = blobs_.find(key); it != blobs_.end()) {
+            const std::uint64_t old_sz = it->second.data.size();
+            bytes_used_ = bytes_used_ >= old_sz ? bytes_used_ - old_sz : 0U;
+            lru_.erase(it->second.lru_it);
+            blobs_.erase(it);
+        }
         return;
     }
-    const std::string key_str(key);
-    if (const auto it = blobs_.find(key_str); it != blobs_.end()) {
+    if (const auto it = blobs_.find(key); it != blobs_.end()) {
         const std::uint64_t old_sz = it->second.data.size();
         bytes_used_ = bytes_used_ >= old_sz ? bytes_used_ - old_sz : 0U;
         it->second.data.assign(data.begin(), data.end());
         bytes_used_ += it->second.data.size();
         lru_.splice(lru_.begin(), lru_, it->second.lru_it);
     } else {
+        std::string key_str(key);
         lru_.push_front(key_str);
         BlobEntry entry{
             .data = std::vector<std::uint8_t>(data.begin(), data.end()),
             .lru_it = lru_.begin(),
         };
         bytes_used_ += entry.data.size();
-        blobs_.emplace(key_str, std::move(entry));
+        blobs_.emplace(std::move(key_str), std::move(entry));
     }
     evict_locked();
 }
 
 std::optional<std::vector<std::uint8_t>> PsoCache::get_blob(std::string_view key) {
     const std::scoped_lock lock(mutex_);
-    const auto it = blobs_.find(std::string(key));
+    const auto it = blobs_.find(key);
     if (it == blobs_.end()) {
         ++misses_;
         return std::nullopt;
@@ -196,13 +216,17 @@ void PsoCache::clear() {
 
 Result<std::string> PsoCache::serialize() const {
     const std::scoped_lock lock(mutex_);
+    if (keys_.size() > kMaxEntries || lru_.size() > kMaxEntries) {
+        return make_error(ErrorCode::InvalidArgument, "PSO cache exceeds maximum entry limit");
+    }
     std::string payload;
     append_u32(payload, static_cast<std::uint32_t>(keys_.size()));
     for (const PipelineKey& k : keys_) {
-        append_string(payload, k.pass);
-        append_string(payload, k.target);
-        append_string(payload, k.shader);
-        append_string(payload, k.kind);
+        if (!append_string(payload, k.pass) || !append_string(payload, k.target) ||
+            !append_string(payload, k.shader) || !append_string(payload, k.kind)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "PSO cache key field exceeds maximum serialized length");
+        }
         append_u8(payload, static_cast<std::uint8_t>(k.cull));
         append_u8(payload, static_cast<std::uint8_t>(k.blend));
         append_u8(payload, k.blended ? 1U : 0U);
@@ -214,7 +238,10 @@ Result<std::string> PsoCache::serialize() const {
         if (it == blobs_.end()) {
             continue;
         }
-        append_string(payload, key);
+        if (!append_string(payload, key)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "PSO cache blob key exceeds maximum serialized length");
+        }
         append_u64(payload, static_cast<std::uint64_t>(it->second.data.size()));
         if (!it->second.data.empty()) {
             payload.append(reinterpret_cast<const char*>(it->second.data.data()),
@@ -270,7 +297,8 @@ Result<bool> PsoCache::deserialize(std::string_view bytes) {
 
     std::size_t pcur = 0;
     std::uint32_t key_count = 0;
-    if (!read_u32(payload, pcur, key_count) || key_count > kMaxEntries) {
+    if (!read_u32(payload, pcur, key_count) || key_count > kMaxEntries ||
+        key_count > (payload.size() - pcur) / kMinKeyEntryBytes) {
         return make_error(ErrorCode::InvalidArgument, "PSO cache key count is invalid");
     }
     std::vector<PipelineKey> loaded_keys;
@@ -300,7 +328,8 @@ Result<bool> PsoCache::deserialize(std::string_view bytes) {
     }
 
     std::uint32_t blob_count = 0;
-    if (!read_u32(payload, pcur, blob_count) || blob_count > kMaxEntries) {
+    if (!read_u32(payload, pcur, blob_count) || blob_count > kMaxEntries ||
+        blob_count > (payload.size() - pcur) / kMinBlobEntryBytes) {
         return make_error(ErrorCode::InvalidArgument, "PSO cache blob count is invalid");
     }
     std::vector<std::pair<std::string, std::vector<std::uint8_t>>> loaded_blobs;
@@ -357,24 +386,25 @@ Result<void> PsoCache::save_file(std::string_view path) const {
     if (!bytes) {
         return bytes.error();
     }
-    const std::filesystem::path target(path);
-    if (const std::filesystem::path parent = target.parent_path(); !parent.empty()) {
-        if (auto mk = platform::create_directories(parent.string()); !mk) {
+    const std::string target(path);
+    if (const std::size_t slash = target.find_last_of("/\\");
+        slash != std::string::npos && slash > 0U) {
+        if (auto mk = platform::create_directories(target.substr(0U, slash)); !mk) {
             return mk.error();
         }
     }
     static std::atomic<std::uint64_t> seq{0};
     const auto stamp =
         static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
-    const std::filesystem::path tmp = target.string() + ".tmp-" + std::to_string(current_pid()) +
-                                      "-" + std::to_string(stamp) + "-" +
-                                      std::to_string(seq.fetch_add(1U, std::memory_order_relaxed));
-    if (auto written = platform::write_file(tmp.string(), bytes.value()); !written) {
-        (void)platform::remove_file(tmp.string());
+    const std::string tmp = target + ".tmp-" + std::to_string(current_pid()) + "-" +
+                            std::to_string(stamp) + "-" +
+                            std::to_string(seq.fetch_add(1U, std::memory_order_relaxed));
+    if (auto written = platform::write_file(tmp, bytes.value()); !written) {
+        (void)platform::remove_file(tmp);
         return written.error();
     }
-    if (auto renamed = platform::rename_file(tmp.string(), target.string()); !renamed) {
-        (void)platform::remove_file(tmp.string());
+    if (auto renamed = platform::rename_file(tmp, target); !renamed) {
+        (void)platform::remove_file(tmp);
         return renamed.error();
     }
     return {};
@@ -423,12 +453,15 @@ void PsoPrewarmer::start(std::vector<PipelineKey> keys, Builder builder, jobs::P
     cancelled_.store(false, std::memory_order_release);
     completed_.store(0U, std::memory_order_release);
     failed_.store(0U, std::memory_order_release);
-    total_.store(static_cast<std::uint32_t>(keys.size()), std::memory_order_release);
-    pool_ = pool;
-    has_group_ = false;
     if (keys.empty() || !builder) {
+        total_.store(0U, std::memory_order_release);
+        const std::scoped_lock lock(state_mutex_);
+        pool_ = nullptr;
+        group_id_ = 0U;
+        has_group_ = false;
         return;
     }
+    total_.store(static_cast<std::uint32_t>(keys.size()), std::memory_order_release);
 
     auto shared_keys = std::make_shared<std::vector<PipelineKey>>(std::move(keys));
     auto shared_builder = std::make_shared<Builder>(std::move(builder));
@@ -437,7 +470,7 @@ void PsoPrewarmer::start(std::vector<PipelineKey> keys, Builder builder, jobs::P
             return;
         }
         const PipelineKey& key = (*shared_keys)[index];
-        Result<void> res = (*shared_builder)(key);
+        const Result<void> res = (*shared_builder)(key);
         if (res.ok()) {
             if (cache != nullptr) {
                 cache->record_key(key);
@@ -450,9 +483,17 @@ void PsoPrewarmer::start(std::vector<PipelineKey> keys, Builder builder, jobs::P
     };
 
     if (pool != nullptr && pool->thread_count() > 0) {
+        const std::scoped_lock lock(state_mutex_);
+        pool_ = pool;
         group_id_ = pool->add_group_task(std::move(run_item), shared_keys->size());
         has_group_ = true;
     } else {
+        {
+            const std::scoped_lock lock(state_mutex_);
+            pool_ = nullptr;
+            group_id_ = 0U;
+            has_group_ = false;
+        }
         for (std::size_t i = 0; i < shared_keys->size(); ++i) {
             run_item(i);
         }
@@ -464,9 +505,19 @@ void PsoPrewarmer::cancel() noexcept {
 }
 
 void PsoPrewarmer::wait() {
-    if (has_group_ && pool_ != nullptr) {
-        pool_->wait_for_group_task_completion(group_id_);
-        has_group_ = false;
+    jobs::Pool* wait_pool = nullptr;
+    std::uint64_t wait_group = 0U;
+    {
+        const std::scoped_lock lock(state_mutex_);
+        if (has_group_ && pool_ != nullptr) {
+            wait_pool = pool_;
+            wait_group = group_id_;
+            has_group_ = false;
+            pool_ = nullptr;
+        }
+    }
+    if (wait_pool != nullptr) {
+        wait_pool->wait_for_group_task_completion(wait_group);
     }
 }
 
@@ -479,9 +530,12 @@ PrewarmProgress PsoPrewarmer::progress() const noexcept {
     };
 }
 
-bool PsoPrewarmer::done() const noexcept {
-    if (has_group_ && pool_ != nullptr) {
-        return pool_->is_group_task_completed(group_id_);
+bool PsoPrewarmer::done() const {
+    {
+        const std::scoped_lock lock(state_mutex_);
+        if (has_group_ && pool_ != nullptr) {
+            return pool_->is_group_task_completed(group_id_);
+        }
     }
     const PrewarmProgress p = progress();
     return p.cancelled || (p.completed + p.failed >= p.total);

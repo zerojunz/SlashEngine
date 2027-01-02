@@ -1,5 +1,5 @@
 #include "slash/core/jobs.hpp"
-#include "slash/platform/file.hpp"
+#include "slash/core/sha256.hpp"
 #include "slash/render/pso_cache.hpp"
 
 #include <doctest/doctest.h>
@@ -23,6 +23,18 @@ std::filesystem::path temp_cache_dir(const char* prefix) {
     tid << std::this_thread::get_id();
     return std::filesystem::temp_directory_path() /
            (std::string(prefix) + "-" + std::to_string(stamp) + "-" + tid.str());
+}
+
+void write_u32_le(std::string& s, std::size_t pos, std::uint32_t v) {
+    for (unsigned i = 0; i < 4U; ++i) {
+        s[pos + i] = static_cast<char>((v >> (i * 8U)) & 0xFFU);
+    }
+}
+
+void write_u64_le(std::string& s, std::size_t pos, std::uint64_t v) {
+    for (unsigned i = 0; i < 8U; ++i) {
+        s[pos + i] = static_cast<char>((v >> (i * 8U)) & 0xFFU);
+    }
 }
 
 }
@@ -105,7 +117,21 @@ TEST_CASE("PsoCache roundtrips keys and blobs on disk and invalidates on fingerp
     CHECK(wrong_driver.keys().empty());
 }
 
-TEST_CASE("PsoCache rejects corrupted files and enforces LRU byte budgets") {
+TEST_CASE("PsoCache enforces unlimited and bounded budgets, overwrite/clear, and rejects bad "
+          "containers") {
+    {
+        render::PsoCache unlimited({}, 0U);
+        CHECK(unlimited.max_bytes() == 0U);
+        const std::vector<std::uint8_t> big(256U, 7U);
+        unlimited.put_blob("big", big);
+        CHECK(unlimited.get_blob("big").has_value());
+        CHECK(unlimited.stats().evictions == 0U);
+        unlimited.set_max_bytes(64U);
+        CHECK(unlimited.max_bytes() == 64U);
+        CHECK_FALSE(unlimited.get_blob("big").has_value());
+        CHECK(unlimited.stats().evictions == 1U);
+    }
+
     render::PsoCache cache({}, 10U);
     const std::vector<std::uint8_t> b1(4U, 1U);
     const std::vector<std::uint8_t> b2(4U, 2U);
@@ -122,6 +148,11 @@ TEST_CASE("PsoCache rejects corrupted files and enforces LRU byte budgets") {
     CHECK(cache.stats().evictions == 1U);
     CHECK(cache.stats().bytes_used == 8U);
 
+    const std::vector<std::uint8_t> oversized(16U, 9U);
+    cache.put_blob("k1", oversized);
+    CHECK_FALSE(cache.get_blob("k1").has_value());
+    CHECK(cache.stats().bytes_used == 4U);
+
     auto raw = cache.serialize();
     REQUIRE(raw.ok());
     std::string corrupted = raw.value();
@@ -130,9 +161,34 @@ TEST_CASE("PsoCache rejects corrupted files and enforces LRU byte budgets") {
     render::PsoCache verify({});
     CHECK_FALSE(verify.deserialize(corrupted).ok());
     CHECK_FALSE(verify.deserialize("BAD").ok());
+
+    std::string wrong_version = raw.value();
+    write_u32_le(wrong_version, 4U, 99U);
+    auto ver_res = verify.deserialize(wrong_version);
+    REQUIRE(ver_res.ok());
+    CHECK_FALSE(ver_res.value());
+
+    std::string trailing = raw.value();
+    trailing.push_back('\0');
+    CHECK_FALSE(verify.deserialize(trailing).ok());
+
+    std::string forged = raw.value();
+    const std::size_t header_size = 4U + 4U + 64U + 8U + 64U;
+    std::string bad_payload(8U, '\0');
+    write_u32_le(bad_payload, 0U, 500000U);
+    forged.resize(header_size);
+    write_u64_le(forged, 4U + 4U + 64U, bad_payload.size());
+    const std::string forged_hash = sha256_hex(bad_payload);
+    forged.replace(4U + 4U + 64U + 8U, 64U, forged_hash);
+    forged.append(bad_payload);
+    CHECK_FALSE(verify.deserialize(forged).ok());
+
+    cache.clear();
+    CHECK(cache.stats().stored_blobs == 0U);
+    CHECK(cache.stats().bytes_used == 0U);
 }
 
-TEST_CASE("PsoPrewarmer warms pipelines deterministically on Pool(0) and multi-threaded Pool") {
+TEST_CASE("PsoPrewarmer handles Pool(0), nullptr, multi-threaded Pool, cancel, and null builder") {
     std::vector<render::PipelineKey> keys;
     for (int i = 0; i < 16; ++i) {
         keys.push_back(render::PipelineKey{
@@ -141,6 +197,15 @@ TEST_CASE("PsoPrewarmer warms pipelines deterministically on Pool(0) and multi-t
             .shader = "shader_" + std::to_string(i),
             .clustered = (i % 2) == 0,
         });
+    }
+
+    {
+        render::PsoPrewarmer prewarmer;
+        prewarmer.start(keys, {}, nullptr, nullptr);
+        CHECK(prewarmer.done());
+        CHECK(prewarmer.progress().total == 0U);
+        prewarmer.start({}, [](const render::PipelineKey&) -> Result<void> { return {}; });
+        CHECK(prewarmer.done());
     }
 
     {
@@ -186,5 +251,16 @@ TEST_CASE("PsoPrewarmer warms pipelines deterministically on Pool(0) and multi-t
         CHECK(prewarmer.progress().failed == 1U);
         CHECK(cache.keys().size() == 15U);
         CHECK(cache.stats().warmed == 15U);
+
+        prewarmer.start(
+            keys,
+            [&](const render::PipelineKey&) -> Result<void> {
+                prewarmer.cancel();
+                return {};
+            },
+            &mt_pool, &cache);
+        prewarmer.wait();
+        CHECK(prewarmer.done());
+        CHECK(prewarmer.progress().cancelled);
     }
 }

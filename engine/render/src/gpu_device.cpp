@@ -5389,13 +5389,14 @@ private:
 
     struct PipelineKey2DHash {
         std::size_t operator()(const PipelineKey2D& k) const noexcept {
-            std::size_t h = std::hash<int>{}(static_cast<int>(k.format));
-            h ^= (std::hash<std::uint8_t>{}(static_cast<std::uint8_t>(k.kind)) << 1U) + 0x9e3779b9U;
-            h ^=
-                (std::hash<std::uint8_t>{}(static_cast<std::uint8_t>(k.blend)) << 2U) + 0x9e3779b9U;
-            h ^= std::hash<std::uint64_t>{}(static_cast<std::uint64_t>(k.game)) + 0x9e3779b9U +
-                 (h << 6U) + (h >> 2U);
-            return h;
+            std::uint64_t h = static_cast<std::uint64_t>(static_cast<std::uint32_t>(k.format));
+            auto mix = [&h](std::uint64_t v) noexcept {
+                h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6U) + (h >> 2U);
+            };
+            mix(static_cast<std::uint64_t>(k.kind));
+            mix(static_cast<std::uint64_t>(k.blend));
+            mix(static_cast<std::uint64_t>(k.game));
+            return std::hash<std::uint64_t>{}(h);
         }
     };
 
@@ -17035,8 +17036,9 @@ private:
     };
     struct GameShadowPipelineKeyHash {
         std::size_t operator()(const GameShadowPipelineKey& k) const noexcept {
-            return std::hash<std::uint64_t>{}(static_cast<std::uint64_t>(k.game)) ^
-                   (std::hash<std::uint8_t>{}(static_cast<std::uint8_t>(k.cull)) + 0x9e3779b9U);
+            std::uint64_t h = static_cast<std::uint64_t>(k.game);
+            h ^= static_cast<std::uint64_t>(k.cull) + 0x9e3779b97f4a7c15ULL + (h << 6U) + (h >> 2U);
+            return std::hash<std::uint64_t>{}(h);
         }
     };
     std::unordered_map<GameShadowPipelineKey, SDL_GPUGraphicsPipeline*, GameShadowPipelineKeyHash>

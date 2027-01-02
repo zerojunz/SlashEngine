@@ -50,7 +50,7 @@ public:
                       std::size_t max_bytes = kDefaultMaxBytes);
 
     [[nodiscard]] const PsoCacheFingerprint& fingerprint() const noexcept { return fingerprint_; }
-    [[nodiscard]] std::size_t max_bytes() const noexcept { return max_bytes_; }
+    [[nodiscard]] std::size_t max_bytes() const;
 
     void set_max_bytes(std::size_t max_bytes);
 
@@ -71,6 +71,16 @@ public:
     void note_warmed(std::uint64_t count = 1U);
 
 private:
+    struct TransparentHash {
+        using is_transparent = void;
+        std::size_t operator()(std::string_view sv) const noexcept {
+            return std::hash<std::string_view>{}(sv);
+        }
+        std::size_t operator()(const std::string& s) const noexcept {
+            return std::hash<std::string_view>{}(s);
+        }
+    };
+
     struct BlobEntry {
         std::vector<std::uint8_t> data;
         std::list<std::string>::iterator lru_it;
@@ -83,7 +93,7 @@ private:
     mutable std::mutex mutex_;
     std::vector<PipelineKey> keys_;
     std::list<std::string> lru_;
-    std::unordered_map<std::string, BlobEntry> blobs_;
+    std::unordered_map<std::string, BlobEntry, TransparentHash, std::equal_to<>> blobs_;
     std::uint64_t hits_ = 0;
     std::uint64_t misses_ = 0;
     std::uint64_t bytes_used_ = 0;
@@ -116,9 +126,10 @@ public:
     void wait();
 
     [[nodiscard]] PrewarmProgress progress() const noexcept;
-    [[nodiscard]] bool done() const noexcept;
+    [[nodiscard]] bool done() const;
 
 private:
+    mutable std::mutex state_mutex_;
     jobs::Pool* pool_ = nullptr;
     std::uint64_t group_id_ = 0;
     bool has_group_ = false;
