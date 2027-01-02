@@ -327,6 +327,7 @@ add_executable(slash_tests
     test_texture_graph_live.cpp
     test_textures.cpp
     test_tilemap.cpp
+    test_persistent_tree.cpp
     test_tree2d.cpp
     test_ui.cpp
     test_ui_containers.cpp

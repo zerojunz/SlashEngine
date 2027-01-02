@@ -52,6 +52,7 @@ private:
     const World* world_;
     std::unordered_map<entt::entity, entt::entity> parents_;
     std::vector<entt::entity> order_;
+    mutable std::unordered_map<entt::entity, Affine3D> global_cache_;
 };
 
 [[nodiscard]] Affine3D orthonormalized(Affine3D transform);
