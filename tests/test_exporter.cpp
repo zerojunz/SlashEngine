@@ -3059,7 +3059,7 @@ TEST_CASE("exports bake standard heads, stage licenses and notices, and require 
         REQUIRE_MESSAGE(head_model.ok(), head_model.error().message);
         REQUIRE_FALSE(head_model.value().meshes.empty());
         CHECK(head_model.value().meshes[0].blend_shapes.size() == 56);
-        CHECK(head_model.value().meshes[0].surfaces.size() == 11);
+        CHECK(head_model.value().meshes[0].surfaces.size() == 13);
 
         CHECK(fs::exists(data / "licenses" / "ict-facekit-light" / "LICENSE"));
         CHECK(fs::exists(data / "licenses" / "momentum-human-rig" / "LICENSE.txt"));
