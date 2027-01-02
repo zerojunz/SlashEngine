@@ -1,14 +1,15 @@
 #include "slash/exporter/template.hpp"
 
+#include "fs_utils.hpp"
+
 #include "slash/core/sha256.hpp"
 #include "slash/platform/file.hpp"
 
 #include <algorithm>
-#include <atomic>
-#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -19,52 +20,6 @@ namespace slash::exporter {
 namespace {
 
 namespace fs = std::filesystem;
-
-std::atomic<std::uint64_t> g_temp_seq{1};
-
-bool is_safe_relative_path(std::string_view rel) noexcept {
-    if (rel.empty() || rel.front() == '/' || rel.front() == '\\') {
-        return false;
-    }
-    if (rel.size() >= 2U && rel[1] == ':') {
-        return false;
-    }
-    std::size_t pos = 0;
-    while (pos < rel.size()) {
-        const std::size_t slash = rel.find_first_of("/\\", pos);
-        const std::size_t end = slash == std::string_view::npos ? rel.size() : slash;
-        const std::string_view seg = rel.substr(pos, end - pos);
-        if (seg.empty() || seg == "." || seg == "..") {
-            return false;
-        }
-        if (slash == std::string_view::npos) {
-            break;
-        }
-        pos = slash + 1U;
-    }
-    return true;
-}
-
-Result<void> atomic_write_text(const fs::path& target, std::string_view content) {
-    std::error_code ec;
-    fs::create_directories(target.parent_path(), ec);
-    if (ec) {
-        return make_error(ErrorCode::PlatformFailure, "failed to create directory for " +
-                                                          target.string() + ": " + ec.message());
-    }
-    const std::uint64_t seq = g_temp_seq.fetch_add(1U, std::memory_order_relaxed);
-    const fs::path tmp =
-        target.parent_path() / (target.filename().string() + ".tmp." + std::to_string(seq));
-    if (auto wrote = platform::write_file(tmp.string(), content); !wrote) {
-        return wrote.error();
-    }
-    if (auto moved = platform::rename_file(tmp.string(), target.string()); !moved) {
-        std::error_code rm_ec;
-        fs::remove(tmp, rm_ec);
-        return moved.error();
-    }
-    return {};
-}
 
 bool read_string_array(const json::Value* arr, std::vector<std::string>& out) {
     if (arr == nullptr) {
@@ -84,6 +39,12 @@ bool read_string_array(const json::Value* arr, std::vector<std::string>& out) {
     return true;
 }
 
+bool is_regular_non_symlink(const fs::path& full, std::error_code& ec) noexcept {
+    ec.clear();
+    const fs::file_status st = fs::symlink_status(full, ec);
+    return !ec && !fs::is_symlink(st) && fs::is_regular_file(st);
+}
+
 }
 
 json::Value template_manifest_to_json(const ExportTemplateManifest& manifest) {
@@ -98,7 +59,7 @@ json::Value template_manifest_to_json(const ExportTemplateManifest& manifest) {
     for (const TemplateArchiveEntry& entry : manifest.archives) {
         json::Value obj = json::Object{};
         obj["path"] = entry.relative_path;
-        obj["size"] = static_cast<std::int64_t>(entry.size_bytes);
+        obj["size"] = entry.size_bytes;
         obj["sha256"] = entry.sha256;
         archives.push_back(std::move(obj));
     }
@@ -121,15 +82,10 @@ Result<ExportTemplateManifest> parse_template_manifest(const json::Value& doc) {
     if (!doc.is_object()) {
         return make_error(ErrorCode::InvalidArgument, "template manifest must be a JSON object");
     }
-    const json::Value* ver = doc.find("schema_version");
-    if (ver == nullptr || !ver->is_number()) {
-        return make_error(ErrorCode::InvalidArgument, "template manifest missing schema_version");
-    }
-    const double raw_ver = ver->as_double();
-    if (!std::isfinite(raw_ver) || std::trunc(raw_ver) != raw_ver ||
-        static_cast<int>(raw_ver) != kTemplateSchemaVersion) {
+    const std::optional<std::int64_t> ver = detail::read_json_i64(doc.find("schema_version"));
+    if (!ver.has_value() || *ver != kTemplateSchemaVersion) {
         return make_error(ErrorCode::InvalidArgument,
-                          "unsupported template manifest schema_version");
+                          "unsupported or missing template manifest schema_version");
     }
 
     auto req_str = [&](std::string_view key, std::string& dst) -> bool {
@@ -168,18 +124,16 @@ Result<ExportTemplateManifest> parse_template_manifest(const json::Value& doc) {
                               "template archive entry must be an object");
         }
         const json::Value* path = item.find("path");
-        const json::Value* size = item.find("size");
+        const std::optional<std::uint64_t> size = detail::read_json_u64(item.find("size"));
         const json::Value* hash = item.find("sha256");
-        if (path == nullptr || !path->is_string() || !is_safe_relative_path(path->as_string()) ||
-            size == nullptr || !size->is_number() || size->as_double() < 0.0 ||
-            !std::isfinite(size->as_double()) ||
-            std::trunc(size->as_double()) != size->as_double() || hash == nullptr ||
-            !hash->is_string() || hash->as_string().size() != 64U) {
+        if (path == nullptr || !path->is_string() ||
+            !detail::is_safe_relative_path(path->as_string()) || !size.has_value() ||
+            hash == nullptr || !hash->is_string() ||
+            !detail::is_valid_sha256_hex(hash->as_string())) {
             return make_error(ErrorCode::InvalidArgument, "malformed template archive entry");
         }
-        out.archives.push_back({.relative_path = path->as_string(),
-                                .size_bytes = static_cast<std::uint64_t>(size->as_double()),
-                                .sha256 = hash->as_string()});
+        out.archives.push_back(
+            {.relative_path = path->as_string(), .size_bytes = *size, .sha256 = hash->as_string()});
     }
 
     if (!read_string_array(doc.find("include_dirs"), out.include_dirs) ||
@@ -219,11 +173,16 @@ package_export_template(const fs::path& template_dir, const std::string& engine_
     sorted_paths.erase(std::unique(sorted_paths.begin(), sorted_paths.end()), sorted_paths.end());
 
     for (const std::string& rel : sorted_paths) {
-        if (!is_safe_relative_path(rel)) {
+        if (!detail::is_contained_without_symlinks(template_dir, rel)) {
             return make_error(ErrorCode::InvalidArgument, "unsafe template archive path: " + rel);
         }
         const fs::path full = template_dir / rel;
-        auto bytes = platform::read_file(full.string());
+        std::error_code ec;
+        if (!is_regular_non_symlink(full, ec)) {
+            return make_error(ErrorCode::NotFound,
+                              "template archive is not a regular file: " + rel);
+        }
+        const auto bytes = platform::read_file(full.string());
         if (!bytes) {
             return make_error(ErrorCode::NotFound,
                               "missing template archive " + rel + ": " + bytes.error().message);
@@ -235,8 +194,8 @@ package_export_template(const fs::path& template_dir, const std::string& engine_
 
     const std::string serialized =
         json::write(template_manifest_to_json(manifest), json::Style::Pretty) + "\n";
-    if (auto wrote =
-            atomic_write_text(template_dir / std::string(kTemplateManifestFile), serialized);
+    if (const auto wrote = detail::atomic_write_bytes(
+            template_dir / std::string(kTemplateManifestFile), serialized);
         !wrote) {
         return wrote.error();
     }
@@ -245,23 +204,36 @@ package_export_template(const fs::path& template_dir, const std::string& engine_
 
 Result<ExportTemplateManifest> validate_export_template(const fs::path& template_dir) {
     const fs::path manifest_path = template_dir / std::string(kTemplateManifestFile);
-    auto text = platform::read_file(manifest_path.string());
+    std::error_code ec;
+    if (!is_regular_non_symlink(manifest_path, ec)) {
+        return make_error(ErrorCode::NotFound,
+                          "template manifest not found: " + manifest_path.string());
+    }
+    const auto text = platform::read_file(manifest_path.string());
     if (!text) {
         return make_error(ErrorCode::NotFound,
                           "template manifest not found: " + manifest_path.string());
     }
-    auto parsed_json = json::parse(text.value());
+    const auto parsed_json = json::parse(text.value());
     if (!parsed_json) {
         return make_error(ErrorCode::InvalidArgument,
                           "invalid template manifest JSON: " + parsed_json.error().message);
     }
-    auto manifest = parse_template_manifest(parsed_json.value());
+    const auto manifest = parse_template_manifest(parsed_json.value());
     if (!manifest) {
         return manifest.error();
     }
     for (const TemplateArchiveEntry& entry : manifest.value().archives) {
+        if (!detail::is_contained_without_symlinks(template_dir, entry.relative_path)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "unsafe or symlinked template archive path: " + entry.relative_path);
+        }
         const fs::path full = template_dir / entry.relative_path;
-        auto bytes = platform::read_file(full.string());
+        if (!is_regular_non_symlink(full, ec)) {
+            return make_error(ErrorCode::NotFound,
+                              "template archive is not a regular file: " + entry.relative_path);
+        }
+        const auto bytes = platform::read_file(full.string());
         if (!bytes) {
             return make_error(ErrorCode::NotFound,
                               "missing template archive " + entry.relative_path);
@@ -281,17 +253,21 @@ Result<ExportTemplateManifest> validate_export_template(const fs::path& template
 std::vector<InstalledTemplate> list_export_templates(const fs::path& cache_root) {
     std::vector<InstalledTemplate> out;
     std::error_code ec;
-    if (!fs::exists(cache_root, ec) || !fs::is_directory(cache_root, ec)) {
+    if (!fs::exists(cache_root, ec) || ec || !fs::is_directory(cache_root, ec) || ec) {
         return out;
     }
     std::vector<fs::path> candidates;
-    if (fs::exists(cache_root / std::string(kTemplateManifestFile), ec)) {
+    ec.clear();
+    if (fs::exists(cache_root / std::string(kTemplateManifestFile), ec) && !ec) {
         candidates.push_back(cache_root);
     }
-    for (const auto& entry : fs::directory_iterator(cache_root, ec)) {
-        if (entry.is_directory(ec) &&
-            fs::exists(entry.path() / std::string(kTemplateManifestFile), ec)) {
-            candidates.push_back(entry.path());
+    ec.clear();
+    auto it = fs::directory_iterator(cache_root, ec);
+    for (; !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        std::error_code entry_ec;
+        if (it->is_directory(entry_ec) && !entry_ec &&
+            fs::exists(it->path() / std::string(kTemplateManifestFile), entry_ec) && !entry_ec) {
+            candidates.push_back(it->path());
         }
     }
     std::ranges::sort(candidates);
@@ -316,18 +292,22 @@ std::optional<InstalledTemplate> find_matching_export_template(const fs::path& c
                                                                std::string_view config,
                                                                std::string_view engine_version,
                                                                std::string_view abi_hash) {
-    for (InstalledTemplate& tpl : list_export_templates(cache_root)) {
-        if (!tpl.valid) {
+    for (InstalledTemplate& candidate : list_export_templates(cache_root)) {
+        if (!candidate.valid) {
             continue;
         }
-        if (tpl.manifest.target_triple != target_triple || tpl.manifest.config != config ||
-            tpl.manifest.engine_version != engine_version) {
+        if (candidate.manifest.target_triple != target_triple ||
+            candidate.manifest.config != config) {
             continue;
         }
-        if (!abi_hash.empty() && tpl.manifest.abi_hash != abi_hash) {
+        if (!engine_version.empty() && candidate.manifest.engine_version != engine_version) {
             continue;
         }
-        return std::move(tpl);
+        if (!abi_hash.empty() && !candidate.manifest.abi_hash.empty() &&
+            candidate.manifest.abi_hash != abi_hash) {
+            continue;
+        }
+        return std::move(candidate);
     }
     return std::nullopt;
 }

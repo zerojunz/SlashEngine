@@ -25,6 +25,7 @@
 #include "slash/exporter/plugins.hpp"
 #include "slash/exporter/presets.hpp"
 #include "slash/exporter/sdk.hpp"
+#include "slash/exporter/staging.hpp"
 #include "slash/exporter/symbols.hpp"
 #include "slash/exporter/template.hpp"
 #include "slash/exporter/toolchains.hpp"
@@ -699,6 +700,7 @@ std::set<std::string, std::less<>> exact_textures(const fs::path& project_dir) {
         }
     };
     std::error_code error;
+    std::vector<std::string> passthrough_files;
     auto it = fs::recursive_directory_iterator(project_dir, error);
     for (; !error && it != fs::recursive_directory_iterator(); it.increment(error)) {
         const fs::directory_entry& entry = *it;
@@ -778,6 +780,7 @@ std::map<std::string, TextureFormOptions, std::less<>> texture_roles(const fs::p
         }
     };
     std::error_code error;
+    std::vector<std::string> passthrough_files;
     auto it = fs::recursive_directory_iterator(project_dir, error);
     for (; !error && it != fs::recursive_directory_iterator(); it.increment(error)) {
         const fs::directory_entry& entry = *it;
@@ -1050,6 +1053,7 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
         world::CharacterFace face;
     };
     std::vector<StandardRecipe> standard_recipes;
+    std::vector<std::string> passthrough_files;
     auto it = fs::recursive_directory_iterator(project_dir, error);
     for (; !error && it != fs::recursive_directory_iterator(); it.increment(error)) {
         const fs::directory_entry& entry = *it;
@@ -1149,15 +1153,20 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
                 continue;
             }
         }
-        fs::copy_file(entry.path(), data / relative, fs::copy_options::overwrite_existing, error);
-        if (error) {
-            failure = {"stage", "could not copy " + file + ": " + error.message(), {}};
-            return false;
-        }
+        passthrough_files.push_back(file);
     }
     if (error) {
         failure = {"stage", "could not list the project folder: " + error.message(), {}};
         return false;
+    }
+    if (!passthrough_files.empty()) {
+        jobs::Pool stage_pool(4);
+        const auto staged =
+            stage_files_incremental(project_dir, data, passthrough_files, &stage_pool);
+        if (!staged) {
+            failure = {"stage", "could not stage project assets: " + staged.error().message, {}};
+            return false;
+        }
     }
     if (forms.made + forms.cached + forms.as_is > 0) {
         log::info("texture forms",
@@ -2565,11 +2574,28 @@ ExportResult export_game(const ExportOptions& options) {
                                        "-DSLASH_GAME_VERSION=" + project.value().version,
                                        "-DSLASH_GAME_DATA=" + data.generic_string()};
     if (!options.template_dir.empty()) {
-        if (auto validated = validate_export_template(options.template_dir); validated) {
-            configure.push_back("-DSLASH_PREBUILT_TEMPLATE_DIR=" +
-                                fs::absolute(options.template_dir, error)
-                                    .lexically_normal()
-                                    .generic_string());
+        std::error_code tpl_ec;
+        const fs::path abs_tpl = fs::absolute(options.template_dir, tpl_ec).lexically_normal();
+        if (tpl_ec || abs_tpl.empty()) {
+            log::warn(
+                "ignoring invalid prebuilt export template path; falling back to source build",
+                {{"dir", options.template_dir}, {"error", tpl_ec.message()}});
+        } else if (const auto validated = validate_export_template(abs_tpl); validated) {
+            const std::string expected_triple = platform + "-" + arch;
+            const bool triple_ok = validated.value().target_triple == expected_triple ||
+                                   validated.value().target_triple == platform;
+            const bool config_ok = validated.value().config == config;
+            if (triple_ok && config_ok) {
+                configure.push_back("-DSLASH_PREBUILT_TEMPLATE_DIR=" + abs_tpl.generic_string());
+            } else {
+                log::warn("ignoring incompatible prebuilt export template; falling back to source "
+                          "build",
+                          {{"dir", options.template_dir},
+                           {"template_triple", validated.value().target_triple},
+                           {"expected_triple", expected_triple},
+                           {"template_config", validated.value().config},
+                           {"expected_config", config}});
+            }
         } else {
             log::warn("ignoring invalid prebuilt export template; falling back to source build",
                       {{"dir", options.template_dir}, {"error", validated.error().message}});
@@ -3105,6 +3131,27 @@ ExportResult export_game(const ExportOptions& options) {
     out["executable"] = display(executable);
     out["bytes"] = folder_bytes(output);
     out["log"] = display(log_path);
+    if (options.archive_symbols && fs::is_regular_file(program, error) && !error) {
+        SymbolArchiveOptions sym_opts;
+        sym_opts.binary_path = program;
+        sym_opts.symbols_root = output / "symbols";
+        sym_opts.target_platform = platform;
+        sym_opts.strip_binary = !debug;
+        sym_opts.run_external_tools = true;
+        if (const auto archived = archive_crash_symbols(sym_opts); archived) {
+            json::Value sym_json = json::Object{};
+            sym_json["kind"] = std::string(symbol_kind_name(archived.value().kind));
+            sym_json["path"] = display(archived.value().archived_symbol_path);
+            sym_json["manifest"] = display(archived.value().manifest_path);
+            sym_json["binary_sha256"] = archived.value().binary_sha256;
+            sym_json["symbol_sha256"] = archived.value().symbol_sha256;
+            sym_json["stripped"] = archived.value().stripped;
+            out["symbols"] = std::move(sym_json);
+        } else {
+            log::warn("could not archive crash symbols",
+                      {{"binary", display(program)}, {"error", archived.error().message}});
+        }
+    }
     if (preset.dedicated_server) {
         json::Value& server = out["dedicated_server"];
         server["stripped_files"] = stripped.files;
