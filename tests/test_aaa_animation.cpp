@@ -1,0 +1,180 @@
+#include "slash/animation/compression.hpp"
+#include "slash/animation/runtime_pose.hpp"
+#include "slash/core/jobs.hpp"
+
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <numbers>
+#include <vector>
+
+namespace {
+
+using namespace slash;
+using namespace slash::animation;
+
+TEST_CASE("CompressedClip strips constant tracks, quantizes TRS, and eliminates JSON value "
+          "round-trips") {
+    Animation anim;
+    anim.length = 1.0;
+    anim.loop = LoopMode::Linear;
+
+    Track pos;
+    pos.type = TrackType::Node;
+    pos.node = "Hips";
+    pos.property = scene3d::NodeProperty::Position;
+    for (int i = 0; i <= 20; ++i) {
+        const double t = static_cast<double>(i) * 0.05;
+        pos.keys.push_back({t, json::Array{t * 2.0, 1.0, -t}});
+    }
+    anim.tracks.push_back(std::move(pos));
+
+    Track scale;
+    scale.type = TrackType::Node;
+    scale.node = "Hips";
+    scale.property = scene3d::NodeProperty::Scale;
+    for (int i = 0; i <= 20; ++i) {
+        scale.keys.push_back({static_cast<double>(i) * 0.05, json::Array{1.0, 1.0, 1.0}});
+    }
+    anim.tracks.push_back(std::move(scale));
+
+    Track rot;
+    rot.type = TrackType::Node;
+    rot.node = "Hips";
+    rot.property = scene3d::NodeProperty::Rotation;
+    for (int i = 0; i <= 20; ++i) {
+        const float angle = static_cast<float>(i) * 0.05F * std::numbers::pi_v<float> * 0.5F;
+        const Vec2f cs = slash::cos_sin(angle * 0.5F);
+        rot.keys.push_back({static_cast<double>(i) * 0.05,
+                            json::Array{0.0, static_cast<double>(cs.y), 0.0,
+                                        static_cast<double>(cs.x)}});
+    }
+    anim.tracks.push_back(std::move(rot));
+
+    Track val;
+    val.type = TrackType::Value;
+    val.path = "Mesh:opacity";
+    val.keys.push_back({0.0, 0.25});
+    val.keys.push_back({1.0, 0.75});
+    anim.tracks.push_back(std::move(val));
+
+    const CompressedClip clip = compress_animation(anim, "walk");
+    REQUIRE(clip.bones.size() == 1U);
+    CHECK_FALSE(clip.bones[0].position.is_constant);
+    CHECK(clip.bones[0].scale.is_constant);
+    CHECK_FALSE(clip.bones[0].rotation.is_constant);
+    CHECK(clip.compression_ratio() > 1.0F);
+    REQUIRE(clip.value_tracks.size() == 1U);
+    CHECK(clip.value_tracks[0].sample_float(0.5) == doctest::Approx(0.5F).epsilon(0.01));
+
+    std::vector<BonePose> pose;
+    clip.evaluate_pose(0.5, pose);
+    REQUIRE(pose.size() == 1U);
+    CHECK(pose[0].position.x == doctest::Approx(1.0F).epsilon(0.01));
+    CHECK(pose[0].position.y == doctest::Approx(1.0F).epsilon(0.01));
+    CHECK(pose[0].position.z == doctest::Approx(-0.5F).epsilon(0.01));
+
+    PoseBufferPool single_pool;
+    PoseBufferPool mt_pool;
+    const std::vector<const CompressedClip*> batch{&clip, &clip, &clip, &clip};
+    const std::vector<double> times{0.1, 0.3, 0.6, 0.9};
+    PoseBufferPool::evaluate_clips_parallel(batch, times, single_pool, nullptr);
+    jobs::Pool workers(4);
+    PoseBufferPool::evaluate_clips_parallel(batch, times, mt_pool, &workers);
+    const auto& s_slots = single_pool.acquire_batch(4U, 1U);
+    const auto& m_slots = mt_pool.acquire_batch(4U, 1U);
+    for (std::size_t i = 0U; i < 4U; ++i) {
+        CHECK(s_slots[i].pose[0].position.x == m_slots[i].pose[0].position.x);
+        CHECK(s_slots[i].pose[0].rotation == m_slots[i].pose[0].rotation);
+    }
+}
+
+TEST_CASE("Inertializer smoothly decays interrupted transitions and SyncGroup locks phase") {
+    Inertializer inert;
+    const std::vector<BonePose> from{{{0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F, 1.0F}, {1, 1, 1}}};
+    const std::vector<BonePose> to{{{2.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F, 1.0F}, {1, 1, 1}}};
+    inert.capture_transition(from, {{0.0F, 0.0F, 0.0F}}, to, 0.4F);
+    CHECK(inert.active());
+
+    const auto p0 = inert.evaluate(to, 0.0F);
+    CHECK(p0[0].position.x == doctest::Approx(0.0F).epsilon(0.01));
+    const auto mid = inert.evaluate(to, 0.2F);
+    CHECK(mid[0].position.x > 0.5F);
+    CHECK(mid[0].position.x < 1.5F);
+
+    const std::vector<BonePose> third{{{4.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F, 1.0F}, {1, 1, 1}}};
+    inert.capture_transition(mid, {{0.0F, 0.0F, 0.0F}}, third, 0.3F);
+    const auto re_start = inert.evaluate(third, 0.0F);
+    CHECK(re_start[0].position.x == doctest::Approx(mid[0].position.x).epsilon(0.01));
+    const auto done = inert.evaluate(third, 0.4F);
+    CHECK_FALSE(inert.active());
+    CHECK(done[0].position.x == doctest::Approx(4.0F).epsilon(0.01));
+
+    SyncGroup group;
+    group.set_clips({{"walk", 1.0, 0.5F, {0.0, 0.5}}, {"run", 0.5, 0.5F, {0.0, 0.5}}});
+    CHECK(group.effective_duration() == doctest::Approx(0.75));
+    group.advance(0.375);
+    CHECK(group.phase() == doctest::Approx(0.5));
+    CHECK(group.clip_time(0U) == doctest::Approx(0.5));
+    CHECK(group.clip_time(1U) == doctest::Approx(0.25));
+}
+
+TEST_CASE("DQS preserves twisted volume, sparse morphs apply deltas, and FBIK/foot-lock/retarget "
+          "solve accurately") {
+    const DualQuaternion dq0 = DualQuaternion::from_pose({});
+    const DualQuaternion dq1 =
+        DualQuaternion::from_pose({{0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F, 0.0F}, {1, 1, 1}});
+    std::vector<SkinVertex> rest(1U);
+    rest[0].position = {1.0F, 0.0F, 0.0F};
+    rest[0].normal = {1.0F, 0.0F, 0.0F};
+    rest[0].joints = {0U, 1U, 0U, 0U};
+    rest[0].weights = {0.5F, 0.5F, 0.0F, 0.0F};
+    std::vector<SkinVertex> skinned;
+    skin_vertices_dqs(rest, {dq0, dq1}, skinned);
+    const float radius = std::sqrt(skinned[0].position.x * skinned[0].position.x +
+                                   skinned[0].position.z * skinned[0].position.z);
+    CHECK(radius == doctest::Approx(1.0F).epsilon(0.01));
+
+    std::vector<Vec3> dense_pos(100U, {0.0F, 0.0F, 0.0F});
+    dense_pos[0] = {0.0F, 0.25F, 0.0F};
+    const SparseMorphTarget morph = compress_morph_target("smile", dense_pos, {});
+    CHECK(morph.deltas.size() == 1U);
+    apply_sparse_morphs(skinned, {morph}, {0.5F});
+    CHECK(skinned[0].position.y == doctest::Approx(0.125F).epsilon(0.001));
+
+    IkChain arm;
+    arm.joints = {{0.0F, 1.0F, 0.0F}, {0.5F, 1.0F, 0.0F}, {1.0F, 1.0F, 0.0F}};
+    arm.target = {0.6F, 1.4F, 0.0F};
+    arm.weight = 1.0F;
+    const FullBodyIkResult ik = solve_full_body_ik({arm}, 0.25F, 16);
+    REQUIRE(ik.solved_chains.size() == 1U);
+    CHECK(ik.max_error < 0.02F);
+
+    FootLockState foot;
+    const Vec3 p1 = foot.update({0.0F, 0.02F, 0.0F}, 0.05F, 0.0F, 0.1F);
+    CHECK(foot.locked());
+    CHECK(p1.y >= 0.049F);
+    const Vec3 p2 = foot.update({0.1F, 0.02F, 0.0F}, 0.05F, 0.0F, 0.2F);
+    CHECK(p2.x < 0.05F);
+    (void)foot.update({0.3F, 0.2F, 0.0F}, 1.0F, 0.0F, 0.2F);
+    CHECK_FALSE(foot.locked());
+
+    const std::vector<RetargetBoneSpec> src_skel{
+        {"Hips", -1, {0.0F, 1.0F, 0.0F}, {0.0F, 0.0F, 0.0F, 1.0F}},
+        {"Spine", 0, {0.0F, 0.3F, 0.0F}, {0.0F, 0.0F, 0.0F, 1.0F}},
+    };
+    const std::vector<RetargetBoneSpec> tgt_skel{
+        {"Hips", -1, {0.0F, 2.0F, 0.0F}, {0.0F, 0.0F, 0.0F, 1.0F}},
+        {"Spine", 0, {0.0F, 0.6F, 0.0F}, {0.0F, 0.0F, 0.0F, 1.0F}},
+    };
+    const std::vector<BonePose> src_pose{
+        {{0.0F, 1.1F, 0.0F}, {0.0F, 0.0F, 0.0F, 1.0F}, {1, 1, 1}},
+        {{0.0F, 0.3F, 0.0F}, {0.0F, 0.70710678F, 0.0F, 0.70710678F}, {1, 1, 1}},
+    };
+    const std::vector<BonePose> retargeted = retarget_pose_runtime(src_skel, tgt_skel, src_pose);
+    REQUIRE(retargeted.size() == 2U);
+    CHECK(retargeted[0].position.y == doctest::Approx(2.2F).epsilon(0.01));
+    CHECK(retargeted[1].rotation[1] == doctest::Approx(0.70710678F).epsilon(0.01));
+}
+
+}

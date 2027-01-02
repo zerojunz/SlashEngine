@@ -71,6 +71,7 @@ add_executable(slash_tests
     test_alpha_hash.cpp
     test_analytics_endpoint.cpp
     test_android_library.cpp
+    test_aaa_animation.cpp
     test_animation.cpp
     test_animation_tree.cpp
     test_api_search.cpp
