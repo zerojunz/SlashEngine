@@ -28,6 +28,10 @@ constexpr std::size_t kTagCount = static_cast<std::size_t>(MemoryTag::Count);
 constexpr std::size_t kMaxPow2Alignment = std::size_t{1}
                                           << (std::numeric_limits<std::size_t>::digits - 1);
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
 struct alignas(64) AtomicTagCounters {
     std::atomic<std::size_t> current_bytes{0};
     std::atomic<std::size_t> peak_bytes{0};
@@ -35,6 +39,9 @@ struct alignas(64) AtomicTagCounters {
     std::atomic<std::uint64_t> frees{0};
     std::atomic<std::size_t> budget_bytes{0};
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 std::array<AtomicTagCounters, kTagCount>& tag_table() noexcept {
     static std::array<AtomicTagCounters, kTagCount> table{};

@@ -30,12 +30,19 @@ struct Pool::Task {
     std::atomic<bool> done{false};
 };
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
 struct Pool::Group {
     std::function<void(std::size_t)> run;
     std::size_t elements = 0;
     alignas(64) std::atomic<std::size_t> next{0};
     alignas(64) std::atomic<std::size_t> processed{0};
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 struct JobHandle::Node {
     std::function<void()> run;
@@ -47,6 +54,10 @@ struct JobHandle::Node {
     std::vector<std::shared_ptr<Node>> dependents;
 };
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
 struct alignas(64) Pool::WorkerQueue {
     mutable std::mutex mutex;
     std::deque<WorkItem> deque;
@@ -77,6 +88,9 @@ struct alignas(64) Pool::WorkerQueue {
         return true;
     }
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 namespace {
 
