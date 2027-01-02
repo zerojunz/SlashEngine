@@ -432,8 +432,23 @@ std::vector<json::ValidationError> validate_settings(const json::Value& settings
     }
     if (const json::Value* remaps = member(&settings, "translation_remaps");
         remaps != nullptr && remaps->is_object()) {
+        auto escape_ptr = [](std::string_view token) {
+            std::string escaped;
+            escaped.reserve(token.size());
+            for (const char c : token) {
+                if (c == '~') {
+                    escaped.append("~0");
+                } else if (c == '/') {
+                    escaped.append("~1");
+                } else {
+                    escaped.push_back(c);
+                }
+            }
+            return escaped;
+        };
         for (const auto& [src_path, by_locale] : remaps->as_object()) {
-            const std::string base_ptr = std::string(at) + "/translation_remaps/" + src_path;
+            const std::string base_ptr =
+                std::string(at) + "/translation_remaps/" + escape_ptr(src_path);
             if (!is_project_path(src_path)) {
                 errors.push_back(
                     {base_ptr, "expected a project path, relative and separated by '/'"});
@@ -441,10 +456,16 @@ std::vector<json::ValidationError> validate_settings(const json::Value& settings
             if (!by_locale.is_object()) {
                 continue;
             }
+            std::set<std::string> seen_locales;
             for (const auto& [loc, target_val] : by_locale.as_object()) {
-                const std::string loc_ptr = base_ptr + "/" + loc;
+                const std::string loc_ptr = base_ptr + "/" + escape_ptr(loc);
                 if (!is_locale(loc)) {
                     errors.push_back({loc_ptr, "expected a valid locale code"});
+                } else {
+                    const std::string normalized = standardize_locale(loc);
+                    if (!seen_locales.insert(normalized).second) {
+                        errors.push_back({loc_ptr, "duplicate locale remap after normalization"});
+                    }
                 }
                 if (target_val.is_string() && !is_project_path(target_val.as_string())) {
                     errors.push_back(
@@ -537,14 +558,19 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
         state = made.get();
         world.ecs().ctx().emplace<std::shared_ptr<State>>(std::move(made));
     }
-    const bool test_changed = first || state->settings.test != settings.test;
-    state->settings = settings;
-    if (first) {
-        std::string system = standardize_locale(system_locale);
-        if (system.empty()) {
-            system = settings.fallback.size() >= 2 ? standardize_locale(settings.fallback) : "en";
+    bool test_changed = first;
+    {
+        const std::scoped_lock lock(state->mutex);
+        test_changed = first || state->settings.test != settings.test;
+        state->settings = settings;
+        if (first) {
+            std::string system = standardize_locale(system_locale);
+            if (system.empty()) {
+                system =
+                    settings.fallback.size() >= 2 ? standardize_locale(settings.fallback) : "en";
+            }
+            state->system = std::move(system);
         }
-        state->system = std::move(system);
     }
     load_sources(*state, assets);
     {
@@ -559,7 +585,11 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
 
 Settings settings(const world::World& world) {
     const State* state = state_of(world);
-    return state != nullptr ? state->settings : Settings{};
+    if (state == nullptr) {
+        return {};
+    }
+    const std::scoped_lock lock(state->mutex);
+    return state->settings;
 }
 
 std::string locale(const world::World& world) {
@@ -718,12 +748,8 @@ std::string remap_asset_path(const world::World& world, std::string_view path) {
     if (state == nullptr) {
         return std::string(path);
     }
-    std::string active;
-    {
-        const std::scoped_lock lock(state->mutex);
-        active = state->locale;
-    }
-    return remap_asset_path(state->settings, active, path);
+    const std::scoped_lock lock(state->mutex);
+    return remap_asset_path(state->settings, state->locale, path);
 }
 
 std::vector<std::string> loaded_locales(const world::World& world) {

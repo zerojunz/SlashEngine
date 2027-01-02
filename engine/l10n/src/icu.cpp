@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <string>
 #include <string_view>
@@ -18,6 +19,7 @@ namespace slash::l10n {
 namespace {
 
 constexpr int kMaxNestingDepth = 32;
+constexpr double kMaxExactInt64Double = 9223372036854774784.0;
 
 std::string_view trim_ws(std::string_view s) noexcept {
     while (!s.empty() &&
@@ -52,9 +54,24 @@ struct NumberLocale {
 NumberLocale number_locale_for(std::string_view locale) {
     const std::string lang = language_code(locale);
     const std::string country = country_code(locale);
-    if (lang == "de" || lang == "es" || lang == "it" || lang == "nl" || lang == "pt") {
-        if (country == "US" || country == "MX") {
-            return {",", ".", "$", true, 2};
+    if (lang == "pt") {
+        if (country == "BR") {
+            return {".", ",", "R$", true, 2};
+        }
+        return {".", ",", " €", false, 2};
+    }
+    if (lang == "es") {
+        if (!country.empty() && country != "ES") {
+            if (country == "US" || country == "MX") {
+                return {",", ".", "$", true, 2};
+            }
+            return {".", ",", "$", true, 2};
+        }
+        return {".", ",", " €", false, 2};
+    }
+    if (lang == "de" || lang == "it" || lang == "nl") {
+        if (country == "CH") {
+            return {"'", ".", "CHF ", true, 2};
         }
         return {".", ",", " €", false, 2};
     }
@@ -62,10 +79,22 @@ NumberLocale number_locale_for(std::string_view locale) {
         if (country == "CA") {
             return {" ", ",", " $", false, 2};
         }
+        if (country == "CH") {
+            return {" ", ".", "CHF ", true, 2};
+        }
         return {" ", ",", " €", false, 2};
     }
-    if (lang == "ru" || lang == "pl" || lang == "uk" || lang == "cs") {
+    if (lang == "ru") {
         return {" ", ",", " ₽", false, 2};
+    }
+    if (lang == "pl") {
+        return {" ", ",", " zł", false, 2};
+    }
+    if (lang == "uk") {
+        return {" ", ",", " ₴", false, 2};
+    }
+    if (lang == "cs") {
+        return {" ", ",", " Kč", false, 2};
     }
     if (lang == "ja") {
         return {",", ".", "¥", true, 0};
@@ -115,7 +144,21 @@ std::string format_fixed(double value, int decimals, const NumberLocale& nl) {
     if (written <= 0) {
         return "0";
     }
-    const std::string_view text(buf.data(), static_cast<std::size_t>(written));
+    std::string dyn_buf;
+    std::string_view text;
+    if (static_cast<std::size_t>(written) < buf.size()) {
+        text = std::string_view(buf.data(), static_cast<std::size_t>(written));
+    } else {
+        dyn_buf.resize(static_cast<std::size_t>(written) + 1U);
+        const int second =
+            std::snprintf(dyn_buf.data(), dyn_buf.size(), "%.*f", clamped_dec, abs_val);
+        if (second <= 0) {
+            return "0";
+        }
+        const std::size_t len =
+            std::min<std::size_t>(static_cast<std::size_t>(second), dyn_buf.size() - 1U);
+        text = std::string_view(dyn_buf.data(), len);
+    }
     const std::size_t dot = text.find('.');
     const std::string_view int_part = dot == std::string_view::npos ? text : text.substr(0U, dot);
     const std::string_view frac_part =
@@ -161,6 +204,18 @@ struct DateParts {
     int day = 1;
 };
 
+int days_in_month(int year, int month) noexcept {
+    static constexpr std::array<int, 12> kDays{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (month < 1 || month > 12) {
+        return 0;
+    }
+    if (month == 2) {
+        const bool leap = (year % 4 == 0) && (year % 100 != 0 || year % 400 == 0);
+        return leap ? 29 : 28;
+    }
+    return kDays[static_cast<std::size_t>(month - 1)];
+}
+
 std::optional<DateParts> parse_date_parts(std::string_view input) {
     const std::string_view s = trim_ws(input);
     if (s.size() >= 10U && s[4] == '-' && s[7] == '-') {
@@ -170,10 +225,12 @@ std::optional<DateParts> parse_date_parts(std::string_view input) {
         const auto r1 = std::from_chars(s.data(), s.data() + 4, y);
         const auto r2 = std::from_chars(s.data() + 5, s.data() + 7, m);
         const auto r3 = std::from_chars(s.data() + 8, s.data() + 10, d);
-        if (r1.ec == std::errc{} && r2.ec == std::errc{} && r3.ec == std::errc{} && m >= 1 &&
-            m <= 12 && d >= 1 && d <= 31) {
+        if (r1.ec == std::errc{} && r1.ptr == s.data() + 4 && r2.ec == std::errc{} &&
+            r2.ptr == s.data() + 7 && r3.ec == std::errc{} && r3.ptr == s.data() + 10 && m >= 1 &&
+            m <= 12 && d >= 1 && d <= days_in_month(y, m)) {
             return DateParts{y, m, d};
         }
+        return std::nullopt;
     }
     std::int64_t epoch = 0;
     const auto r = std::from_chars(s.data(), s.data() + s.size(), epoch);
@@ -193,8 +250,47 @@ std::optional<DateParts> parse_date_parts(std::string_view input) {
     return std::nullopt;
 }
 
-Result<std::size_t> find_matching_brace(std::string_view pattern, std::size_t open_pos) {
-    int depth = 0;
+enum class BraceKind {
+    Normal,
+    PluralPlaceholder,
+    SelectPlaceholder,
+};
+
+BraceKind classify_placeholder_brace(std::string_view pattern, std::size_t open_pos) noexcept {
+    std::size_t p = open_pos + 1U;
+    std::size_t c1 = std::string_view::npos;
+    while (p < pattern.size() && pattern[p] != '{' && pattern[p] != '}') {
+        if (pattern[p] == ',') {
+            c1 = p;
+            break;
+        }
+        ++p;
+    }
+    if (c1 == std::string_view::npos) {
+        return BraceKind::Normal;
+    }
+    p = c1 + 1U;
+    const std::size_t type_start = p;
+    while (p < pattern.size() && pattern[p] != ',' && pattern[p] != '{' && pattern[p] != '}') {
+        ++p;
+    }
+    const std::string_view type = trim_ws(pattern.substr(type_start, p - type_start));
+    if (type == "plural" || type == "selectordinal") {
+        return BraceKind::PluralPlaceholder;
+    }
+    if (type == "select") {
+        return BraceKind::SelectPlaceholder;
+    }
+    return BraceKind::Normal;
+}
+
+Result<std::size_t> find_matching_brace(std::string_view pattern, std::size_t open_pos,
+                                        bool allow_hash_quote) {
+    struct Frame {
+        BraceKind kind = BraceKind::Normal;
+        bool hash_quote = false;
+    };
+    std::vector<Frame> stack;
     bool in_quote = false;
     for (std::size_t i = open_pos; i < pattern.size(); ++i) {
         const char c = pattern[i];
@@ -208,23 +304,40 @@ Result<std::size_t> find_matching_brace(std::string_view pattern, std::size_t op
             }
             continue;
         }
+        const bool current_hash_quote = stack.empty() ? allow_hash_quote : stack.back().hash_quote;
         if (c == '\'') {
             if (i + 1U < pattern.size() && pattern[i + 1U] == '\'') {
                 ++i;
                 continue;
             }
-            if (i + 1U < pattern.size() &&
-                (pattern[i + 1U] == '{' || pattern[i + 1U] == '}' || pattern[i + 1U] == '#')) {
+            if (i + 1U < pattern.size() && (pattern[i + 1U] == '{' || pattern[i + 1U] == '}' ||
+                                            (current_hash_quote && pattern[i + 1U] == '#'))) {
                 in_quote = true;
                 continue;
             }
             continue;
         }
         if (c == '{') {
-            ++depth;
+            if (stack.empty()) {
+                const BraceKind kind =
+                    allow_hash_quote ? BraceKind::Normal : classify_placeholder_brace(pattern, i);
+                stack.push_back({kind, allow_hash_quote});
+            } else {
+                const Frame& parent = stack.back();
+                if (parent.kind == BraceKind::PluralPlaceholder) {
+                    stack.push_back({BraceKind::Normal, true});
+                } else if (parent.kind == BraceKind::SelectPlaceholder) {
+                    stack.push_back({BraceKind::Normal, false});
+                } else {
+                    const BraceKind kind = classify_placeholder_brace(pattern, i);
+                    stack.push_back({kind, parent.hash_quote});
+                }
+            }
         } else if (c == '}') {
-            --depth;
-            if (depth == 0) {
+            if (!stack.empty()) {
+                stack.pop_back();
+            }
+            if (stack.empty()) {
                 return i;
             }
         }
@@ -241,8 +354,8 @@ struct Branch {
     std::string_view body;
 };
 
-Result<std::pair<double, std::vector<Branch>>> parse_branches(std::string_view spec,
-                                                              bool allow_offset) {
+Result<std::pair<double, std::vector<Branch>>>
+parse_branches(std::string_view spec, bool allow_offset, bool allow_hash_quote) {
     double offset = 0.0;
     std::vector<Branch> branches;
     std::size_t pos = 0;
@@ -259,11 +372,14 @@ Result<std::pair<double, std::vector<Branch>>> parse_branches(std::string_view s
         pos += 7U;
         skip_ws();
         const std::size_t num_start = pos;
-        while (pos < spec.size() && (spec[pos] == '-' || spec[pos] == '+' || spec[pos] == '.' ||
-                                     (spec[pos] >= '0' && spec[pos] <= '9'))) {
+        while (pos < spec.size() && spec[pos] != ' ' && spec[pos] != '\t' && spec[pos] != '\r' &&
+               spec[pos] != '\n' && spec[pos] != '{') {
             ++pos;
         }
-        const std::string_view num_str = spec.substr(num_start, pos - num_start);
+        std::string_view num_str = spec.substr(num_start, pos - num_start);
+        if (!num_str.empty() && num_str.front() == '+') {
+            num_str.remove_prefix(1U);
+        }
         if (num_str.empty()) {
             return make_error(ErrorCode::InvalidArgument, "invalid offset in ICU plural pattern");
         }
@@ -295,7 +411,7 @@ Result<std::pair<double, std::vector<Branch>>> parse_branches(std::string_view s
         if (pos >= spec.size() || spec[pos] != '{') {
             return make_error(ErrorCode::InvalidArgument, "expected '{' after ICU branch selector");
         }
-        auto close = find_matching_brace(spec, pos);
+        auto close = find_matching_brace(spec, pos, allow_hash_quote);
         if (!close) {
             return close.error();
         }
@@ -308,6 +424,31 @@ Result<std::pair<double, std::vector<Branch>>> parse_branches(std::string_view s
         return make_error(ErrorCode::InvalidArgument, "ICU select/plural has no branches");
     }
     return std::make_pair(offset, std::move(branches));
+}
+
+std::optional<double> parse_exact_number(std::string_view s) {
+    if (s.empty()) {
+        return std::nullopt;
+    }
+    std::string copy(s);
+    char* end = nullptr;
+    const double val = std::strtod(copy.c_str(), &end);
+    if (end != copy.c_str() + copy.size() || !std::isfinite(val)) {
+        return std::nullopt;
+    }
+    return val;
+}
+
+std::string_view safe_ordinal_category(std::string_view locale, double raw_n) noexcept {
+    if (!std::isfinite(raw_n)) {
+        return "other";
+    }
+    const double rounded = std::round(raw_n);
+    if (std::abs(rounded) <= kMaxExactInt64Double) {
+        return cldr_ordinal_category(locale, static_cast<std::int64_t>(rounded));
+    }
+    const auto mod100 = static_cast<std::int64_t>(std::fmod(std::abs(rounded), 100.0));
+    return cldr_ordinal_category(locale, 100 + mod100);
 }
 
 Result<std::string> eval_placeholder(std::string_view inner, const FormatArgs& args,
@@ -339,6 +480,11 @@ Result<std::string> eval_placeholder(std::string_view inner, const FormatArgs& a
         c2 == std::string_view::npos ? std::string_view() : trim_ws(rest.substr(c2 + 1U));
 
     if (type == "number") {
+        if (!detail.empty() && detail != "integer" && detail != "percent" && detail != "currency" &&
+            detail != "decimal") {
+            return make_error(ErrorCode::InvalidArgument,
+                              "unsupported ICU number style: " + std::string(detail));
+        }
         const double val = arg != nullptr ? arg->as_number() : 0.0;
         return format_number(locale, val, detail);
     }
@@ -347,7 +493,7 @@ Result<std::string> eval_placeholder(std::string_view inner, const FormatArgs& a
         return format_date(locale, raw, detail.empty() ? std::string_view("medium") : detail);
     }
     if (type == "select") {
-        auto parsed = parse_branches(detail, false);
+        auto parsed = parse_branches(detail, false, false);
         if (!parsed) {
             return parsed.error();
         }
@@ -373,7 +519,7 @@ Result<std::string> eval_placeholder(std::string_view inner, const FormatArgs& a
     }
     if (type == "plural" || type == "selectordinal") {
         const bool is_ordinal = type == "selectordinal";
-        auto parsed = parse_branches(detail, !is_ordinal);
+        auto parsed = parse_branches(detail, !is_ordinal, true);
         if (!parsed) {
             return parsed.error();
         }
@@ -384,18 +530,15 @@ Result<std::string> eval_placeholder(std::string_view inner, const FormatArgs& a
         const Branch* exact = nullptr;
         const Branch* cat_match = nullptr;
         const Branch* other = nullptr;
-        const std::string_view category =
-            is_ordinal
-                ? cldr_ordinal_category(locale, static_cast<std::int64_t>(std::llround(raw_n)))
-                : cldr_cardinal_category(locale, adj_n);
+        const std::string_view category = is_ordinal ? safe_ordinal_category(locale, raw_n)
+                                                     : cldr_cardinal_category(locale, adj_n);
 
         for (const Branch& b : parsed.value().second) {
             if (!b.selector.empty() && b.selector.front() == '=') {
-                const std::string_view eq_num = std::string_view(b.selector).substr(1U);
-                std::int64_t val = 0;
-                const auto r = std::from_chars(eq_num.data(), eq_num.data() + eq_num.size(), val);
-                if (r.ec == std::errc{} && r.ptr == eq_num.data() + eq_num.size() &&
-                    std::abs(raw_n - static_cast<double>(val)) < 1e-9) {
+                const auto parsed_exact =
+                    parse_exact_number(std::string_view(b.selector).substr(1U));
+                if (parsed_exact && std::isfinite(raw_n) &&
+                    std::abs(raw_n - *parsed_exact) < 1e-9) {
                     exact = &b;
                     break;
                 }
@@ -471,7 +614,7 @@ Result<std::string> eval_pattern(std::string_view pattern, const FormatArgs& arg
             return make_error(ErrorCode::InvalidArgument, "unexpected '}' in ICU message pattern");
         }
         if (c == '{') {
-            auto close = find_matching_brace(pattern, i);
+            auto close = find_matching_brace(pattern, i, false);
             if (!close) {
                 return close.error();
             }
@@ -502,16 +645,27 @@ std::string FormatArg::as_string() const {
     if (const auto* d = std::get_if<double>(&value)) {
         std::array<char, 64> buf{};
         const int n = std::snprintf(buf.data(), buf.size(), "%.12g", *d);
-        return n > 0 ? std::string(buf.data(), static_cast<std::size_t>(n)) : std::string("0");
+        if (n <= 0) {
+            return "0";
+        }
+        const std::size_t len = std::min<std::size_t>(static_cast<std::size_t>(n), buf.size() - 1U);
+        return std::string(buf.data(), len);
     }
     return {};
 }
 
 std::string_view cldr_cardinal_category(std::string_view locale, double n) noexcept {
+    if (!std::isfinite(n)) {
+        return "other";
+    }
     const double abs_n = std::abs(n);
     const double rounded = std::round(abs_n);
     const bool is_int = std::abs(abs_n - rounded) < 1e-9;
-    const auto i = static_cast<std::int64_t>(rounded);
+    const bool in_i64 = rounded <= kMaxExactInt64Double;
+    const std::int64_t i = in_i64 ? static_cast<std::int64_t>(rounded) : -1;
+    const std::int64_t m100 =
+        in_i64 ? (i % 100) : static_cast<std::int64_t>(std::fmod(rounded, 100.0));
+    const std::int64_t m10 = m100 % 10;
     const std::string lang = language_code(locale);
 
     if (lang == "ja" || lang == "zh" || lang == "ko" || lang == "vi" || lang == "th" ||
@@ -519,14 +673,12 @@ std::string_view cldr_cardinal_category(std::string_view locale, double n) noexc
         return "other";
     }
     if (lang == "fr" || lang == "pt") {
-        return (i == 0 || i == 1) && is_int ? "one" : "other";
+        return is_int && in_i64 && (i == 0 || i == 1) ? "one" : "other";
     }
     if (lang == "ru" || lang == "uk" || lang == "sr" || lang == "hr" || lang == "bs") {
         if (!is_int) {
             return "other";
         }
-        const std::int64_t m10 = i % 10;
-        const std::int64_t m100 = i % 100;
         if (m10 == 1 && m100 != 11) {
             return "one";
         }
@@ -539,11 +691,9 @@ std::string_view cldr_cardinal_category(std::string_view locale, double n) noexc
         if (!is_int) {
             return "other";
         }
-        if (i == 1) {
+        if (in_i64 && i == 1) {
             return "one";
         }
-        const std::int64_t m10 = i % 10;
-        const std::int64_t m100 = i % 100;
         if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) {
             return "few";
         }
@@ -553,16 +703,15 @@ std::string_view cldr_cardinal_category(std::string_view locale, double n) noexc
         if (!is_int) {
             return "other";
         }
-        if (i == 0) {
+        if (in_i64 && i == 0) {
             return "zero";
         }
-        if (i == 1) {
+        if (in_i64 && i == 1) {
             return "one";
         }
-        if (i == 2) {
+        if (in_i64 && i == 2) {
             return "two";
         }
-        const std::int64_t m100 = i % 100;
         if (m100 >= 3 && m100 <= 10) {
             return "few";
         }
@@ -575,36 +724,37 @@ std::string_view cldr_cardinal_category(std::string_view locale, double n) noexc
         if (!is_int) {
             return "many";
         }
-        if (i == 1) {
+        if (in_i64 && i == 1) {
             return "one";
         }
-        if (i >= 2 && i <= 4) {
+        if (in_i64 && i >= 2 && i <= 4) {
             return "few";
         }
         return "other";
     }
-    return is_int && i == 1 ? "one" : "other";
+    return is_int && in_i64 && i == 1 ? "one" : "other";
 }
 
 std::string_view cldr_ordinal_category(std::string_view locale, std::int64_t n) noexcept {
-    const std::int64_t abs_n = n < 0 ? -n : n;
+    const std::uint64_t abs_n =
+        n < 0 ? (0ULL - static_cast<std::uint64_t>(n)) : static_cast<std::uint64_t>(n);
     const std::string lang = language_code(locale);
     if (lang == "en") {
-        const std::int64_t m10 = abs_n % 10;
-        const std::int64_t m100 = abs_n % 100;
-        if (m10 == 1 && m100 != 11) {
+        const std::uint64_t m10 = abs_n % 10ULL;
+        const std::uint64_t m100 = abs_n % 100ULL;
+        if (m10 == 1ULL && m100 != 11ULL) {
             return "one";
         }
-        if (m10 == 2 && m100 != 12) {
+        if (m10 == 2ULL && m100 != 12ULL) {
             return "two";
         }
-        if (m10 == 3 && m100 != 13) {
+        if (m10 == 3ULL && m100 != 13ULL) {
             return "few";
         }
         return "other";
     }
     if (lang == "fr" || lang == "it") {
-        return abs_n == 1 ? "one" : "other";
+        return abs_n == 1ULL ? "one" : "other";
     }
     return "other";
 }
@@ -648,22 +798,41 @@ std::string format_date(std::string_view locale, std::string_view iso_or_epoch,
     const std::string country = country_code(locale);
     const std::string_view st = trim_ws(style);
 
-    static constexpr std::array<std::string_view, 12> kEnShort{
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    static constexpr std::array<std::string_view, 12> kEnLong{
+    static constexpr std::array<const char*, 12> kEnShort{"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                                          "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    static constexpr std::array<const char*, 12> kEnLong{
         "January", "February", "March",     "April",   "May",      "June",
         "July",    "August",   "September", "October", "November", "December"};
-    static constexpr std::array<std::string_view, 12> kFrShort{"janv.", "févr.", "mars",  "avr.",
-                                                               "mai",   "juin",  "juil.", "août",
-                                                               "sept.", "oct.",  "nov.",  "déc."};
-    static constexpr std::array<std::string_view, 12> kDeShort{"Jan.", "Feb.", "März", "Apr.",
-                                                               "Mai",  "Juni", "Juli", "Aug.",
-                                                               "Sep.", "Okt.", "Nov.", "Dez."};
+    static constexpr std::array<const char*, 12> kFrShort{"janv.", "févr.", "mars",  "avr.",
+                                                          "mai",   "juin",  "juil.", "août",
+                                                          "sept.", "oct.",  "nov.",  "déc."};
+    static constexpr std::array<const char*, 12> kFrLong{
+        "janvier", "février", "mars",      "avril",   "mai",      "juin",
+        "juillet", "août",    "septembre", "octobre", "novembre", "décembre"};
+    static constexpr std::array<const char*, 12> kDeShort{"Jan.", "Feb.", "März", "Apr.",
+                                                          "Mai",  "Juni", "Juli", "Aug.",
+                                                          "Sep.", "Okt.", "Nov.", "Dez."};
+    static constexpr std::array<const char*, 12> kDeLong{
+        "Januar", "Februar", "März",      "April",   "Mai",      "Juni",
+        "Juli",   "August",  "September", "Oktober", "November", "Dezember"};
 
     std::array<char, 64> buf{};
-    if (lang == "ja" || lang == "zh" || lang == "ko") {
+    const auto month_idx = static_cast<std::size_t>(d.month - 1);
+    if (lang == "ko") {
+        if (st == "short") {
+            std::snprintf(buf.data(), buf.size(), "%04d.%02d.%02d.", d.year, d.month, d.day);
+        } else if (st == "long") {
+            std::snprintf(buf.data(), buf.size(), "%04d년 %d월 %d일", d.year, d.month, d.day);
+        } else {
+            std::snprintf(buf.data(), buf.size(), "%04d. %d. %d.", d.year, d.month, d.day);
+        }
+        return buf.data();
+    }
+    if (lang == "ja" || lang == "zh") {
         if (st == "short") {
             std::snprintf(buf.data(), buf.size(), "%04d/%02d/%02d", d.year, d.month, d.day);
+        } else if (st == "long") {
+            std::snprintf(buf.data(), buf.size(), "%04d年%02d月%02d日", d.year, d.month, d.day);
         } else {
             std::snprintf(buf.data(), buf.size(), "%04d年%d月%d日", d.year, d.month, d.day);
         }
@@ -673,9 +842,8 @@ std::string format_date(std::string_view locale, std::string_view iso_or_epoch,
         if (st == "short") {
             std::snprintf(buf.data(), buf.size(), "%02d/%02d/%04d", d.day, d.month, d.year);
         } else {
-            std::snprintf(buf.data(), buf.size(), "%d %s %04d", d.day,
-                          std::string(kFrShort[static_cast<std::size_t>(d.month - 1)]).c_str(),
-                          d.year);
+            const auto& months = st == "long" ? kFrLong : kFrShort;
+            std::snprintf(buf.data(), buf.size(), "%d %s %04d", d.day, months[month_idx], d.year);
         }
         return buf.data();
     }
@@ -683,9 +851,8 @@ std::string format_date(std::string_view locale, std::string_view iso_or_epoch,
         if (st == "short") {
             std::snprintf(buf.data(), buf.size(), "%02d.%02d.%04d", d.day, d.month, d.year);
         } else {
-            std::snprintf(buf.data(), buf.size(), "%d. %s %04d", d.day,
-                          std::string(kDeShort[static_cast<std::size_t>(d.month - 1)]).c_str(),
-                          d.year);
+            const auto& months = st == "long" ? kDeLong : kDeShort;
+            std::snprintf(buf.data(), buf.size(), "%d. %s %04d", d.day, months[month_idx], d.year);
         }
         return buf.data();
     }
@@ -698,9 +865,7 @@ std::string format_date(std::string_view locale, std::string_view iso_or_epoch,
         return buf.data();
     }
     const auto& months = st == "long" ? kEnLong : kEnShort;
-    std::snprintf(buf.data(), buf.size(), "%s %d, %04d",
-                  std::string(months[static_cast<std::size_t>(d.month - 1)]).c_str(), d.day,
-                  d.year);
+    std::snprintf(buf.data(), buf.size(), "%s %d, %04d", months[month_idx], d.day, d.year);
     return buf.data();
 }
 
