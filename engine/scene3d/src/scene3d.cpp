@@ -1390,7 +1390,8 @@ render::Material3D material(const world::Surface3D& standard, const TextureSourc
     out.eye.iris_depth_mm = standard.eye_iris_depth_mm;
     out.eye.pupil = standard.eye_pupil;
     out.eye.limbus_mm = standard.eye_limbus_mm;
-    out.eye.iris_surface = standard.eye_ior <= 1.01F;
+    out.eye.radius_mm = standard.eye_radius_mm;
+    out.eye.iris_surface = standard.eye_ior <= 1.0F;
     out.skin.roughness_2 = standard.skin_roughness_2;
     out.skin.lobe_mix = standard.skin_lobe_mix;
     out.skin.scatter_distance_mm = standard.scatter_distance_mm;

@@ -21,4 +21,4 @@ painted_skin melanin=0.5 age=25: albedo=12dca336a13b normal=2bfc8dd18b1f roughne
 painted_skin melanin=0.5 age=70: albedo=2e68a0a496d8 normal=3ed0486ee04f roughness=d7f450a556e5 cavity=dffcba9ba688 scatter=b789e3f7f3f0 nose_pore_mm=0.452
 painted_skin melanin=0.9 age=25: albedo=254b89096246 normal=2bfc8dd18b1f roughness=d7f450a556e5 cavity=92809a5adb6a scatter=b789e3f7f3f0 nose_pore_mm=0.329
 painted_skin melanin=0.9 age=70: albedo=f38ab4133b1c normal=3ed0486ee04f roughness=d7f450a556e5 cavity=dffcba9ba688 scatter=b789e3f7f3f0 nose_pore_mm=0.452
-eye_capture: straight_center=(31.5,31.5) off30_center=(20.6,31.5) pupil_px_0=555 pupil_px_1=1599
+eye_capture: straight_center=(31.5,31.5) off30_center=(18.6,31.5) pupil_px_0=391 pupil_px_1=1513

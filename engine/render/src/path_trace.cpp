@@ -700,6 +700,7 @@ struct Met {
     Float3 direct{};
     std::uint32_t draw_index = 0;
     bool unshaded = false;
+    bool front = true;
 };
 std::optional<Met> meet(const PathScene& scene, const PathTextures& textures, const Found& found,
                         const Float3& direction, bool separate_sss, Random& random) {
@@ -715,6 +716,7 @@ std::optional<Met> meet(const PathScene& scene, const PathTextures& textures, co
     }
     Met met;
     met.draw_index = triangle.draw;
+    met.front = found.crossing.front;
     if (surface->unshaded) {
         met.surface = *surface;
         met.unshaded = true;
@@ -815,7 +817,8 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
             const float fresnel = f0[0] + ((1.0F - f0[0]) * (m_f * m_f * m_f * m_f * m_f));
             Float3 next{};
             if (random.next() < fresnel ||
-                !refract_dielectric(direction, surface->normal, surface->eye_ior, next)) {
+                !refract_dielectric(direction, surface->normal, surface->eye_ior, next,
+                                    met->front)) {
                 next = normalize(sub(scale(surface->normal, 2.0F * dot(surface->normal, v)), v));
             }
             origin = offset(point, face, next);

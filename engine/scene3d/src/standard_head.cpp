@@ -1052,8 +1052,9 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
                         const float c11 = sample(x1, y1, c);
                         const float v = ((c00 * (1.0F - tx)) + (c10 * tx)) * (1.0F - ty) +
                                         ((c01 * (1.0F - tx)) + (c11 * tx)) * ty;
+                        const float safe_v = std::isfinite(v) ? v : 0.0F;
                         atlas.pixels[dst_idx + static_cast<std::size_t>(c)] =
-                            static_cast<std::uint8_t>(std::clamp(std::lround(v), 0L, 255L));
+                            static_cast<std::uint8_t>(std::clamp(std::lround(safe_v), 0L, 255L));
                     }
                 }
             }
@@ -1116,6 +1117,7 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
                 mat.standard.eye_iris_depth_mm = 2.5F * eye_scale;
                 mat.standard.eye_pupil = pupil_init;
                 mat.standard.eye_limbus_mm = 0.5F * eye_scale;
+                mat.standard.eye_radius_mm = eye_radius_mm;
                 mat.albedo_image = eye_atlas_idx;
             });
         }
@@ -1124,12 +1126,13 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
                 mat.standard.look = "eye";
                 mat.standard.albedo_color = {1.0F, 1.0F, 1.0F, 1.0F};
                 mat.standard.metallic = 0.0F;
-                mat.standard.roughness = 0.22F;
+                mat.standard.roughness = 0.95F;
                 mat.standard.eye_ior = 1.0F;
                 mat.standard.eye_iris_radius_mm = 6.0F * eye_scale;
                 mat.standard.eye_iris_depth_mm = 2.5F * eye_scale;
                 mat.standard.eye_pupil = pupil_init;
                 mat.standard.eye_limbus_mm = 0.5F * eye_scale;
+                mat.standard.eye_radius_mm = eye_radius_mm;
                 mat.albedo_image = eye_atlas_idx;
             });
         }
@@ -1150,6 +1153,7 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
         for (const std::size_t sidx : {std::size_t{5}, std::size_t{6}}) {
             configure_surface_mat(sidx, [&](ModelMaterial& mat) {
                 mat.standard.look = "skin";
+                mat.standard.vertex_color_use_as_albedo = true;
                 mat.standard.metallic = 0.0F;
                 mat.standard.roughness = 0.22F;
                 mat.standard.skin_roughness_2 = 0.4F;
@@ -1194,7 +1198,8 @@ void apply_eye_shape_weights(std::string_view material_name,
     const float w = std::clamp(it->second, 0.0F, 1.0F);
     if (w > 0.0F) {
         const float base_pupil = std::clamp(material.eye.pupil, 0.05F, 0.95F);
-        material.eye.pupil = base_pupil + ((0.75F - base_pupil) * w);
+        const float target = std::max(base_pupil, 0.75F);
+        material.eye.pupil = base_pupil + ((target - base_pupil) * w);
     }
 }
 

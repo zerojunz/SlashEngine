@@ -370,6 +370,27 @@ TEST_CASE("Eye cornea glass path traces consistently and matches real-time rende
     CHECK(std::abs(out_dir[1]) < 1e-6F);
     CHECK(std::abs(out_dir[2] - (-1.0F)) < 1e-6F);
 
+    slash::render::detail::Float3 exit_dir{};
+    REQUIRE(slash::render::detail::refract_dielectric({0.3F, 0.0F, -0.953939F}, {0.0F, 0.0F, 1.0F},
+                                                      1.376F, exit_dir, false));
+    CHECK(exit_dir[0] > 0.3F);
+    CHECK_FALSE(slash::render::detail::refract_dielectric(
+        {0.9F, 0.0F, -0.43589F}, {0.0F, 0.0F, 1.0F}, 1.376F, exit_dir, false));
+
+    slash::render::Material3D eye_mat;
+    eye_mat.look = slash::render::SurfaceLook::Eye;
+    eye_mat.eye.pupil = 0.85F;
+    slash::scene3d::apply_eye_shape_weights("eye_left", {{"pupilDilateLeft", 1.0F}}, eye_mat);
+    CHECK(eye_mat.eye.pupil >= 0.85F);
+
+    const auto u_eye = slash::render::detail::mesh_surface_uniforms(eye_mat, 1U);
+    const auto zero_tan_er = slash::render::detail::eye_refract_uvs(
+        u_eye, {0.0F, 0.0F, 0.05F}, {0.0F, 0.0F, 0.012F}, {0.0F, 0.0F, 1.0F}, {0.0F, 0.0F, 0.0F},
+        {0.5F, 0.5F});
+    CHECK(std::isfinite(zero_tan_er.iris_uv[0]));
+    CHECK(std::isfinite(zero_tan_er.iris_uv[1]));
+    CHECK(std::isfinite(zero_tan_er.iris_normal[2]));
+
     slash::world::CharacterFace face;
     face.eyes = {0.28F, 0.45F, 0.62F, 1.0F};
     face.iris.limbal_ring = 0.6F;

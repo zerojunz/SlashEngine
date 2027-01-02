@@ -5499,11 +5499,25 @@ struct EyeRefract {
     float pupil_mask;
 };
 
+float3 safe_normalize3(float3 v, float3 fallback) {
+    float len2 = dot(v, v);
+    if (!(len2 > 1e-16)) {
+        return fallback;
+    }
+    return v * rsqrt(len2);
+}
+
+float3 orthogonal_fallback3(float3 n) {
+    float3 ref = abs(n.x) < 0.9 ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);
+    return safe_normalize3(ref - n * dot(ref, n), float3(1.0, 0.0, 0.0));
+}
+
 EyeRefract eye_refract_uvs(float3 cam_pos, float3 world, float3 normal, float3 tangent,
                            float2 uv) {
     EyeRefract out_er;
     out_er.sclera_uv = float2(saturate(uv.x) * 0.5, saturate(uv.y));
-    out_er.iris_normal = normalize(normal);
+    float3 geom_n = safe_normalize3(normal, float3(0.0, 0.0, 1.0));
+    out_er.iris_normal = geom_n;
     float pupil_r = clamp(look_detail.x, 0.05, 0.95);
     if (look_detail.w > 0.5) {
         float ix = (uv.x - 0.75) / 0.24;
@@ -5522,8 +5536,7 @@ EyeRefract eye_refract_uvs(float3 cam_pos, float3 world, float3 normal, float3 t
     float rho = length(xy);
     out_er.limbus_t = smoothstep(r_iris - 0.5 * limbus, r_iris + 0.5 * limbus, rho);
 
-    float3 geom_n = normalize(normal);
-    float3 view_v = normalize(cam_pos - world);
+    float3 view_v = safe_normalize3(cam_pos - world, geom_n);
     float eta = 1.0 / max(look.y, 1.0001);
     float cos_i = saturate(dot(view_v, geom_n));
     float sin2_t = eta * eta * max(0.0, 1.0 - cos_i * cos_i);
@@ -5533,11 +5546,14 @@ EyeRefract eye_refract_uvs(float3 cam_pos, float3 world, float3 normal, float3 t
     float r_c = (7.8 / 6.0) * r_iris;
     float rho_clamped = min(rho, r_c * 0.99);
     float cos_a = sqrt(max(0.01, 1.0 - (rho_clamped * rho_clamped) / (r_c * r_c)));
-    float3 t_eye = normalize(tangent - geom_n * dot(tangent, geom_n));
-    float3 b_eye = normalize(cross(geom_n, t_eye));
-    float3 z_eye = normalize(geom_n * cos_a - t_eye * (xy.x / r_c) - b_eye * (xy.y / r_c));
-    float3 x_eye = normalize(t_eye - z_eye * dot(t_eye, z_eye));
-    float3 y_eye = normalize(cross(z_eye, x_eye));
+    float3 t_eye = safe_normalize3(tangent - geom_n * dot(tangent, geom_n),
+                                   orthogonal_fallback3(geom_n));
+    float3 b_eye = safe_normalize3(cross(geom_n, t_eye), orthogonal_fallback3(t_eye));
+    float3 z_eye = safe_normalize3(geom_n * cos_a - t_eye * (xy.x / r_c) - b_eye * (xy.y / r_c),
+                                   geom_n);
+    float3 x_eye = safe_normalize3(t_eye - z_eye * dot(t_eye, z_eye),
+                                   orthogonal_fallback3(z_eye));
+    float3 y_eye = safe_normalize3(cross(z_eye, x_eye), b_eye);
     out_er.iris_normal = z_eye;
 
     float z_join = sqrt(max(r_eye * r_eye - r_iris * r_iris, 0.0));
@@ -5590,7 +5606,8 @@ Layers material_layers(VertexOutput input, float3 albedo, float3 geometry, bool 
     layers.enamel = is_enamel_look;
     layers.transmittance_color =
         float4(sss_transmittance.rgb, sss_transmittance.a * abs(sss_params.x));
-    layers.transmittance_depth = sss_params.y;
+)hlsl",
+R"hlsl(    layers.transmittance_depth = sss_params.y;
     layers.transmittance_boost = sss_params.z;
     layers.skin_look = two_lobe;
     layers.skin_roughness_2 = rough2;
@@ -5604,8 +5621,7 @@ Layers material_layers(VertexOutput input, float3 albedo, float3 geometry, bool 
         if (layers.anisotropy > 0.01) {
             float2 flow = float2(1.0, 128.0 / 255.0 * 2.0 - 1.0);
             layers.tangent = normalize(tangent * flow.x + binormal * flow.y);
-)hlsl",
-R"hlsl(            layers.binormal = normalize(tangent * -flow.y + binormal * flow.x);
+            layers.binormal = normalize(tangent * -flow.y + binormal * flow.x);
         } else {
             layers.tangent = tangent;
             layers.binormal = binormal;
@@ -5850,7 +5866,8 @@ struct PrepassOutput {
 };
 PrepassOutput fs_main(VertexOutput input, bool front : SV_IsFrontFace) {
 #else
-float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
+)hlsl",
+R"hlsl(float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
 #endif
 #ifdef GAME_SHADER
     uint flags = options.x;
@@ -5869,8 +5886,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float3 base = game.albedo.rgb;
     float metallic = game.material.x;
     float roughness = game.material.y;
-)hlsl",
-R"hlsl(    float3 shape = (float3)0.0;
+    float3 shape = (float3)0.0;
     float3 normal = game.normal.xyz;
     game_specular = game.material.z;
 #else
@@ -5928,10 +5944,11 @@ R"hlsl(    float3 shape = (float3)0.0;
 #ifdef SLASH_GLSL
     bool virtual_ground = false;
 #define FIRST_UV (input.uv * terrain_uv.x)
-    float4 texel_raw = albedo_texture.Sample(albedo_sampler, input.uv);
-    float4 texel_sclera = albedo_texture.SampleLevel(albedo_sampler, eye_refract.sclera_uv, 0.0);
-    float4 texel = is_eye_shell ? texel_sclera : texel_raw;
-    eye_iris_texel = albedo_texture.SampleLevel(albedo_sampler, eye_refract.iris_uv, 0.0);
+    float4 texel = albedo_texture.Sample(albedo_sampler, input.uv);
+    if (is_eye_shell) {
+        texel = albedo_texture.SampleLevel(albedo_sampler, eye_refract.sclera_uv, 0.0);
+        eye_iris_texel = albedo_texture.SampleLevel(albedo_sampler, eye_refract.iris_uv, 0.0);
+    }
     float4 metallic_texel = metallic_texture.Sample(metallic_sampler, input.uv);
     float4 roughness_texel = roughness_texture.Sample(roughness_sampler, input.uv);
     float4 emission_texel =
@@ -6105,7 +6122,8 @@ R"hlsl(    float3 shape = (float3)0.0;
     if ((flags & kSideCheck) != 0u && !front) {
         normal = -normal;
     }
-    bool is_skin_look = !terrain && look.x > 0.5 && look.x < 1.5;
+)hlsl",
+R"hlsl(    bool is_skin_look = !terrain && look.x > 0.5 && look.x < 1.5;
     float detail_scale = 0.0;
     if (is_skin_look && (flags & kDetailNormal) != 0u && look_detail.x > 0.0) {
         float view_distance = length(camera.xyz - input.world);
@@ -6118,8 +6136,7 @@ R"hlsl(    float3 shape = (float3)0.0;
         if ((flags & kNormalMap) != 0u) {
             float3 mapped = mapped_texel.rgb;
             mapped.xy = mapped.xy * 2.0 - 1.0;
-)hlsl",
-R"hlsl(            mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
+            mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
             base_ts = normalize(lerp(base_ts, mapped, surface.w));
         }
         float3 dn = normal_1.rgb;
@@ -6242,11 +6259,8 @@ R"hlsl(            mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
             EyeRefract er_iris = eye_refract_uvs(camera.xyz, input.world, input.normal,
                                                  input.tangent, input.uv);
             base = lerp(base, float3(0.02, 0.02, 0.02), er_iris.pupil_mask);
-            roughness = 0.22;
-            dielectric = 0.028;
-            two_lobe = true;
-            rough2 = 0.42;
-            lobe_mix = 0.85;
+            roughness = 0.95;
+            two_lobe = false;
         } else {
             float3 iris_rgb = (flags & kAlbedoTextureSrgb) != 0u
                                   ? srgb_to_linear(albedo.rgb) * eye_iris_texel.rgb
@@ -6265,7 +6279,8 @@ R"hlsl(            mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
             rough2 = lerp(0.02, 0.42, eye_refract.limbus_t);
             lobe_mix = 0.85 * eye_refract.limbus_t;
             separate_diffuse_normal = eye_refract.limbus_t < 1.0;
-            diffuse_normal = normalize(lerp(eye_refract.iris_normal, normal, eye_refract.limbus_t));
+            diffuse_normal =
+                safe_normalize3(lerp(eye_refract.iris_normal, normal, eye_refract.limbus_t), normal);
         }
     } else if (is_enamel_look) {
         dielectric = 0.045;

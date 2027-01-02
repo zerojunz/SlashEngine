@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <numbers>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -571,9 +572,10 @@ int main() {
                 em.eye.iris_depth_mm = eye_m.standard.eye_iris_depth_mm;
                 em.eye.pupil = eye_m.standard.eye_pupil;
                 em.eye.limbus_mm = eye_m.standard.eye_limbus_mm;
+                em.eye.radius_mm = eye_m.standard.eye_radius_mm;
                 slash::scene3d::apply_eye_shape_weights("eye_left", {{"pupilDilateLeft", dilate}},
                                                         em);
-                const float rad = angle_deg * (3.14159265F / 180.0F);
+                const float rad = angle_deg * (std::numbers::pi_v<float> / 180.0F);
                 const slash::Vec2f cs = slash::cos_sin(rad);
                 const float d = 0.042F;
                 slash::render::Scene3D es;
@@ -618,14 +620,11 @@ int main() {
                 return std::tuple{cx, cy, pupil_px};
             };
             const auto [cx0, cy0, px0] = capture_eye(0.0F, 0.0F);
-            const auto [cx30, cy30, px30] = capture_eye(30.0F, 0.0F);
-            const auto [cx1, cy1, px1] = capture_eye(0.0F, 1.0F);
-            (void)px30;
-            (void)cx1;
-            (void)cy1;
+            const auto eye30 = capture_eye(30.0F, 0.0F);
+            const auto eye1 = capture_eye(0.0F, 1.0F);
             std::printf("eye_capture: straight_center=(%.1f,%.1f) off30_center=(%.1f,%.1f) "
                         "pupil_px_0=%zu pupil_px_1=%zu\n",
-                        cx0, cy0, cx30, cy30, px0, px1);
+                        cx0, cy0, std::get<0>(eye30), std::get<1>(eye30), px0, std::get<2>(eye1));
             if (eye_tex != slash::render::TextureId::None) {
                 sw->destroy_texture(eye_tex);
             }

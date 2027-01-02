@@ -576,7 +576,7 @@ struct EyeRefractResult {
                                                const Float3& normal, const Float3& tangent,
                                                std::array<float, 2> uv);
 [[nodiscard]] bool refract_dielectric(const Float3& direction, const Float3& normal, float ior,
-                                      Float3& out_direction);
+                                      Float3& out_direction, bool entering = true);
 
 struct PathSurface {
     Float3 base{};

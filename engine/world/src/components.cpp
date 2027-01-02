@@ -4681,7 +4681,11 @@ void register_3d_components(ComponentRegistry& registry) {
         .describe("eye_limbus_mm",
                   {.doc = "Limbus transition width in millimetres for look \"eye\".",
                    .min = 0.05,
-                   .max = 5});
+                   .max = 5})
+        .describe("eye_radius_mm",
+                  {.doc = "Eyeball radius in millimetres for look \"eye\" (default 12).",
+                   .min = 2.0,
+                   .max = 30.0});
 
     registry.add<Camera3D>()
         .set_doc("What the 3D world is seen through, looking down the entity's -z. The current one "

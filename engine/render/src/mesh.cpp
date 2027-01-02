@@ -70,6 +70,19 @@ Float3 normalize(const Float3& a) {
     return scale(a, 1.0F / length(a));
 }
 
+Float3 safe_normalize(const Float3& a, const Float3& fallback = {0.0F, 0.0F, 1.0F}) {
+    const float len2 = dot3(a, a);
+    if (!(len2 > 1e-16F) || !std::isfinite(len2)) {
+        return fallback;
+    }
+    return scale(a, 1.0F / std::sqrt(len2));
+}
+
+Float3 orthogonal_fallback(const Float3& n) {
+    const Float3 ref = std::abs(n[0]) < 0.9F ? Float3{1.0F, 0.0F, 0.0F} : Float3{0.0F, 1.0F, 0.0F};
+    return safe_normalize(sub(ref, scale(n, dot3(ref, n))), {1.0F, 0.0F, 0.0F});
+}
+
 using detail::lerp;
 using detail::lerp3;
 
@@ -1831,6 +1844,8 @@ EyeRefractResult eye_refract_uvs(const MeshSurfaceUniforms& surface, const Float
                                  std::array<float, 2> uv) {
     EyeRefractResult out;
     out.sclera_uv = {std::clamp(uv[0], 0.0F, 1.0F) * 0.5F, std::clamp(uv[1], 0.0F, 1.0F)};
+    const Float3 geom_n = safe_normalize(normal, {0.0F, 0.0F, 1.0F});
+    out.iris_normal = geom_n;
     const bool is_iris_surface = surface.look_detail[3] > 0.5F;
     const float pupil_r = std::clamp(surface.look_detail[0], 0.05F, 0.95F);
     if (is_iris_surface) {
@@ -1857,8 +1872,7 @@ EyeRefractResult eye_refract_uvs(const MeshSurfaceUniforms& surface, const Float
     out.limbus_t = smoothstep(r_iris - (0.5F * limbus), r_iris + (0.5F * limbus), rho);
     out.on_cornea = rho <= (r_iris + (0.5F * limbus));
 
-    const Float3 geom_n = normalize(normal);
-    const Float3 view_v = normalize(sub(camera_pos, world));
+    const Float3 view_v = safe_normalize(sub(camera_pos, world), geom_n);
     const float eta = 1.0F / std::max(surface.look[1], 1.0001F);
     const float cos_i = std::clamp(dot3(view_v, geom_n), 0.0F, 1.0F);
     const float sin2_t = eta * eta * std::max(0.0F, 1.0F - (cos_i * cos_i));
@@ -1870,12 +1884,13 @@ EyeRefractResult eye_refract_uvs(const MeshSurfaceUniforms& surface, const Float
     const float cos_a =
         std::sqrt(std::max(0.01F, 1.0F - ((rho_clamped * rho_clamped) / (r_c * r_c))));
     const Float3 t_raw = sub(tangent, scale(geom_n, dot3(tangent, geom_n)));
-    const Float3 t_eye = normalize(t_raw);
-    const Float3 b_eye = normalize(cross(geom_n, t_eye));
-    const Float3 z_eye = normalize(
-        sub(sub(scale(geom_n, cos_a), scale(t_eye, xy_x / r_c)), scale(b_eye, xy_y / r_c)));
-    const Float3 x_eye = normalize(sub(t_eye, scale(z_eye, dot3(t_eye, z_eye))));
-    const Float3 y_eye = normalize(cross(z_eye, x_eye));
+    const Float3 t_eye = safe_normalize(t_raw, orthogonal_fallback(geom_n));
+    const Float3 b_eye = safe_normalize(cross(geom_n, t_eye), orthogonal_fallback(t_eye));
+    const Float3 z_eye = safe_normalize(
+        sub(sub(scale(geom_n, cos_a), scale(t_eye, xy_x / r_c)), scale(b_eye, xy_y / r_c)), geom_n);
+    const Float3 x_eye =
+        safe_normalize(sub(t_eye, scale(z_eye, dot3(t_eye, z_eye))), orthogonal_fallback(z_eye));
+    const Float3 y_eye = safe_normalize(cross(z_eye, x_eye), b_eye);
     out.iris_normal = z_eye;
 
     const float z_join = std::sqrt(std::max((r_eye * r_eye) - (r_iris * r_iris), 0.0F));
@@ -1910,17 +1925,21 @@ EyeRefractResult eye_refract_uvs(const MeshSurfaceUniforms& surface, const Float
 }
 
 bool refract_dielectric(const Float3& direction, const Float3& normal, float ior,
-                        Float3& out_direction) {
-    const Float3 n = normalize(normal);
-    const Float3 d = normalize(direction);
+                        Float3& out_direction, bool entering) {
+    if (!(dot3(normal, normal) > 1e-16F) || !(dot3(direction, direction) > 1e-16F)) {
+        return false;
+    }
+    const Float3 n = safe_normalize(normal, {0.0F, 0.0F, 1.0F});
+    const Float3 d = safe_normalize(direction, {0.0F, 0.0F, -1.0F});
     const float cos_i = std::clamp(-dot3(d, n), 0.0F, 1.0F);
-    const float eta = 1.0F / std::max(ior, 1.0001F);
+    const float clamped_ior = std::max(ior, 1.0001F);
+    const float eta = entering ? (1.0F / clamped_ior) : clamped_ior;
     const float sin2_t = eta * eta * std::max(0.0F, 1.0F - (cos_i * cos_i));
     if (sin2_t >= 1.0F) {
         return false;
     }
     const float cos_t = std::sqrt(std::max(0.0F, 1.0F - sin2_t));
-    out_direction = normalize(add(scale(d, eta), scale(n, (eta * cos_i) - cos_t)));
+    out_direction = safe_normalize(add(scale(d, eta), scale(n, (eta * cos_i) - cos_t)), d);
     return true;
 }
 
@@ -2231,11 +2250,8 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
         const bool is_iris_surface = surface.look_detail[3] > 0.5F;
         if (is_iris_surface) {
             base = lerp3(base, {0.02F, 0.02F, 0.02F}, er.pupil_mask);
-            roughness = 0.22F;
-            dielectric = 0.028F;
-            two_lobe = true;
-            rough2 = 0.42F;
-            lobe_mix = 0.85F;
+            roughness = 0.95F;
+            two_lobe = false;
         } else {
             Float3 iris_rgb =
                 (flags & kMeshAlbedoTextureSrgb) != 0
@@ -2255,7 +2271,7 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
             rough2 = 0.02F + ((0.42F - 0.02F) * er.limbus_t);
             lobe_mix = 0.85F * er.limbus_t;
             separate_diffuse_normal = er.limbus_t < 1.0F;
-            diffuse_normal = normalize(lerp3(er.iris_normal, normal, er.limbus_t));
+            diffuse_normal = safe_normalize(lerp3(er.iris_normal, normal, er.limbus_t), normal);
         }
     } else if (is_enamel_look) {
         dielectric = 0.045F;

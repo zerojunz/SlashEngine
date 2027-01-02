@@ -462,6 +462,7 @@ struct Surface3D {
     float eye_iris_depth_mm = 2.5F;
     float eye_pupil = 0.35F;
     float eye_limbus_mm = 0.5F;
+    float eye_radius_mm = 12.0F;
     bool repeat = true;
     bool disable_fog = false;
     bool billboard_keep_scale = false;
@@ -489,7 +490,7 @@ SLASH_COMPONENT(Surface3D, transparency, alpha_scissor_threshold, alpha_hash_sca
                 subsurface_transmittance_boost, look, skin_roughness_2, skin_lobe_mix,
                 scatter_distance_mm, scatter_texture, cavity_texture, cavity_strength,
                 detail_normal_texture, detail_normal_scale, detail_uv_scale, detail_fade_m, eye_ior,
-                eye_iris_radius_mm, eye_iris_depth_mm, eye_pupil, eye_limbus_mm)
+                eye_iris_radius_mm, eye_iris_depth_mm, eye_pupil, eye_limbus_mm, eye_radius_mm)
 
 struct Camera3D {
     std::string projection = "perspective";

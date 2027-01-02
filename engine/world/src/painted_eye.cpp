@@ -63,7 +63,8 @@ float linear_to_srgb_f(float c) {
 }
 
 std::uint8_t to_byte(float v) {
-    return static_cast<std::uint8_t>(std::lround(clamp01(v) * 255.0F));
+    const float safe = std::isfinite(v) ? clamp01(v) : 0.0F;
+    return static_cast<std::uint8_t>(std::lround(safe * 255.0F));
 }
 
 float polar_band_noise(float angle, int bins, std::uint32_t seed) {
@@ -115,16 +116,17 @@ render::Image paint_eye(const CharacterFace& face, int size, std::uint32_t seed,
             float r = 0.26F + (0.04F * hash01(vu, 2U, eff_seed));
             const float step_r = 0.024F;
             const float thick = 0.7F + (0.7F * hash01(vu, 3U, eff_seed));
+            const Vec2f cs_init = slash::cos_sin(ang);
+            float x0 = (0.5F + (0.48F * r * cs_init.x)) * half_f;
+            float y0 = (0.5F + (0.48F * r * cs_init.y)) * half_f;
             for (int st = 0; st < kSteps; ++st) {
                 const auto su = static_cast<std::uint32_t>(st);
                 const float jitter = (hash01((vu * 64U) + su, 4U, eff_seed) - 0.5F) * 0.22F;
                 ang += jitter;
                 const float next_r = std::min(0.98F, r + step_r);
-                const Vec2f cs0 = slash::cos_sin(ang);
-                const float x0 = (0.5F + (0.48F * r * cs0.x)) * half_f;
-                const float y0 = (0.5F + (0.48F * r * cs0.y)) * half_f;
-                const float x1 = (0.5F + (0.48F * next_r * cs0.x)) * half_f;
-                const float y1 = (0.5F + (0.48F * next_r * cs0.y)) * half_f;
+                const Vec2f cs1 = slash::cos_sin(ang);
+                const float x1 = (0.5F + (0.48F * next_r * cs1.x)) * half_f;
+                const float y1 = (0.5F + (0.48F * next_r * cs1.y)) * half_f;
                 const float dx = x1 - x0;
                 const float dy = y1 - y0;
                 const float len2 = std::max((dx * dx) + (dy * dy), 1e-4F);
@@ -160,12 +162,14 @@ render::Image paint_eye(const CharacterFace& face, int size, std::uint32_t seed,
                     }
                 }
                 r = next_r;
+                x0 = x1;
+                y0 = y1;
             }
         }
     }
 
     constexpr std::size_t kCryptCount = 18;
-    std::array<CryptBlob, kCryptCount> crypts;
+    std::array<CryptBlob, kCryptCount> crypts{};
     for (std::size_t i = 0; i < kCryptCount; ++i) {
         const auto iu = static_cast<std::uint32_t>(i);
         crypts[i].r = 0.34F + (0.44F * hash01(iu, 11U, eff_seed));

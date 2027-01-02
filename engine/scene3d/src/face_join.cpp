@@ -1277,19 +1277,6 @@ build_ict_part_surface(const IctData& ict, const std::vector<std::size_t>& tri_i
     return out;
 }
 
-Vec3d surface_centroid(const ModelSurface& surf, Vec3d fallback) {
-    if (surf.vertices.empty()) {
-        return fallback;
-    }
-    Vec3d sum{};
-    for (const auto& v : surf.vertices) {
-        sum.x += static_cast<double>(v.position[0]);
-        sum.y += static_cast<double>(v.position[1]);
-        sum.z += static_cast<double>(v.position[2]);
-    }
-    return sum * (1.0 / static_cast<double>(surf.vertices.size()));
-}
-
 void bake_mouth_interior_ao(ModelMesh& mesh) {
     std::vector<Vec3> mouth_occ_pts;
     std::vector<std::uint32_t> mouth_occ_idx;
@@ -1336,8 +1323,8 @@ void bake_mouth_interior_ao(ModelMesh& mesh) {
                     ++escaped;
                 }
             }
-            const double ao =
-                std::clamp(static_cast<double>(escaped) / static_cast<double>(kRays), 0.0, 1.0);
+            const double raw_ao = static_cast<double>(escaped) / static_cast<double>(kRays);
+            const double ao = std::isfinite(raw_ao) ? std::clamp(raw_ao, 0.0, 1.0) : 0.0;
             const auto c = static_cast<std::uint8_t>(std::llround(ao * 255.0));
             surf.vertices[vi].rgba = {c, c, c, 255};
         }
@@ -2920,9 +2907,9 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
                 }
             }
             const EyeSphereFit fit = fit_eye_sphere(pts);
-            center_io = to_d(fit.center);
-            const double fit_r = static_cast<double>(fit.radius);
-            if (fit_r >= 0.008 && fit_r <= 0.020) {
+            const auto fit_r = static_cast<double>(fit.radius);
+            if (std::isfinite(fit_r) && fit_r >= 0.008 && fit_r <= 0.020) {
+                center_io = to_d(fit.center);
                 radius_m = fit_r;
             }
         }
