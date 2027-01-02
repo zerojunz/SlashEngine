@@ -209,7 +209,7 @@ float compute_pcss_penumbra_radius(float receiver_depth, float avg_blocker_depth
     if (!std::isfinite(r) || r <= 0.0) {
         return 0.0F;
     }
-    const double max_f = static_cast<double>(std::numeric_limits<float>::max());
+    const auto max_f = static_cast<double>(std::numeric_limits<float>::max());
     return static_cast<float>(std::min(r, max_f));
 }
 
@@ -353,7 +353,7 @@ std::array<float, 3> evaluate_ltc_area_light(const Vec3& shading_pos, const Vec3
     const double rough =
         std::clamp(std::isfinite(roughness) ? static_cast<double>(roughness) : 0.5, 0.05, 1.0);
     const double ltc_scale = (ndotl * solid_angle) / (std::numbers::pi * (0.5 + 0.5 * rough));
-    const double max_f = static_cast<double>(std::numeric_limits<float>::max());
+    const auto max_f = static_cast<double>(std::numeric_limits<float>::max());
     const auto safe_chan = [ltc_scale, max_f](float v) noexcept -> float {
         if (!std::isfinite(v) || v <= 0.0F) {
             return 0.0F;
