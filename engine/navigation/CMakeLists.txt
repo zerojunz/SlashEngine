@@ -6,7 +6,8 @@ add_library(slash_navigation
     src/navigation.cpp
     src/rvo2_2d.cpp
     src/rvo2_3d.cpp
-    src/sources.cpp)
+    src/sources.cpp
+    src/tiled_navmesh.cpp)
 add_library(slash::navigation ALIAS slash_navigation)
 
 target_include_directories(slash_navigation PUBLIC include)

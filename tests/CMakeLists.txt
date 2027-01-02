@@ -194,6 +194,7 @@ add_executable(slash_tests
     test_accessibility_web.cpp
     test_websocket.cpp
     test_navigation.cpp
+    test_tiled_navigation.cpp
     test_npc.cpp
     test_npc_stories.cpp
     test_perception.cpp
