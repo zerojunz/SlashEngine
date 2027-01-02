@@ -139,9 +139,10 @@ public:
     std::size_t process_dirty_tiles(std::size_t max_tiles = 4U);
     [[nodiscard]] std::size_t dirty_tile_count() const noexcept { return dirty_tiles_.size(); }
 
-    [[nodiscard]] NavPointQueryResult
-    find_nearest_poly(const Vec3& point, const Vec3& extents = {4.0F, 4.0F, 4.0F},
-                      std::int32_t layer = 0, const NavQueryFilter& filter = {}) const noexcept;
+    [[nodiscard]] NavPointQueryResult find_nearest_poly(const Vec3& point,
+                                                        const Vec3& extents = {4.0F, 4.0F, 4.0F},
+                                                        std::int32_t layer = 0,
+                                                        const NavQueryFilter& filter = {}) const;
 
     [[nodiscard]] std::vector<NavPolyRef> query_polygons(const Vec3& aabb_min, const Vec3& aabb_max,
                                                          std::int32_t layer = 0,

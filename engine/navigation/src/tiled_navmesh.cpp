@@ -37,15 +37,18 @@ constexpr std::uint64_t kGenMask = 0xFFFFULL;
     return dist_sq_3d(p, {cx, cy, cz});
 }
 
+[[nodiscard]] bool is_finite_vec(Vec3 v) noexcept {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
 [[nodiscard]] Vec3 closest_point_on_segment(Vec3 p, Vec3 a, Vec3 b) noexcept {
     const Vec3 ab{b.x - a.x, b.y - a.y, b.z - a.z};
-    const float len2 = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;
-    if (len2 <= kEpsilon * kEpsilon) {
+    const real_t len2 = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;
+    if (len2 <= static_cast<real_t>(kEpsilon * kEpsilon)) {
         return a;
     }
-    const float t = std::clamp(
-        static_cast<float>(((p.x - a.x) * ab.x + (p.y - a.y) * ab.y + (p.z - a.z) * ab.z) / len2),
-        0.0F, 1.0F);
+    const real_t t = std::clamp<real_t>(
+        ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y + (p.z - a.z) * ab.z) / len2, 0.0, 1.0);
     return {a.x + ab.x * t, a.y + ab.y * t, a.z + ab.z * t};
 }
 
@@ -61,8 +64,7 @@ constexpr std::uint64_t kGenMask = 0xFFFFULL;
         const Vec3 vj = verts[indices[j]];
         const bool straddles = (vi.z > p.z) != (vj.z > p.z);
         if (straddles) {
-            const float x_intersect =
-                vj.x + ((p.z - vj.z) * (vi.x - vj.x)) / (vi.z - vj.z + kEpsilon * 1e-3F);
+            const real_t x_intersect = vj.x + ((p.z - vj.z) * (vi.x - vj.x)) / (vi.z - vj.z);
             if (p.x < x_intersect) {
                 inside = !inside;
             }
@@ -116,9 +118,9 @@ constexpr std::uint64_t kGenMask = 0xFFFFULL;
         out_min = {obs.center.x - r, obs.center.y - hh, obs.center.z - r};
         out_max = {obs.center.x + r, obs.center.y + hh, obs.center.z + r};
     } else {
-        const float hx = std::max(static_cast<float>(obs.half_extents.x), 0.0F);
-        const float hy = std::max(static_cast<float>(obs.half_extents.y), 0.0F);
-        const float hz = std::max(static_cast<float>(obs.half_extents.z), 0.0F);
+        const real_t hx = std::max<real_t>(obs.half_extents.x, 0.0);
+        const real_t hy = std::max<real_t>(obs.half_extents.y, 0.0);
+        const real_t hz = std::max<real_t>(obs.half_extents.z, 0.0);
         out_min = {obs.center.x - hx, obs.center.y - hy, obs.center.z - hz};
         out_max = {obs.center.x + hx, obs.center.y + hy, obs.center.z + hz};
     }
@@ -235,15 +237,26 @@ TiledNavMesh::TiledNavMesh(float tile_size, float portal_weld_epsilon) noexcept
 }
 
 void TiledNavMesh::add_layer(const NavLayerConfig& config) {
+    NavLayerConfig clean = config;
+    if (!std::isfinite(clean.agent_radius) || clean.agent_radius < 0.0F) {
+        clean.agent_radius = 0.5F;
+    }
+    bool updated = false;
     for (NavLayerConfig& existing : layers_) {
-        if (existing.layer == config.layer) {
-            existing = config;
-            return;
+        if (existing.layer == clean.layer) {
+            existing = clean;
+            updated = true;
+            break;
         }
     }
-    layers_.push_back(config);
+    if (!updated) {
+        layers_.push_back(clean);
+    }
     std::sort(layers_.begin(), layers_.end(), [](const NavLayerConfig& a, const NavLayerConfig& b) {
-        return a.agent_radius < b.agent_radius;
+        if (a.agent_radius != b.agent_radius) {
+            return a.agent_radius < b.agent_radius;
+        }
+        return a.layer < b.layer;
     });
 }
 
@@ -263,7 +276,7 @@ std::int32_t TiledNavMesh::find_layer_for_radius(float agent_radius) const noexc
 
 NavPolyRef TiledNavMesh::encode_ref(std::uint32_t slot_index, std::uint32_t poly_index,
                                     std::uint16_t generation) noexcept {
-    const std::uint64_t gen = static_cast<std::uint64_t>(generation == 0U ? 1U : generation);
+    const auto gen = static_cast<std::uint64_t>(generation == 0U ? 1U : generation);
     return ((gen & kGenMask) << 48U) |
            ((static_cast<std::uint64_t>(slot_index) & kSlotMask) << 24U) |
            (static_cast<std::uint64_t>(poly_index) & kPolyMask);
@@ -296,6 +309,12 @@ Result<NavTile> TiledNavMesh::build_tile_from_mesh(const NavTileCoord& coord,
     if (mesh.vertices.empty() || mesh.polygons.empty()) {
         return make_error(ErrorCode::InvalidArgument,
                           "navigation mesh must have vertices and polygons");
+    }
+    for (const Vec3& v : mesh.vertices) {
+        if (!is_finite_vec(v)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "navigation mesh contains non-finite vertex coordinates");
+        }
     }
     NavTile tile;
     tile.coord = coord;
@@ -455,24 +474,40 @@ void TiledNavMesh::build_intra_tile_links(std::uint32_t slot_index) {
             for (std::size_t ei = 0U; ei < ei_count; ++ei) {
                 const Vec3 a0 = tile.vertices[pi.indices[ei]];
                 const Vec3 a1 = tile.vertices[pi.indices[(ei + 1U) % ei_count]];
+                if (dist_sq_3d(a0, a1) <= eps2) {
+                    continue;
+                }
                 for (std::size_t ej = 0U; ej < ej_count; ++ej) {
                     const Vec3 b0 = tile.vertices[pj.indices[ej]];
                     const Vec3 b1 = tile.vertices[pj.indices[(ej + 1U) % ej_count]];
+                    if (dist_sq_3d(b0, b1) <= eps2) {
+                        continue;
+                    }
                     const bool match_rev = dist_sq_3d(a0, b1) <= eps2 && dist_sq_3d(a1, b0) <= eps2;
                     const bool match_fwd = dist_sq_3d(a0, b0) <= eps2 && dist_sq_3d(a1, b1) <= eps2;
                     if (match_rev || match_fwd) {
+                        Vec3 i_left = a0;
+                        Vec3 i_right = a1;
+                        if (tri_area_2d(pi.centroid, i_left, i_right) < 0.0F) {
+                            std::swap(i_left, i_right);
+                        }
+                        Vec3 j_left = b0;
+                        Vec3 j_right = b1;
+                        if (tri_area_2d(pj.centroid, j_left, j_right) < 0.0F) {
+                            std::swap(j_left, j_right);
+                        }
                         pi.links.push_back(
                             {.edge_index = static_cast<std::uint32_t>(ei),
                              .target_ref = encode_ref(slot_index, static_cast<std::uint32_t>(j),
                                                       slot.generation),
-                             .portal_left = a0,
-                             .portal_right = a1});
+                             .portal_left = i_left,
+                             .portal_right = i_right});
                         pj.links.push_back(
                             {.edge_index = static_cast<std::uint32_t>(ej),
                              .target_ref = encode_ref(slot_index, static_cast<std::uint32_t>(i),
                                                       slot.generation),
-                             .portal_left = b0,
-                             .portal_right = b1});
+                             .portal_left = j_left,
+                             .portal_right = j_right});
                     }
                 }
             }
@@ -487,7 +522,16 @@ void TiledNavMesh::stitch_cross_tile_links(std::uint32_t slot_index) {
 
     const std::int32_t offsets[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     for (const auto& off : offsets) {
-        const NavTileCoord ncoord{tile.coord.x + off[0], tile.coord.y + off[1], tile.coord.layer};
+        const std::int64_t nx64 = static_cast<std::int64_t>(tile.coord.x) + off[0];
+        const std::int64_t ny64 = static_cast<std::int64_t>(tile.coord.y) + off[1];
+        if (nx64 < std::numeric_limits<std::int32_t>::min() ||
+            nx64 > std::numeric_limits<std::int32_t>::max() ||
+            ny64 < std::numeric_limits<std::int32_t>::min() ||
+            ny64 > std::numeric_limits<std::int32_t>::max()) {
+            continue;
+        }
+        const NavTileCoord ncoord{static_cast<std::int32_t>(nx64), static_cast<std::int32_t>(ny64),
+                                  tile.coord.layer};
         const auto nit = coord_to_slot_.find(ncoord);
         if (nit == coord_to_slot_.end()) {
             continue;
@@ -514,26 +558,42 @@ void TiledNavMesh::stitch_cross_tile_links(std::uint32_t slot_index) {
                 for (std::size_t ei = 0U; ei < ei_count; ++ei) {
                     const Vec3 a0 = tile.vertices[pi.indices[ei]];
                     const Vec3 a1 = tile.vertices[pi.indices[(ei + 1U) % ei_count]];
+                    if (dist_sq_3d(a0, a1) <= eps2) {
+                        continue;
+                    }
                     for (std::size_t ej = 0U; ej < ej_count; ++ej) {
                         const Vec3 b0 = ntile.vertices[pj.indices[ej]];
                         const Vec3 b1 = ntile.vertices[pj.indices[(ej + 1U) % ej_count]];
+                        if (dist_sq_3d(b0, b1) <= eps2) {
+                            continue;
+                        }
                         const bool match_rev =
                             dist_sq_3d(a0, b1) <= eps2 && dist_sq_3d(a1, b0) <= eps2;
                         const bool match_fwd =
                             dist_sq_3d(a0, b0) <= eps2 && dist_sq_3d(a1, b1) <= eps2;
                         if (match_rev || match_fwd) {
+                            Vec3 i_left = a0;
+                            Vec3 i_right = a1;
+                            if (tri_area_2d(pi.centroid, i_left, i_right) < 0.0F) {
+                                std::swap(i_left, i_right);
+                            }
+                            Vec3 j_left = b0;
+                            Vec3 j_right = b1;
+                            if (tri_area_2d(pj.centroid, j_left, j_right) < 0.0F) {
+                                std::swap(j_left, j_right);
+                            }
                             pi.links.push_back(
                                 {.edge_index = static_cast<std::uint32_t>(ei),
                                  .target_ref = encode_ref(nslot_idx, static_cast<std::uint32_t>(j),
                                                           nslot.generation),
-                                 .portal_left = a0,
-                                 .portal_right = a1});
+                                 .portal_left = i_left,
+                                 .portal_right = i_right});
                             pj.links.push_back(
                                 {.edge_index = static_cast<std::uint32_t>(ej),
                                  .target_ref = encode_ref(slot_index, static_cast<std::uint32_t>(i),
                                                           slot.generation),
-                                 .portal_left = b0,
-                                 .portal_right = b1});
+                                 .portal_left = j_left,
+                                 .portal_right = j_right});
                         }
                     }
                 }
@@ -584,7 +644,7 @@ Result<void> TiledNavMesh::add_tile(NavTile tile) {
         return {};
     }
 
-    std::uint32_t slot_idx = static_cast<std::uint32_t>(slots_.size());
+    auto slot_idx = static_cast<std::uint32_t>(slots_.size());
     for (std::size_t i = 0U; i < slots_.size(); ++i) {
         if (!slots_[i].occupied) {
             slot_idx = static_cast<std::uint32_t>(i);
@@ -727,8 +787,11 @@ std::size_t TiledNavMesh::process_dirty_tiles(std::size_t max_tiles) {
 
 NavPointQueryResult TiledNavMesh::find_nearest_poly(const Vec3& point, const Vec3& extents,
                                                     std::int32_t layer,
-                                                    const NavQueryFilter& filter) const noexcept {
+                                                    const NavQueryFilter& filter) const {
     NavPointQueryResult best;
+    if (!is_finite_vec(point) || !is_finite_vec(extents)) {
+        return best;
+    }
     best.distance_sq = std::numeric_limits<float>::max();
 
     const Vec3 qmin{point.x - std::fabs(extents.x), point.y - std::fabs(extents.y),
@@ -809,6 +872,9 @@ std::vector<NavPolyRef> TiledNavMesh::query_polygons(const Vec3& aabb_min, const
                                                      std::int32_t layer,
                                                      const NavQueryFilter& filter) const {
     std::vector<NavPolyRef> out;
+    if (!is_finite_vec(aabb_min) || !is_finite_vec(aabb_max)) {
+        return out;
+    }
     const Vec3 qmin{std::min(aabb_min.x, aabb_max.x), std::min(aabb_min.y, aabb_max.y),
                     std::min(aabb_min.z, aabb_max.z)};
     const Vec3 qmax{std::max(aabb_min.x, aabb_max.x), std::max(aabb_min.y, aabb_max.y),
@@ -1068,13 +1134,13 @@ void NavCrowd::step(float dt_seconds, jobs::Pool* pool) {
     }
     const std::size_t count = agents_.size();
     std::vector<Vec3> desired_vel(count, {0.0F, 0.0F, 0.0F});
-    std::vector<bool> next_arrived(count, false);
+    std::vector<std::uint8_t> next_arrived(count, 0U);
     std::vector<std::size_t> next_waypoint(count, 0U);
 
     auto compute_agent = [&](std::size_t i) {
         const CrowdAgentState& a = agents_[i];
         next_waypoint[i] = a.waypoint_index;
-        next_arrived[i] = a.arrived;
+        next_arrived[i] = a.arrived ? 1U : 0U;
         if (!a.params.has_target || a.arrived) {
             return;
         }
@@ -1092,7 +1158,7 @@ void NavCrowd::step(float dt_seconds, jobs::Pool* pool) {
         const Vec3 to_goal{goal.x - a.params.position.x, 0.0F, goal.z - a.params.position.z};
         const float dist = std::sqrt(to_goal.x * to_goal.x + to_goal.z * to_goal.z);
         if (dist <= std::max(a.params.radius * 0.5F, 0.1F)) {
-            next_arrived[i] = true;
+            next_arrived[i] = 1U;
             desired_vel[i] = {0.0F, 0.0F, 0.0F};
             return;
         }
@@ -1106,8 +1172,12 @@ void NavCrowd::step(float dt_seconds, jobs::Pool* pool) {
                 continue;
             }
             const CrowdAgentState& b = agents_[j];
-            const float dx = static_cast<float>(a.params.position.x - b.params.position.x);
-            const float dz = static_cast<float>(a.params.position.z - b.params.position.z);
+            const double dx_d =
+                static_cast<double>(a.params.position.x) - static_cast<double>(b.params.position.x);
+            const double dz_d =
+                static_cast<double>(a.params.position.z) - static_cast<double>(b.params.position.z);
+            const auto dx = static_cast<float>(dx_d);
+            const auto dz = static_cast<float>(dz_d);
             const float d = std::sqrt(dx * dx + dz * dz);
             const float min_r = std::max(a.params.radius + b.params.radius, 0.1F);
             const float combined_r = min_r * 2.5F;
@@ -1153,7 +1223,7 @@ void NavCrowd::step(float dt_seconds, jobs::Pool* pool) {
     for (std::size_t i = 0U; i < count; ++i) {
         CrowdAgentState& a = agents_[i];
         a.waypoint_index = next_waypoint[i];
-        a.arrived = next_arrived[i];
+        a.arrived = next_arrived[i] != 0U;
         const Vec3 dv{desired_vel[i].x - a.params.velocity.x, 0.0F,
                       desired_vel[i].z - a.params.velocity.z};
         const float dv_len = std::sqrt(dv.x * dv.x + dv.z * dv.z);

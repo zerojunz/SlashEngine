@@ -2,9 +2,11 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -173,6 +175,43 @@ TEST_CASE("TiledNavMesh batch pathfinding is deterministic across Pool(0) and Po
     CHECK(min_sep > 0.35F);
     CHECK(crowd.agent(a1)->params.position.x > 8.0F);
     CHECK(crowd.agent(a2)->params.position.x < 8.0F);
+
+    NavCrowd crowd_mt(&nav, 16U);
+    const std::uint32_t m1 = crowd_mt.add_agent(p1);
+    const std::uint32_t m2 = crowd_mt.add_agent(p2);
+    REQUIRE(crowd_mt.set_agent_target(m1, {14.0F, 0.0F, 8.0F}));
+    REQUIRE(crowd_mt.set_agent_target(m2, {2.0F, 0.0F, 8.0F}));
+    for (int step = 0; step < 120; ++step) {
+        crowd_mt.step(0.05F, &parallel);
+    }
+    CHECK(crowd_mt.agent(m1)->params.position.x ==
+          doctest::Approx(crowd.agent(a1)->params.position.x).epsilon(1e-4));
+    CHECK(crowd_mt.agent(m2)->params.position.x ==
+          doctest::Approx(crowd.agent(a2)->params.position.x).epsilon(1e-4));
+}
+
+TEST_CASE("TiledNavMesh handles CCW-wound polygons and rejects non-finite vertices") {
+    TiledNavMesh nav(16.0F, 0.05F);
+    NavigationMesh ccw = make_grid_mesh(0.0F, 0.0F, 4, 4, 2.0F);
+    for (auto& poly : ccw.polygons) {
+        std::reverse(poly.begin(), poly.end());
+    }
+    const auto tile = nav.build_tile_from_mesh({0, 0, 0}, ccw);
+    REQUIRE(tile.ok());
+    REQUIRE(nav.add_tile(tile.value()).ok());
+
+    NavPathRequest req;
+    req.start = {1.0F, 0.0F, 1.0F};
+    req.goal = {7.0F, 0.0F, 7.0F};
+    const NavPathResult res = nav.find_path(req);
+    REQUIRE(res.found);
+    REQUIRE(res.points.size() >= 2U);
+    CHECK(res.points.front().x == doctest::Approx(1.0F).epsilon(0.1F));
+    CHECK(res.points.back().x == doctest::Approx(7.0F).epsilon(0.1F));
+
+    NavigationMesh bad = ccw;
+    bad.vertices[0].x = std::numeric_limits<float>::quiet_NaN();
+    CHECK_FALSE(nav.build_tile_from_mesh({1, 0, 0}, bad).ok());
 }
 
 }
