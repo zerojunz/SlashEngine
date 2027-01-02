@@ -14,6 +14,8 @@ add_library(slash_text
     src/editing.cpp
     src/font.cpp
     src/fonts.cpp
+    src/line_break.cpp
+    src/msdf_atlas.cpp
     ${_slash_default_font_cpp})
 add_library(slash::text ALIAS slash_text)
 

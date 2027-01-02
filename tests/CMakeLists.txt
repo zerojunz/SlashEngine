@@ -323,6 +323,7 @@ add_executable(slash_tests
     test_terrain_streaming_rvt.cpp
     test_test_run.cpp
     test_text.cpp
+    test_text_p1_05.cpp
     test_text_edit.cpp
     test_texture_forms.cpp
     test_texture_graph.cpp
