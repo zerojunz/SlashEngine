@@ -33,6 +33,7 @@ if(EMSCRIPTEN)
         test_mesh_blend.cpp
         test_subsurface.cpp
         test_taa.cpp
+    test_team_server_importer.cpp
         test_texture_graph_gpu.cpp
         test_upscaler.cpp
         test_visibility_buffer.cpp
@@ -304,6 +305,7 @@ add_executable(slash_tests
     test_style.cpp
     test_syntax_highlighter.cpp
     test_taa.cpp
+    test_team_server_importer.cpp
     test_temporal_upscaler.cpp
     test_test_run.cpp
     test_text.cpp
