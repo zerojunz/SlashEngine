@@ -3,6 +3,7 @@
 #include "slash/core/text.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -313,7 +314,9 @@ std::vector<BreakAction> uax14_break_opportunities(std::u32string_view text) {
 
         if (prev_raw == LbClass::SP || prev == LbClass::SP) {
             std::size_t before_sp = base_idx;
-            while (before_sp > 0U && cls[before_sp] == LbClass::SP) {
+            while (before_sp > 0U &&
+                   (cls[before_sp] == LbClass::SP || cls[before_sp] == LbClass::CM ||
+                    cls[before_sp] == LbClass::ZWJ)) {
                 --before_sp;
             }
             if (cls[before_sp] == LbClass::OP) {
