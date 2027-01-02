@@ -63,6 +63,7 @@ struct Settings {
 
 void install(world::World& world, const Settings& settings = {});
 void set_settings(world::World& world, const Settings& settings);
+void reset(world::World& world);
 
 struct QueryFilter {
     std::uint32_t collision_mask = 0xFFFFFFFFU;

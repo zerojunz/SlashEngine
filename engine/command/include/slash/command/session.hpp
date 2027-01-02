@@ -6,6 +6,7 @@
 #include "slash/core/result.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/world/component_registry.hpp"
+#include "slash/world/scene.hpp"
 #include "slash/world/tree2d.hpp"
 #include "slash/world/world.hpp"
 
@@ -180,6 +181,9 @@ public:
     Reply redo();
     [[nodiscard]] std::vector<std::string> undo_labels() const;
     [[nodiscard]] std::vector<std::string> redo_labels() const;
+    [[nodiscard]] std::size_t undo_delta_steps() const noexcept;
+    [[nodiscard]] std::size_t undo_full_snapshot_steps() const noexcept;
+    [[nodiscard]] std::size_t undo_touched_entities(std::size_t index) const noexcept;
     void clear_history();
     void set_aside_history();
     void bring_back_history();
@@ -231,6 +235,7 @@ private:
     struct Snapshot {
         std::string label;
         SavedWorld saved;
+        std::optional<world::WorldDelta> delta;
         std::vector<UndoCall> calls;
         bool restores_world = true;
         std::vector<UndoFile> files;
@@ -278,6 +283,7 @@ private:
     [[nodiscard]] Result<std::optional<std::string>> read_disk(std::string_view path) const;
     Reply replay(const Snapshot& step, bool undo);
     [[nodiscard]] json::Value scene_file_base(const std::string& scene) const;
+    void restore_delta(const world::WorldDelta& delta, bool reverse);
     void enter_scene(const WorldPlace& place, const json::Value& leaving, std::int64_t world_from,
                      const json::Value& leaving_file);
 

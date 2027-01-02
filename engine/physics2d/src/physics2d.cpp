@@ -356,6 +356,12 @@ void set_settings(world::World& world, const Settings& settings) {
     }
 }
 
+void reset(world::World& world) {
+    if (Space* space = find_space(world); space != nullptr) {
+        space->reset();
+    }
+}
+
 std::optional<RayHit> raycast(world::World& world, Vec2 from, Vec2 to, const QueryFilter& filter) {
     Space* space = synced(world);
     if (space == nullptr || from == to) {

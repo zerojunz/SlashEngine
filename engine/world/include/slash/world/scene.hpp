@@ -8,7 +8,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <entt/entity/fwd.hpp>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -58,6 +60,39 @@ struct PrefabReload {
                                       const json::Value& before, const json::Value& after,
                                       const PrefabLinks& before_links = {},
                                       const PrefabLinks& after_links = {});
+
+struct ComponentPatch {
+    std::optional<json::Value> before;
+    std::optional<json::Value> after;
+};
+
+struct EntityDelta {
+    bool existed_before = false;
+    bool existed_after = false;
+    std::optional<PrefabLink> prefab_before;
+    std::optional<PrefabLink> prefab_after;
+    std::map<std::string, ComponentPatch, std::less<>> components;
+};
+
+struct WorldDelta {
+    std::map<std::string, EntityDelta, std::less<>> entities;
+    std::string root_before;
+    std::string root_after;
+
+    [[nodiscard]] bool empty() const noexcept {
+        return entities.empty() && root_before == root_after;
+    }
+};
+
+[[nodiscard]] WorldDelta compute_world_delta(const ComponentRegistry& components,
+                                             const json::Value& before,
+                                             const PrefabLinks& before_links,
+                                             const json::Value& after,
+                                             const PrefabLinks& after_links);
+
+[[nodiscard]] Result<void> apply_world_delta(World& world, const WorldDelta& delta, bool reverse);
+
+[[nodiscard]] WorldDelta compose_world_deltas(const WorldDelta& first, const WorldDelta& second);
 
 [[nodiscard]] Result<std::string> format_scene(const ComponentRegistry& components,
                                                std::string_view text,
