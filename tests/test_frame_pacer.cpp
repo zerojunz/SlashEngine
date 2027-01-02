@@ -53,11 +53,22 @@ TEST_CASE("AsyncFramePacer virtual pacing, HDR metadata sanitization, and backpr
     CHECK(presented.size() == 2U);
 
     (void)pacer.submit_real_frame(2U, t0 + 2.0 * half_period_ns);
-    (void)pacer.submit_real_frame(3U, t0 + 4.0 * half_period_ns);
+    CHECK(pacer.stats().ema_frame_ms ==
+          doctest::Approx(2.0 * half_period_ns * 1.0e-6).epsilon(0.01));
+    (void)pacer.submit_real_frame(3U, t0 + 2.1 * half_period_ns);
     (void)pacer.submit_real_frame(4U, t0 + 6.0 * half_period_ns);
-    CHECK(pacer.stats().dropped_frames >= 2U);
+    CHECK(pacer.stats().dropped_frames == 2U);
     CHECK(pacer.stats().submitted_frames == 4U);
     CHECK(pacer.stats().presented_frames == 2U);
+    CHECK(pacer.stats().p99_frame_ms >= pacer.stats().ema_frame_ms);
+
+    const auto remaining = pacer.drain_due_virtual(t0 + 100.0 * half_period_ns);
+    REQUIRE(remaining.size() == 4U);
+    CHECK(remaining[0].frame_index == 3U);
+    CHECK(remaining[0].generated_subframe == 0U);
+    for (std::size_t i = 1U; i < remaining.size(); ++i) {
+        CHECK(remaining[i].target_present_ns > remaining[i - 1U].target_present_ns);
+    }
 
     HdrFrameGenMetadata bad_hdr;
     bad_hdr.max_luminance_nits = std::numeric_limits<float>::quiet_NaN();
@@ -67,8 +78,15 @@ TEST_CASE("AsyncFramePacer virtual pacing, HDR metadata sanitization, and backpr
     CHECK(clean.max_luminance_nits == doctest::Approx(1000.0));
     CHECK(clean.min_luminance_nits <= clean.max_luminance_nits);
     CHECK(clean.paper_white_nits >= 80.0F);
+
+    HdrFrameGenMetadata low_max;
+    low_max.max_luminance_nits = 80.0F;
+    low_max.paper_white_nits = std::numeric_limits<float>::quiet_NaN();
+    const HdrFrameGenMetadata clean_low = sanitize_hdr_metadata(low_max);
+    CHECK(clean_low.paper_white_nits <= clean_low.max_luminance_nits);
 }
 
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
 TEST_CASE("AsyncFramePacer background worker presents queued frames off main thread") {
     FramePacerConfig cfg;
     cfg.target_fps = 1000.0;
@@ -90,18 +108,22 @@ TEST_CASE("AsyncFramePacer background worker presents queued frames off main thr
     CHECK_FALSE(pacer.worker_running());
     CHECK(count.load(std::memory_order_relaxed) == 2);
 }
+#endif
 
 TEST_CASE("AdaptiveLatencyReducer records markers, computes sleep, and registers hooks") {
-    double fake_clock_ns = 1.0e9;
+    double fake_clock_ns = 0.0;
     AdaptiveLatencyReducer reducer(LowLatencyVendor::AmdAntiLag2, 120.0,
                                    [&]() { return fake_clock_ns; });
     CHECK(reducer.vendor() == LowLatencyVendor::AmdAntiLag2);
 
     reducer.sleep(1U);
-    CHECK(reducer.last_computed_sleep_ms() > 0.0);
+    const double initial_sleep = reducer.last_computed_sleep_ms();
+    CHECK(initial_sleep > 0.0);
     reducer.mark(LatencyMarker::SimulationStart, 1U);
-    fake_clock_ns += 3.0e6;
+    fake_clock_ns += 6.0e6;
     reducer.mark(LatencyMarker::SimulationEnd, 1U);
+    reducer.sleep(2U);
+    CHECK(reducer.last_computed_sleep_ms() < initial_sleep);
     fake_clock_ns += 1.0e6;
     reducer.mark(LatencyMarker::RenderSubmitStart, 1U);
     reducer.mark(LatencyMarker::RenderSubmitEnd, 1U);
@@ -110,9 +132,8 @@ TEST_CASE("AdaptiveLatencyReducer records markers, computes sleep, and registers
 
     const auto rec = reducer.last_record();
     REQUIRE(rec.has_value());
-    CHECK(rec->frame == 1U);
-    CHECK(rec->simulation_end_ns > rec->simulation_start_ns);
-    CHECK(reducer.history_size() == 1U);
+    CHECK(rec->frame == 2U);
+    CHECK(reducer.history_size() == 2U);
 
     clear_added_latency_reducers();
     REQUIRE(register_low_latency_hooks().ok());

@@ -76,7 +76,7 @@ class AsyncFramePacer {
 public:
     using PresentCallback = std::function<void(const PacedFrameTicket&)>;
 
-    explicit AsyncFramePacer(FramePacerConfig config = {});
+    explicit AsyncFramePacer(const FramePacerConfig& config = {});
     ~AsyncFramePacer();
 
     AsyncFramePacer(const AsyncFramePacer&) = delete;
@@ -105,20 +105,24 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     FramePacerConfig config_{};
-    PresentCallback present_cb_{};
-    std::deque<PacedFrameTicket> queue_{};
-    std::deque<double> recent_frame_ms_{};
-    double last_submit_ns_ = -1.0;
-    double last_present_ns_ = -1.0;
+    PresentCallback present_cb_;
+    std::deque<PacedFrameTicket> queue_;
+    std::deque<double> recent_frame_ms_;
+    std::vector<double> scratch_sorted_;
+    std::optional<double> last_submit_ns_;
+    std::optional<double> last_present_ns_;
+    std::optional<double> last_scheduled_present_ns_;
     double total_sleep_ms_ = 0.0;
     std::uint64_t sleep_samples_ = 0U;
     FramePacingStats stats_{};
-    std::atomic<bool> running_{false};
-    std::thread worker_{};
+    bool running_ = false;
+    std::atomic<bool> running_atomic_{false};
+    std::thread worker_;
 };
 
 struct LatencyFrameRecord {
     std::uint64_t frame = 0U;
+    bool has_simulation_start = false;
     double simulation_start_ns = 0.0;
     double simulation_end_ns = 0.0;
     double render_submit_start_ns = 0.0;
@@ -140,7 +144,7 @@ public:
     void mark(LatencyMarker marker, std::uint64_t frame) override;
 
     [[nodiscard]] LowLatencyVendor vendor() const noexcept { return vendor_; }
-    [[nodiscard]] double last_computed_sleep_ms() const noexcept;
+    [[nodiscard]] double last_computed_sleep_ms() const;
     [[nodiscard]] std::optional<LatencyFrameRecord> last_record() const;
     [[nodiscard]] std::size_t history_size() const;
 
@@ -149,9 +153,9 @@ private:
 
     LowLatencyVendor vendor_ = LowLatencyVendor::Software;
     double target_frame_ms_ = 1000.0 / 120.0;
-    ClockFn clock_ns_{};
+    ClockFn clock_ns_;
     mutable std::mutex mutex_;
-    std::deque<LatencyFrameRecord> history_{};
+    std::deque<LatencyFrameRecord> history_;
     double ema_sim_ms_ = 2.0;
     double last_sleep_ms_ = 0.0;
 };

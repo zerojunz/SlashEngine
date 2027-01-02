@@ -8,6 +8,12 @@
 namespace slash::render {
 namespace {
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+constexpr bool kHasThreads = false;
+#else
+constexpr bool kHasThreads = true;
+#endif
+
 constexpr std::size_t kMaxFrameSamples = 256U;
 constexpr std::size_t kMaxLatencyHistory = 128U;
 
@@ -25,12 +31,13 @@ constexpr std::size_t kMaxLatencyHistory = 128U;
 
 [[nodiscard]] float sanitize_nits(float v, float lo, float hi, float fallback) noexcept {
     if (!std::isfinite(v)) {
-        return fallback;
+        return std::clamp(fallback, lo, hi);
     }
     return std::clamp(v, lo, hi);
 }
 
-[[nodiscard]] FramePacerConfig sanitize_config(FramePacerConfig cfg) noexcept {
+[[nodiscard]] FramePacerConfig sanitize_config(const FramePacerConfig& in) noexcept {
+    FramePacerConfig cfg = in;
     cfg.target_fps = sanitize_fps(cfg.target_fps);
     cfg.max_queued_presents = std::clamp(cfg.max_queued_presents, 1U, 32U);
     cfg.generated_frames_per_real = std::clamp(cfg.generated_frames_per_real, 0U, 4U);
@@ -60,15 +67,13 @@ HdrFrameGenMetadata sanitize_hdr_metadata(const HdrFrameGenMetadata& meta) noexc
     HdrFrameGenMetadata out = meta;
     out.min_luminance_nits = sanitize_nits(out.min_luminance_nits, 0.0001F, 10.0F, 0.001F);
     out.max_luminance_nits = sanitize_nits(out.max_luminance_nits, 80.0F, 10000.0F, 1000.0F);
-    if (out.min_luminance_nits > out.max_luminance_nits) {
-        out.min_luminance_nits = 0.001F;
-    }
     out.paper_white_nits =
         sanitize_nits(out.paper_white_nits, 80.0F, out.max_luminance_nits, 200.0F);
     return out;
 }
 
-AsyncFramePacer::AsyncFramePacer(FramePacerConfig config) : config_(sanitize_config(config)) {}
+AsyncFramePacer::AsyncFramePacer(const FramePacerConfig& config)
+    : config_(sanitize_config(config)) {}
 
 AsyncFramePacer::~AsyncFramePacer() {
     stop_async_worker();
@@ -91,25 +96,37 @@ FramePacerConfig AsyncFramePacer::config() const {
 }
 
 void AsyncFramePacer::start_async_worker() {
-    bool expected = false;
-    if (!running_.compare_exchange_strong(expected, true)) {
+    if constexpr (!kHasThreads) {
         return;
     }
+    const std::scoped_lock lock(mutex_);
+    if (running_ || !config_.async_queue_enabled) {
+        return;
+    }
+    running_ = true;
+    running_atomic_.store(true, std::memory_order_release);
     worker_ = std::thread([this] { worker_loop(); });
 }
 
 void AsyncFramePacer::stop_async_worker() {
-    if (!running_.exchange(false)) {
-        return;
+    std::thread to_join;
+    {
+        const std::scoped_lock lock(mutex_);
+        if (!running_ && !worker_.joinable()) {
+            return;
+        }
+        running_ = false;
+        running_atomic_.store(false, std::memory_order_release);
+        to_join = std::move(worker_);
+        cv_.notify_all();
     }
-    cv_.notify_all();
-    if (worker_.joinable()) {
-        worker_.join();
+    if (to_join.joinable()) {
+        to_join.join();
     }
 }
 
 bool AsyncFramePacer::worker_running() const noexcept {
-    return running_.load(std::memory_order_acquire);
+    return running_atomic_.load(std::memory_order_acquire);
 }
 
 std::size_t AsyncFramePacer::submit_real_frame(std::uint64_t frame_index, double now_ns) {
@@ -118,13 +135,11 @@ std::size_t AsyncFramePacer::submit_real_frame(std::uint64_t frame_index, double
     {
         const std::scoped_lock lock(mutex_);
         const std::uint32_t total_subframes = 1U + config_.generated_frames_per_real;
-        const double real_period_ns =
-            (1.0e9 / config_.target_fps) * static_cast<double>(total_subframes);
-        const double subframe_step_ns = real_period_ns / static_cast<double>(total_subframes);
+        const double subframe_step_ns = 1.0e9 / config_.target_fps;
 
-        if (last_submit_ns_ >= 0.0 && base_ns >= last_submit_ns_) {
-            const double frame_ms = (base_ns - last_submit_ns_) * 1.0e-6;
-            if (stats_.submitted_frames == 0U) {
+        if (last_submit_ns_.has_value() && base_ns >= *last_submit_ns_) {
+            const double frame_ms = (base_ns - *last_submit_ns_) * 1.0e-6;
+            if (recent_frame_ms_.empty()) {
                 stats_.ema_frame_ms = frame_ms;
             } else {
                 stats_.ema_frame_ms = stats_.ema_frame_ms * 0.9 + frame_ms * 0.1;
@@ -133,33 +148,49 @@ std::size_t AsyncFramePacer::submit_real_frame(std::uint64_t frame_index, double
             if (recent_frame_ms_.size() > kMaxFrameSamples) {
                 recent_frame_ms_.pop_front();
             }
-            std::vector<double> sorted(recent_frame_ms_.begin(), recent_frame_ms_.end());
-            std::sort(sorted.begin(), sorted.end());
-            const auto idx = static_cast<std::size_t>(
-                std::floor(0.99 * static_cast<double>(sorted.size() - 1U)));
-            stats_.p99_frame_ms = sorted[idx];
+            scratch_sorted_.assign(recent_frame_ms_.begin(), recent_frame_ms_.end());
+            std::ranges::sort(scratch_sorted_);
+            const auto rank = static_cast<std::size_t>(
+                std::ceil(0.99 * static_cast<double>(scratch_sorted_.size())));
+            const std::size_t idx =
+                rank > 0U ? std::min(scratch_sorted_.size() - 1U, rank - 1U) : 0U;
+            stats_.p99_frame_ms = scratch_sorted_[idx];
         }
         last_submit_ns_ = base_ns;
         ++stats_.submitted_frames;
 
         const std::size_t max_q = static_cast<std::size_t>(config_.max_queued_presents) *
                                   static_cast<std::size_t>(total_subframes);
-        for (std::uint32_t sub = 0U; sub < total_subframes; ++sub) {
-            while (queue_.size() >= max_q && !queue_.empty()) {
+        while (queue_.size() + static_cast<std::size_t>(total_subframes) > max_q &&
+               !queue_.empty()) {
+            const std::uint64_t evict_frame = queue_.front().frame_index;
+            while (!queue_.empty() && queue_.front().frame_index == evict_frame) {
                 queue_.pop_front();
                 ++stats_.dropped_frames;
             }
+        }
+
+        double first_present_ns = base_ns;
+        if (last_scheduled_present_ns_.has_value()) {
+            const double earliest_next = *last_scheduled_present_ns_ + subframe_step_ns;
+            if (earliest_next > first_present_ns) {
+                first_present_ns = earliest_next;
+            }
+        }
+        for (std::uint32_t sub = 0U; sub < total_subframes; ++sub) {
             PacedFrameTicket ticket;
             ticket.frame_index = frame_index;
             ticket.generated_subframe = sub;
             ticket.total_subframes = total_subframes;
-            ticket.target_present_ns = base_ns + subframe_step_ns * static_cast<double>(sub);
+            ticket.target_present_ns =
+                first_present_ns + subframe_step_ns * static_cast<double>(sub);
             ticket.hdr = config_.hdr;
             queue_.push_back(ticket);
+            last_scheduled_present_ns_ = ticket.target_present_ns;
             ++enqueued;
         }
+        cv_.notify_one();
     }
-    cv_.notify_one();
     return enqueued;
 }
 
@@ -171,7 +202,7 @@ std::vector<PacedFrameTicket> AsyncFramePacer::drain_due_virtual(double now_ns) 
         const std::scoped_lock lock(mutex_);
         cb = present_cb_;
         while (!queue_.empty() && queue_.front().target_present_ns <= cur_ns + 1.0e-3) {
-            PacedFrameTicket ticket = queue_.front();
+            const PacedFrameTicket ticket = queue_.front();
             queue_.pop_front();
             record_presented_locked(ticket, cur_ns);
             ready.push_back(ticket);
@@ -199,8 +230,9 @@ void AsyncFramePacer::reset_stats() {
     const std::scoped_lock lock(mutex_);
     stats_ = {};
     recent_frame_ms_.clear();
-    last_submit_ns_ = -1.0;
-    last_present_ns_ = -1.0;
+    last_submit_ns_.reset();
+    last_present_ns_.reset();
+    last_scheduled_present_ns_.reset();
     total_sleep_ms_ = 0.0;
     sleep_samples_ = 0U;
 }
@@ -208,9 +240,9 @@ void AsyncFramePacer::reset_stats() {
 void AsyncFramePacer::record_presented_locked(const PacedFrameTicket& ticket, double actual_ns) {
     ++stats_.presented_frames;
     stats_.last_present_jitter_ms = std::fabs(actual_ns - ticket.target_present_ns) * 1.0e-6;
-    if (last_present_ns_ >= 0.0 && actual_ns >= last_present_ns_) {
+    if (last_present_ns_.has_value() && actual_ns >= *last_present_ns_) {
         const double sleep_ms =
-            std::max(0.0, (ticket.target_present_ns - last_present_ns_) * 1.0e-6);
+            std::max(0.0, (ticket.target_present_ns - *last_present_ns_) * 1.0e-6);
         total_sleep_ms_ += sleep_ms;
         ++sleep_samples_;
         stats_.avg_sleep_ms = total_sleep_ms_ / static_cast<double>(sleep_samples_);
@@ -219,16 +251,14 @@ void AsyncFramePacer::record_presented_locked(const PacedFrameTicket& ticket, do
 }
 
 void AsyncFramePacer::worker_loop() {
-    while (running_.load(std::memory_order_acquire)) {
+    for (;;) {
         PacedFrameTicket next{};
         PresentCallback cb;
         bool have_ticket = false;
         {
             std::unique_lock lock(mutex_);
-            cv_.wait(lock, [this] {
-                return !running_.load(std::memory_order_acquire) || !queue_.empty();
-            });
-            if (!running_.load(std::memory_order_acquire)) {
+            cv_.wait(lock, [this] { return !running_ || !queue_.empty(); });
+            if (!running_) {
                 break;
             }
             const double now_ns = monotonic_now_ns();
@@ -236,7 +266,7 @@ void AsyncFramePacer::worker_loop() {
             if (wait_ns > 50000.0) {
                 const auto wait_dur =
                     std::chrono::nanoseconds(static_cast<std::int64_t>(std::min(wait_ns, 5.0e7)));
-                cv_.wait_for(lock, wait_dur);
+                cv_.wait_for(lock, wait_dur, [this] { return !running_; });
                 continue;
             }
             next = queue_.front();
@@ -292,17 +322,21 @@ void AdaptiveLatencyReducer::mark(LatencyMarker marker, std::uint64_t frame) {
         if (history_.size() >= kMaxLatencyHistory) {
             history_.pop_front();
         }
-        history_.push_back(LatencyFrameRecord{.frame = frame});
+        LatencyFrameRecord fresh;
+        fresh.frame = frame;
+        history_.push_back(fresh);
         rec = &history_.back();
     }
     switch (marker) {
     case LatencyMarker::SimulationStart:
+        rec->has_simulation_start = true;
         rec->simulation_start_ns = t_ns;
         break;
     case LatencyMarker::SimulationEnd:
         rec->simulation_end_ns = t_ns;
-        if (rec->simulation_start_ns > 0.0 && t_ns >= rec->simulation_start_ns) {
-            const double sim_ms = (t_ns - rec->simulation_start_ns) * 1.0e-6;
+        if (rec->has_simulation_start && t_ns >= rec->simulation_start_ns) {
+            const double raw_sim_ms = (t_ns - rec->simulation_start_ns) * 1.0e-6;
+            const double sim_ms = std::clamp(raw_sim_ms, 0.0, target_frame_ms_ * 4.0);
             ema_sim_ms_ = ema_sim_ms_ * 0.8 + sim_ms * 0.2;
         }
         break;
@@ -324,7 +358,7 @@ void AdaptiveLatencyReducer::mark(LatencyMarker marker, std::uint64_t frame) {
     }
 }
 
-double AdaptiveLatencyReducer::last_computed_sleep_ms() const noexcept {
+double AdaptiveLatencyReducer::last_computed_sleep_ms() const {
     const std::scoped_lock lock(mutex_);
     return last_sleep_ms_;
 }
