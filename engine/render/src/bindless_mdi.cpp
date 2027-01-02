@@ -230,7 +230,7 @@ LogZClusterGrid::assign_point_lights(const std::vector<ClusterPointLight>& light
         const double lx = light.view_position.x;
         const double ly = light.view_position.y;
         const double lz = light.view_position.z;
-        const double rad = static_cast<double>(light.radius);
+        const auto rad = static_cast<double>(light.radius);
         const double z_min = lz - rad;
         const double z_max = lz + rad;
         if (!std::isfinite(z_min) || !std::isfinite(z_max) ||
