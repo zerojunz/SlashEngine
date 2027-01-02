@@ -107,6 +107,7 @@ add_executable(slash_tests
     test_virtual_geometry.cpp
     test_easing.cpp
     test_exporter.cpp
+    test_export_templates.cpp
     test_expression.cpp
     test_face_base.cpp
     test_face_data.cpp

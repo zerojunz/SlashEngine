@@ -12,8 +12,10 @@ struct ExportOptions {
     std::string project = ".";
     std::string output;
     std::string engine;
+    std::string template_dir;
     bool debug = false;
     bool test = false;
+    bool archive_symbols = false;
     std::string library;
 };
 

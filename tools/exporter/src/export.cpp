@@ -25,6 +25,9 @@
 #include "slash/exporter/plugins.hpp"
 #include "slash/exporter/presets.hpp"
 #include "slash/exporter/sdk.hpp"
+#include "slash/exporter/staging.hpp"
+#include "slash/exporter/symbols.hpp"
+#include "slash/exporter/template.hpp"
 #include "slash/exporter/toolchains.hpp"
 #include "slash/l10n/translation.hpp"
 #include "slash/library/library.hpp"
@@ -993,13 +996,19 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
                 std::string_view target, const Preset& preset, const std::string& library_dir,
                 Stripped& stripped, Failure& failure) {
     std::error_code error;
-    fs::remove_all(data, error);
+    const bool incremental = fs::is_regular_file(data / ".stage-manifest.json", error) && !error;
+    error.clear();
+    if (!incremental) {
+        fs::remove_all(data, error);
+        error.clear();
+    }
     fs::create_directories(data, error);
     if (error) {
         failure = {"stage", "could not create " + display(data) + ": " + error.message(), {}};
         return false;
     }
-    fs::copy_file(project_dir / runtime::kProjectFile, data / runtime::kProjectFile, error);
+    fs::copy_file(project_dir / runtime::kProjectFile, data / runtime::kProjectFile,
+                  fs::copy_options::overwrite_existing, error);
     if (error) {
         failure = {"stage", "could not copy project.json: " + error.message(), {}};
         return false;
@@ -1048,6 +1057,7 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
         world::CharacterFace face;
     };
     std::vector<StandardRecipe> standard_recipes;
+    std::vector<std::string> passthrough_files;
     auto it = fs::recursive_directory_iterator(project_dir, error);
     for (; !error && it != fs::recursive_directory_iterator(); it.increment(error)) {
         const fs::directory_entry& entry = *it;
@@ -1147,15 +1157,20 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
                 continue;
             }
         }
-        fs::copy_file(entry.path(), data / relative, fs::copy_options::overwrite_existing, error);
-        if (error) {
-            failure = {"stage", "could not copy " + file + ": " + error.message(), {}};
-            return false;
-        }
+        passthrough_files.push_back(file);
     }
     if (error) {
         failure = {"stage", "could not list the project folder: " + error.message(), {}};
         return false;
+    }
+    if (!passthrough_files.empty()) {
+        jobs::Pool stage_pool(4);
+        const auto staged =
+            stage_files_incremental(project_dir, data, passthrough_files, &stage_pool);
+        if (!staged) {
+            failure = {"stage", "could not stage project assets: " + staged.error().message, {}};
+            return false;
+        }
     }
     if (forms.made + forms.cached + forms.as_is > 0) {
         log::info("texture forms",
@@ -2218,6 +2233,119 @@ bool sign(const Preset& preset, const Signing& signing, const fs::path& package,
     return true;
 }
 
+std::optional<SymbolArchiveResult> archive_desktop_symbols(const fs::path& package,
+                                                           const fs::path& work,
+                                                           const std::string& platform,
+                                                           const std::string& binary, bool debug) {
+    fs::path native_binary;
+    if (platform == "macos") {
+        native_binary = package / (binary + ".app") / "Contents" / "MacOS" / binary;
+    } else if (platform == "windows") {
+        native_binary = package / (binary + ".exe");
+    } else if (platform == "linux") {
+        native_binary = package / binary;
+    }
+    std::error_code error;
+    if (native_binary.empty() || !fs::is_regular_file(native_binary, error) || error) {
+        return std::nullopt;
+    }
+    std::error_code clean_ec;
+    fs::remove_all(work / "symbols", clean_ec);
+    SymbolArchiveOptions sym_opts;
+    sym_opts.binary_path = native_binary;
+    sym_opts.symbols_root = work / "symbols";
+    sym_opts.target_platform = platform;
+    sym_opts.strip_binary = !debug;
+    sym_opts.run_external_tools = true;
+    const auto archived = archive_crash_symbols(sym_opts);
+    if (archived) {
+        return archived.value();
+    }
+    log::warn("could not archive crash symbols",
+              {{"binary", display(native_binary)}, {"error", archived.error().message}});
+    return std::nullopt;
+}
+
+void publish_archived_symbols(const fs::path& work, const fs::path& output,
+                              std::optional<SymbolArchiveResult>& archived_symbols) {
+    if (!archived_symbols.has_value()) {
+        return;
+    }
+    std::error_code sym_ec;
+    fs::remove_all(output / "symbols", sym_ec);
+    sym_ec.clear();
+    fs::copy(work / "symbols", output / "symbols",
+             fs::copy_options::recursive | fs::copy_options::copy_symlinks, sym_ec);
+    if (sym_ec) {
+        log::warn("could not copy archived crash symbols",
+                  {{"output", display(output / "symbols")}, {"error", sym_ec.message()}});
+        archived_symbols.reset();
+    }
+}
+
+void populate_archived_symbols_json(json::Value& out, const fs::path& work, const fs::path& output,
+                                    const std::optional<SymbolArchiveResult>& archived_symbols) {
+    if (!archived_symbols.has_value()) {
+        return;
+    }
+    std::error_code error;
+    const fs::path rel_sym =
+        fs::relative(archived_symbols->archived_symbol_path, work / "symbols", error);
+    error.clear();
+    const fs::path rel_man = fs::relative(archived_symbols->manifest_path, work / "symbols", error);
+    json::Value sym_json = json::Object{};
+    sym_json["kind"] = std::string(symbol_kind_name(archived_symbols->kind));
+    sym_json["path"] = display(output / "symbols" / rel_sym);
+    sym_json["manifest"] = display(output / "symbols" / rel_man);
+    sym_json["binary_sha256"] = archived_symbols->binary_sha256;
+    sym_json["symbol_sha256"] = archived_symbols->symbol_sha256;
+    sym_json["stripped"] = archived_symbols->stripped;
+    out["symbols"] = std::move(sym_json);
+}
+
+void run_export_self_test(ExportResult& result, const Preset& preset, const std::string& platform,
+                          const std::string& arch, const std::optional<AndroidTools>& android,
+                          bool build_android_apk, const detail::ApkInfo& apk_info,
+                          const detail::IosSigning& ios_signing, const std::string& ios_bundle_id,
+                          const fs::path& work, const fs::path& output, const fs::path& program,
+                          const fs::path& log_path, const fs::path& node_exe) {
+    std::error_code error;
+    json::Value test;
+    if (android && !build_android_apk) {
+        test["skipped"] = "Android App Bundles (.aab) cannot be installed directly with adb; "
+                          "export with \"format\": \"apk\" or \"both\" to test on a device";
+    } else if (android) {
+        test = detail::test_apk(*android, fs::absolute(program, error), apk_info.package,
+                                preset.android.abis, log_path);
+    } else if (platform == "ios" && ios_signing.device) {
+        test["skipped"] = "device builds don't run in the Simulator; export with "
+                          "\"destination\": \"simulator\" to test";
+    } else if (platform == "ios") {
+        test = detail::test_ios(fs::absolute(program, error), ios_bundle_id,
+                                fs::absolute(work, error), log_path);
+    } else if ((platform == "macos" && preset.macos.package != kMacosPackageApp) ||
+               (platform == "windows" && preset.windows.package != kWindowsPackageFolder) ||
+               (platform == "linux" && preset.linux_options.package != kLinuxPackageFolder)) {
+        test["skipped"] = "packaged installer outputs cannot be launched directly; export a "
+                          "folder or .app preset to test";
+    } else {
+        test = run_test(platform, arch, fs::absolute(output, error), fs::absolute(program, error),
+                        log_path, node_exe);
+    }
+    if (const json::Value* passed = test.find("passed"); passed != nullptr && !passed->as_bool()) {
+        result.ok = false;
+        const json::Value* message = test.find("message");
+        const json::Value* tail = test.find("tail");
+        log::error(
+            "export test failed",
+            {{"platform", platform},
+             {"message",
+              message != nullptr && message->is_string() ? message->as_string() : std::string()},
+             {"tail", tail != nullptr && tail->is_string() ? tail->as_string() : std::string()}});
+    }
+    result.json["test"] = std::move(test);
+}
+
 }
 
 std::optional<std::string> find_engine(const std::string& engine) {
@@ -2562,6 +2690,34 @@ ExportResult export_game(const ExportOptions& options) {
                                        "-DSLASH_GAME_ID=" + project.value().bundle_id(),
                                        "-DSLASH_GAME_VERSION=" + project.value().version,
                                        "-DSLASH_GAME_DATA=" + data.generic_string()};
+    if (!options.template_dir.empty()) {
+        std::error_code tpl_ec;
+        const fs::path abs_tpl = fs::absolute(options.template_dir, tpl_ec).lexically_normal();
+        if (tpl_ec || abs_tpl.empty()) {
+            log::warn(
+                "ignoring invalid prebuilt export template path; falling back to source build",
+                {{"dir", options.template_dir}, {"error", tpl_ec.message()}});
+        } else if (const auto validated = validate_export_template(abs_tpl); validated) {
+            const std::string expected_triple = platform + "-" + arch;
+            const bool triple_ok = validated.value().target_triple == expected_triple ||
+                                   validated.value().target_triple == platform;
+            const bool config_ok = validated.value().config == config;
+            if (triple_ok && config_ok) {
+                configure.push_back("-DSLASH_PREBUILT_TEMPLATE_DIR=" + abs_tpl.generic_string());
+            } else {
+                log::warn("ignoring incompatible prebuilt export template; falling back to source "
+                          "build",
+                          {{"dir", options.template_dir},
+                           {"template_triple", validated.value().target_triple},
+                           {"expected_triple", expected_triple},
+                           {"template_config", validated.value().config},
+                           {"expected_config", config}});
+            }
+        } else {
+            log::warn("ignoring invalid prebuilt export template; falling back to source build",
+                      {{"dir", options.template_dir}, {"error", validated.error().message}});
+        }
+    }
     std::string sources;
     for (const std::string& source : project.value().gameplay_sources) {
         if (!sources.empty()) {
@@ -2820,6 +2976,7 @@ ExportResult export_game(const ExportOptions& options) {
     const std::string binary = project.value().binary_name();
     const fs::path package = work / "package";
     json::Value signed_with;
+    std::optional<SymbolArchiveResult> archived_symbols;
     fs::remove_all(package, error);
     if (android) {
         const fs::path tree = work / "android";
@@ -3023,6 +3180,9 @@ ExportResult export_game(const ExportOptions& options) {
         if (!built) {
             return fail(failure, log_path);
         }
+        if (options.archive_symbols) {
+            archived_symbols = archive_desktop_symbols(package, work, platform, binary, debug);
+        }
         if (platform == "macos" && !sdk_entitlements.as_object().empty()) {
             const fs::path merged = fs::absolute(work / "sdk-entitlements.plist", error);
             if (!merge_entitlements(signing.entitlements, sdk_entitlements, false, merged,
@@ -3040,6 +3200,7 @@ ExportResult export_game(const ExportOptions& options) {
     if (!publish(package, output, work / "output.json", failure)) {
         return fail(failure, log_path);
     }
+    publish_archived_symbols(work, output, archived_symbols);
 
     fs::path executable;
     fs::path program;
@@ -3092,6 +3253,7 @@ ExportResult export_game(const ExportOptions& options) {
     out["executable"] = display(executable);
     out["bytes"] = folder_bytes(output);
     out["log"] = display(log_path);
+    populate_archived_symbols_json(out, work, output, archived_symbols);
     if (preset.dedicated_server) {
         json::Value& server = out["dedicated_server"];
         server["stripped_files"] = stripped.files;
@@ -3157,42 +3319,9 @@ ExportResult export_game(const ExportOptions& options) {
         }
     }
     if (options.test) {
-        json::Value test;
-        if (android && !build_android_apk) {
-            test["skipped"] = "Android App Bundles (.aab) cannot be installed directly with adb; "
-                              "export with \"format\": \"apk\" or \"both\" to test on a device";
-        } else if (android) {
-            test = detail::test_apk(*android, fs::absolute(program, error), apk_info.package,
-                                    preset.android.abis, log_path);
-        } else if (platform == "ios" && ios_signing.device) {
-            test["skipped"] = "device builds don't run in the Simulator; export with "
-                              "\"destination\": \"simulator\" to test";
-        } else if (platform == "ios") {
-            test = detail::test_ios(fs::absolute(program, error), ios_bundle_id,
-                                    fs::absolute(work, error), log_path);
-        } else if ((platform == "macos" && preset.macos.package != kMacosPackageApp) ||
-                   (platform == "windows" && preset.windows.package != kWindowsPackageFolder) ||
-                   (platform == "linux" && preset.linux_options.package != kLinuxPackageFolder)) {
-            test["skipped"] = "packaged installer outputs cannot be launched directly; export a "
-                              "folder or .app preset to test";
-        } else {
-            test = run_test(platform, arch, fs::absolute(output, error),
-                            fs::absolute(program, error), log_path, cross.node);
-        }
-        if (const json::Value* passed = test.find("passed");
-            passed != nullptr && !passed->as_bool()) {
-            result.ok = false;
-            const json::Value* message = test.find("message");
-            const json::Value* tail = test.find("tail");
-            log::error(
-                "export test failed",
-                {{"platform", platform},
-                 {"message", message != nullptr && message->is_string() ? message->as_string()
-                                                                        : std::string()},
-                 {"tail",
-                  tail != nullptr && tail->is_string() ? tail->as_string() : std::string()}});
-        }
-        out["test"] = std::move(test);
+        run_export_self_test(result, preset, platform, arch, android, build_android_apk, apk_info,
+                             ios_signing, ios_bundle_id, work, output, program, log_path,
+                             cross.node);
     }
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
     out["seconds"] = static_cast<double>(static_cast<std::int64_t>(elapsed.count() * 10.0)) / 10.0;
