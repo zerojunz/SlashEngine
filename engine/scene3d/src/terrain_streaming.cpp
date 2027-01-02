@@ -508,10 +508,15 @@ TerrainSplineResult TerrainTileGrid::carve_spline(const TerrainSplineStroke& str
                     static_cast<std::size_t>(gz) * static_cast<std::size_t>(t.resolution) +
                     static_cast<std::size_t>(gx);
                 const float cur_h = t.heights[idx];
-                const float target_h =
-                    stroke.carve_river ? std::min(cur_h, best_y + stroke.depth_offset)
-                                       : (stroke.flatten_to_spline ? (best_y + stroke.depth_offset)
-                                                                   : (cur_h + stroke.depth_offset));
+                const float target_h = [&]() noexcept {
+                    if (stroke.carve_river) {
+                        return std::min(cur_h, best_y + stroke.depth_offset);
+                    }
+                    if (stroke.flatten_to_spline) {
+                        return best_y + stroke.depth_offset;
+                    }
+                    return cur_h + stroke.depth_offset;
+                }();
                 t.heights[idx] = cur_h + (target_h - cur_h) * alpha;
                 mark_dirty_sample(t, gx, gz);
                 tile_changed = true;
