@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <numbers>
 #include <utility>
 
@@ -10,22 +9,32 @@ namespace slash::npc {
 namespace {
 
 constexpr float kEpsilon = 1.0e-5F;
-constexpr float kTwoPi = 2.0F * std::numbers::pi_v<float>;
+constexpr float kPi = std::numbers::pi_v<float>;
+constexpr float kTwoPi = 2.0F * kPi;
+
+[[nodiscard]] float finite_or(float v, float fallback) noexcept {
+    return std::isfinite(v) ? v : fallback;
+}
 
 [[nodiscard]] float dist_3d(Vec3 a, Vec3 b) noexcept {
-    const float dx = a.x - b.x;
-    const float dy = a.y - b.y;
-    const float dz = a.z - b.z;
-    return std::sqrt(dx * dx + dy * dy + dz * dz);
+    const double dx = static_cast<double>(a.x) - static_cast<double>(b.x);
+    const double dy = static_cast<double>(a.y) - static_cast<double>(b.y);
+    const double dz = static_cast<double>(a.z) - static_cast<double>(b.z);
+    return static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz));
 }
 
 [[nodiscard]] Vec3 normalize_safe(Vec3 v, Vec3 fallback) noexcept {
-    const float len2 = v.x * v.x + v.y * v.y + v.z * v.z;
-    if (!std::isfinite(len2) || len2 <= kEpsilon * kEpsilon) {
+    const double vx = static_cast<double>(v.x);
+    const double vy = static_cast<double>(v.y);
+    const double vz = static_cast<double>(v.z);
+    const double len2 = vx * vx + vy * vy + vz * vz;
+    if (!std::isfinite(len2) ||
+        len2 <= static_cast<double>(kEpsilon) * static_cast<double>(kEpsilon)) {
         return fallback;
     }
-    const float inv = 1.0F / std::sqrt(len2);
-    return {v.x * inv, v.y * inv, v.z * inv};
+    const double inv = 1.0 / std::sqrt(len2);
+    return {static_cast<real_t>(vx * inv), static_cast<real_t>(vy * inv),
+            static_cast<real_t>(vz * inv)};
 }
 
 }
@@ -35,7 +44,12 @@ void Blackboard::set(std::string key, BlackboardValue value) {
 }
 
 bool Blackboard::erase(std::string_view key) {
-    return entries_.erase(std::string(key)) > 0U;
+    const auto it = entries_.find(key);
+    if (it == entries_.end()) {
+        return false;
+    }
+    entries_.erase(it);
+    return true;
 }
 
 void Blackboard::clear() noexcept {
@@ -43,11 +57,11 @@ void Blackboard::clear() noexcept {
 }
 
 bool Blackboard::has(std::string_view key) const noexcept {
-    return entries_.contains(std::string(key));
+    return entries_.find(key) != entries_.end();
 }
 
 const BlackboardValue* Blackboard::find(std::string_view key) const noexcept {
-    const auto it = entries_.find(std::string(key));
+    const auto it = entries_.find(key);
     return it != entries_.end() ? &it->second : nullptr;
 }
 
@@ -103,8 +117,14 @@ BtStatus BtConditionNode::tick(BtContext& ctx) {
     return (fn_ && fn_(ctx)) ? BtStatus::Success : BtStatus::Failure;
 }
 
-BtSequenceNode::BtSequenceNode(std::vector<std::unique_ptr<BtNode>> children)
-    : children_(std::move(children)) {}
+BtSequenceNode::BtSequenceNode(std::vector<std::unique_ptr<BtNode>> children) {
+    children_.reserve(children.size());
+    for (auto& child : children) {
+        if (child != nullptr) {
+            children_.push_back(std::move(child));
+        }
+    }
+}
 
 void BtSequenceNode::add_child(std::unique_ptr<BtNode> child) {
     if (child != nullptr) {
@@ -135,8 +155,14 @@ void BtSequenceNode::reset() noexcept {
     }
 }
 
-BtSelectorNode::BtSelectorNode(std::vector<std::unique_ptr<BtNode>> children)
-    : children_(std::move(children)) {}
+BtSelectorNode::BtSelectorNode(std::vector<std::unique_ptr<BtNode>> children) {
+    children_.reserve(children.size());
+    for (auto& child : children) {
+        if (child != nullptr) {
+            children_.push_back(std::move(child));
+        }
+    }
+}
 
 void BtSelectorNode::add_child(std::unique_ptr<BtNode> child) {
     if (child != nullptr) {
@@ -169,8 +195,14 @@ void BtSelectorNode::reset() noexcept {
 
 BtParallelNode::BtParallelNode(ParallelPolicy success_policy, ParallelPolicy failure_policy,
                                std::vector<std::unique_ptr<BtNode>> children)
-    : success_policy_(success_policy), failure_policy_(failure_policy),
-      children_(std::move(children)) {}
+    : success_policy_(success_policy), failure_policy_(failure_policy) {
+    children_.reserve(children.size());
+    for (auto& child : children) {
+        if (child != nullptr) {
+            children_.push_back(std::move(child));
+        }
+    }
+}
 
 void BtParallelNode::add_child(std::unique_ptr<BtNode> child) {
     if (child != nullptr) {
@@ -300,30 +332,40 @@ std::optional<UtilityChoice> UtilitySelector::select(const Blackboard& blackboar
         if (action.considerations.empty()) {
             continue;
         }
-        float product = 1.0F;
-        float weight_sum = 0.0F;
+        double weighted_sum = 0.0;
+        double weight_sum = 0.0;
+        double product = 1.0;
+        std::size_t active_count = 0U;
         for (const UtilityConsideration& c : action.considerations) {
-            if (!c.score_fn) {
+            if (!c.score_fn || !std::isfinite(c.weight) || c.weight <= 0.0F) {
                 continue;
             }
             const float raw = c.score_fn(blackboard);
-            const float clamped = std::isfinite(raw) ? std::clamp(raw, 0.0F, 1.0F) : 0.0F;
-            const float w = (std::isfinite(c.weight) && c.weight > 0.0F) ? c.weight : 1.0F;
-            product *= clamped;
+            const double clamped =
+                std::isfinite(raw) ? static_cast<double>(std::clamp(raw, 0.0F, 1.0F)) : 0.0;
+            const double w = static_cast<double>(c.weight);
+            weighted_sum += clamped * w;
             weight_sum += w;
+            product *= clamped;
+            ++active_count;
         }
-        if (weight_sum <= 0.0F) {
+        if (active_count == 0U || weight_sum <= 0.0) {
             continue;
         }
-        const float mod = 1.0F - (1.0F / static_cast<float>(action.considerations.size()));
-        const float compensated = product + ((1.0F - product) * mod * product);
-        float final_score =
-            compensated * (weight_sum / static_cast<float>(action.considerations.size()));
-        if (!current_action.empty() && action.name == current_action &&
-            std::isfinite(action.inertia_bonus)) {
-            final_score += action.inertia_bonus;
+        const double mod = 1.0 - (1.0 / static_cast<double>(active_count));
+        const double compensated = product + ((1.0 - product) * mod * product);
+        const double mean_weighted = weighted_sum / weight_sum;
+        double final_score_d = 0.5 * (compensated + mean_weighted);
+        const bool is_current = !current_action.empty() && action.name == current_action;
+        if (is_current && std::isfinite(action.inertia_bonus)) {
+            final_score_d += static_cast<double>(action.inertia_bonus);
         }
-        if (!best.has_value() || final_score > best->score) {
+        if (!std::isfinite(final_score_d)) {
+            continue;
+        }
+        const auto final_score = static_cast<float>(final_score_d);
+        if (!best.has_value() || final_score > best->score ||
+            (final_score == best->score && is_current)) {
             best = UtilityChoice{.action_name = action.name, .score = final_score};
         }
     }
@@ -334,7 +376,7 @@ bool StateTree::add_state(StateNode node) {
     if (node.name.empty() || states_.contains(node.name)) {
         return false;
     }
-    std::sort(
+    std::stable_sort(
         node.transitions.begin(), node.transitions.end(),
         [](const StateTransition& a, const StateTransition& b) { return a.priority > b.priority; });
     const std::string key = node.name;
@@ -343,7 +385,7 @@ bool StateTree::add_state(StateNode node) {
 }
 
 bool StateTree::set_initial_state(std::string_view name, Blackboard& blackboard) {
-    const auto it = states_.find(std::string(name));
+    const auto it = states_.find(name);
     if (it == states_.end()) {
         return false;
     }
@@ -416,8 +458,10 @@ void PerceptionSystem::report_sound(std::uint32_t source_id, const Vec3& positio
             continue;
         }
         const float d = dist_3d(agent.position, position);
-        const float effective_range = std::max(agent.hearing_range, 0.0F) * loud;
-        if (d > effective_range || effective_range <= kEpsilon) {
+        const float hearing = std::max(0.0F, finite_or(agent.hearing_range, 0.0F));
+        const float effective_range = hearing * loud;
+        if (!std::isfinite(d) || !std::isfinite(effective_range) || d > effective_range ||
+            effective_range <= kEpsilon) {
             continue;
         }
         const float strength = std::clamp(1.0F - (d / effective_range), 0.1F, 1.0F);
@@ -472,8 +516,9 @@ void PerceptionSystem::update(float dt_seconds, const LineOfSightFn& los_check) 
 
     for (auto& [aid, list] : memories_) {
         const auto ait = agents_.find(aid);
-        const float max_age =
-            ait != agents_.end() ? std::max(ait->second.memory_duration_sec, 0.1F) : 8.0F;
+        const float max_age = ait != agents_.end()
+                                  ? std::max(0.1F, finite_or(ait->second.memory_duration_sec, 8.0F))
+                                  : 8.0F;
         for (PerceptionMemory& m : list) {
             m.currently_sensed = false;
             m.age_sec += dt;
@@ -483,9 +528,11 @@ void PerceptionSystem::update(float dt_seconds, const LineOfSightFn& los_check) 
 
     for (const auto& [aid, perceiver] : agents_) {
         const Vec3 fwd = normalize_safe(perceiver.forward, {0.0F, 0.0F, -1.0F});
-        const Vec2 cos_sin_fov = slash::cos_sin(perceiver.sight_half_fov_rad);
+        const float half_fov =
+            std::clamp(finite_or(perceiver.sight_half_fov_rad, 1.04719755F), 0.0F, kPi);
+        const Vec2f cos_sin_fov = slash::cos_sin(half_fov);
         const float cos_half_fov = cos_sin_fov.x;
-        const float range = std::max(perceiver.sight_range, 0.0F);
+        const float range = std::max(0.0F, finite_or(perceiver.sight_range, 0.0F));
         if (range <= kEpsilon) {
             continue;
         }
@@ -495,14 +542,17 @@ void PerceptionSystem::update(float dt_seconds, const LineOfSightFn& los_check) 
                 continue;
             }
             const float d = dist_3d(perceiver.position, target.position);
-            if (d > range) {
+            if (!std::isfinite(d) || d > range) {
                 continue;
             }
             const Vec3 to_t = normalize_safe({target.position.x - perceiver.position.x,
                                               target.position.y - perceiver.position.y,
                                               target.position.z - perceiver.position.z},
                                              fwd);
-            const float cos_angle = fwd.x * to_t.x + fwd.y * to_t.y + fwd.z * to_t.z;
+            const auto cos_angle =
+                static_cast<float>(static_cast<double>(fwd.x) * static_cast<double>(to_t.x) +
+                                   static_cast<double>(fwd.y) * static_cast<double>(to_t.y) +
+                                   static_cast<double>(fwd.z) * static_cast<double>(to_t.z));
             if (d > kEpsilon && cos_angle < cos_half_fov) {
                 continue;
             }
@@ -564,8 +614,12 @@ std::vector<Vec3> EnvironmentQuery::generate_grid(const Vec3& center, float half
         step <= 1.0e-3F) {
         return out;
     }
-    const int steps = std::min(static_cast<int>(std::floor(half_extent / step)), 64);
-    out.reserve(static_cast<std::size_t>((2 * steps + 1) * (2 * steps + 1)));
+    const float raw_steps = std::floor(half_extent / step);
+    const int steps = (!std::isfinite(raw_steps) || raw_steps >= 64.0F)
+                          ? 64
+                          : std::max(0, static_cast<int>(raw_steps));
+    const auto side = static_cast<std::size_t>(2 * steps + 1);
+    out.reserve(side * side);
     for (int iz = -steps; iz <= steps; ++iz) {
         for (int ix = -steps; ix <= steps; ++ix) {
             out.push_back({center.x + static_cast<float>(ix) * step, center.y,
@@ -585,7 +639,7 @@ std::vector<Vec3> EnvironmentQuery::generate_ring(const Vec3& center, float radi
     out.reserve(count);
     for (std::size_t i = 0U; i < count; ++i) {
         const float angle = (kTwoPi * static_cast<float>(i)) / static_cast<float>(count);
-        const Vec2 cs = slash::cos_sin(angle);
+        const Vec2f cs = slash::cos_sin(angle);
         out.push_back({center.x + cs.x * radius, center.y, center.z + cs.y * radius});
     }
     return out;
@@ -615,7 +669,12 @@ std::vector<EqCandidate> EnvironmentQuery::evaluate(const std::vector<Vec3>& poi
                 break;
             }
             const float w = std::isfinite(rule.weight) ? rule.weight : 1.0F;
-            c.score += val * w;
+            const float next = c.score + val * w;
+            if (!std::isfinite(next)) {
+                c.filtered_out = true;
+                break;
+            }
+            c.score = next;
         }
         candidates.push_back(c);
     }

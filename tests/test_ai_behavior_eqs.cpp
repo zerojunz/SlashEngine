@@ -82,15 +82,21 @@ TEST_CASE(
     CHECK(choice->action_name == "heal");
 
     StateTree sm;
-    REQUIRE(sm.add_state(
-        {.name = "combat",
-         .transitions = {
-             {.target_state = "retreat",
-              .condition = [](const Blackboard& b) { return b.get_float("health") < 0.25F; },
-              .priority = 10}}}));
-    REQUIRE(sm.add_state({.name = "chase", .parent = "combat"}));
-    REQUIRE(sm.add_state(
-        {.name = "retreat", .on_enter = [](Blackboard& b) { b.set("entered_retreat", true); }}));
+    StateNode combat;
+    combat.name = "combat";
+    combat.transitions = {
+        {.target_state = "retreat",
+         .condition = [](const Blackboard& b) { return b.get_float("health") < 0.25F; },
+         .priority = 10}};
+    StateNode chase;
+    chase.name = "chase";
+    chase.parent = "combat";
+    StateNode retreat;
+    retreat.name = "retreat";
+    retreat.on_enter = [](Blackboard& b) { b.set("entered_retreat", true); };
+    REQUIRE(sm.add_state(std::move(combat)));
+    REQUIRE(sm.add_state(std::move(chase)));
+    REQUIRE(sm.add_state(std::move(retreat)));
 
     REQUIRE(sm.set_initial_state("chase", bb));
     CHECK(sm.active_state() == "chase");
@@ -102,16 +108,23 @@ TEST_CASE(
 TEST_CASE("PerceptionSystem tracks sight, LOS, hearing, damage, and memory decay; EQS ranks "
           "tactical cover") {
     PerceptionSystem perception;
-    perception.upsert_agent({.id = 1U,
-                             .position = {0.0F, 0.0F, 0.0F},
-                             .forward = {0.0F, 0.0F, -1.0F},
-                             .sight_range = 20.0F,
-                             .sight_half_fov_rad = 1.0F,
-                             .hearing_range = 15.0F,
-                             .memory_duration_sec = 2.0F,
-                             .team = 1U});
-    perception.upsert_agent(
-        {.id = 2U, .position = {0.0F, 0.0F, -10.0F}, .forward = {0.0F, 0.0F, 1.0F}, .team = 2U});
+    PerceptionAgent guard;
+    guard.id = 1U;
+    guard.position = {0.0F, 0.0F, 0.0F};
+    guard.forward = {0.0F, 0.0F, -1.0F};
+    guard.sight_range = 20.0F;
+    guard.sight_half_fov_rad = 1.0F;
+    guard.hearing_range = 15.0F;
+    guard.memory_duration_sec = 2.0F;
+    guard.team = 1U;
+    perception.upsert_agent(guard);
+
+    PerceptionAgent enemy;
+    enemy.id = 2U;
+    enemy.position = {0.0F, 0.0F, -10.0F};
+    enemy.forward = {0.0F, 0.0F, 1.0F};
+    enemy.team = 2U;
+    perception.upsert_agent(enemy);
 
     perception.update(0.1F, [](const Vec3&, const Vec3&) { return false; });
     CHECK(perception.memories_for(1U).empty());
@@ -131,14 +144,21 @@ TEST_CASE("PerceptionSystem tracks sight, LOS, hearing, damage, and memory decay
     REQUIRE(heard.has_value());
     CHECK(heard->kind == StimulusKind::Hearing);
 
+    perception.report_damage(1U, 2U, {0.0F, 0.0F, -5.0F}, 1.5F);
+    const auto dmg = perception.strongest_threat(1U);
+    REQUIRE(dmg.has_value());
+    CHECK(dmg->kind == StimulusKind::Damage);
+
     EnvironmentQuery eqs;
     const Vec3 threat_pos{0.0F, 0.0F, -10.0F};
     eqs.add_rule({.name = "avoid_close",
                   .evaluate =
                       [&](const Vec3& p) {
-                          const float dx = p.x - threat_pos.x;
-                          const float dz = p.z - threat_pos.z;
-                          const float d = std::sqrt(dx * dx + dz * dz);
+                          const double dx =
+                              static_cast<double>(p.x) - static_cast<double>(threat_pos.x);
+                          const double dz =
+                              static_cast<double>(p.z) - static_cast<double>(threat_pos.z);
+                          const auto d = static_cast<float>(std::sqrt(dx * dx + dz * dz));
                           return d > 12.0F ? d : 0.0F;
                       },
                   .weight = 1.0F,
@@ -150,6 +170,18 @@ TEST_CASE("PerceptionSystem tracks sight, LOS, hearing, damage, and memory decay
     REQUIRE(!ranked.empty());
     CHECK_FALSE(ranked.front().filtered_out);
     CHECK(ranked.front().position.z > 0.0F);
+
+    const std::vector<Vec3> huge_grid =
+        EnvironmentQuery::generate_grid({0.0F, 0.0F, 0.0F}, 1.0e30F, 0.002F);
+    CHECK(huge_grid.size() == 129U * 129U);
+
+    std::vector<std::unique_ptr<BtNode>> seq_children;
+    seq_children.push_back(nullptr);
+    seq_children.push_back(std::make_unique<BtInverterNode>(
+        std::make_unique<BtConditionNode>([](const BtContext&) { return false; })));
+    BehaviorTree bt(std::make_unique<BtSequenceNode>(std::move(seq_children)));
+    Blackboard edge_bb;
+    CHECK(bt.tick(edge_bb, 0.016F) == BtStatus::Success);
 }
 
 }

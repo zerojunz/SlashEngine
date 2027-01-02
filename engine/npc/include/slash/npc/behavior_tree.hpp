@@ -1,7 +1,6 @@
 #pragma once
 
 #include "slash/core/math.hpp"
-#include "slash/core/result.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -37,7 +36,18 @@ public:
     [[nodiscard]] std::size_t size() const noexcept { return entries_.size(); }
 
 private:
-    std::unordered_map<std::string, BlackboardValue> entries_;
+    struct TransparentStringHash {
+        using is_transparent = void;
+        [[nodiscard]] std::size_t operator()(std::string_view sv) const noexcept {
+            return std::hash<std::string_view>{}(sv);
+        }
+        [[nodiscard]] std::size_t operator()(const std::string& s) const noexcept {
+            return std::hash<std::string_view>{}(s);
+        }
+    };
+
+    std::unordered_map<std::string, BlackboardValue, TransparentStringHash, std::equal_to<>>
+        entries_;
 };
 
 enum class BtStatus : std::uint8_t { Running, Success, Failure };
@@ -201,7 +211,17 @@ public:
     [[nodiscard]] std::string_view active_state() const noexcept { return active_state_; }
 
 private:
-    std::unordered_map<std::string, StateNode> states_;
+    struct TransparentStringHash {
+        using is_transparent = void;
+        [[nodiscard]] std::size_t operator()(std::string_view sv) const noexcept {
+            return std::hash<std::string_view>{}(sv);
+        }
+        [[nodiscard]] std::size_t operator()(const std::string& s) const noexcept {
+            return std::hash<std::string_view>{}(s);
+        }
+    };
+
+    std::unordered_map<std::string, StateNode, TransparentStringHash, std::equal_to<>> states_;
     std::string active_state_;
 };
 
