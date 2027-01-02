@@ -2159,13 +2159,27 @@ void Session::restore_delta(const world::WorldDelta& delta, bool reverse) {
         }
         return false;
     };
-    const bool reset_2d = touches_any({"RigidBody2D", "StaticBody2D", "CharacterBody2D",
-                                       "Collider2D", "Zone2D", "Joint2D", "Destructible2D",
-                                       "Ragdoll2D", "Cloth2D", "Fluid2D", "Water2D", "Vehicle2D"});
-    const bool reset_3d =
-        touches_any({"RigidBody3D", "StaticBody3D", "CharacterBody3D", "Collider3D", "Zone3D",
-                     "Joint3D", "Destructible3D", "Ragdoll3D", "Cloth3D", "SoftBody3D", "Fluid3D",
-                     "Water3D", "Vehicle3D"});
+    const bool reset_2d = touches_any({
+        "RigidBody2D",       "StaticBody2D", "MovingBody2D",   "CharacterMover2D", "Collider2D",
+        "PolygonCollider2D", "Zone2D",       "PinJoint2D",     "SpringJoint2D",    "TrackJoint2D",
+        "TileLayer2D",       "Foliage2D",    "Destructible2D", "FracturePiece2D",  "Ragdoll2D",
+        "Cloth2D",           "Hair2D",       "Fluid2D",        "Water2D",          "Vehicle2D",
+        "PhysicsField2D",    "WindSource2D",
+    });
+    const bool reset_3d = touches_any({
+        "RigidBody3D",     "StaticBody3D",     "MovingBody3D",     "CharacterMover3D",
+        "Collider3D",      "Zone3D",           "PinJoint3D",       "HingeJoint3D",
+        "SlideJoint3D",    "ConeJoint3D",      "SixAxisJoint3D",   "WheeledBody3D",
+        "Wheel3D",         "BoneSimulation3D", "SimulatedBone3D",  "Ragdoll3D",
+        "SoftBody3D",      "Cloth3D",          "Hair3D",           "Destructible3D",
+        "FracturePiece3D", "Fluid3D",          "Water3D",          "Vehicle3D",
+        "PhysicsField3D",  "WindSource3D",     "Terrain3D",        "BlockMap3D",
+        "Foliage3D",       "SolidGroup3D",     "SolidBox3D",       "SolidSphere3D",
+        "SolidCylinder3D", "SolidTorus3D",     "SolidExtrusion3D", "SolidMesh3D",
+        "Spline3D",        "Surface3D",        "Model3D",          "BoxGeometry",
+        "SphereGeometry",  "CylinderGeometry", "CapsuleGeometry",  "PlaneGeometry",
+        "QuadGeometry",    "PrismGeometry",    "TorusGeometry",
+    });
 
     muted_events_ = true;
     const auto applied = world::apply_world_delta(world_, delta, reverse);

@@ -405,6 +405,12 @@ TEST_CASE("compose_world_deltas handles destroy-recreate, modify-destroy, root c
     REQUIRE(world::apply_world_delta(w, d02, true).ok());
     CHECK(world::save_scene(w) == s0);
     CHECK(w.scene_root() == "a");
+    REQUIRE(world::apply_world_delta(w, d01, false).ok());
+    CHECK(world::save_scene(w) == s1);
+    CHECK(w.scene_root().empty());
+    REQUIRE(world::apply_world_delta(w, d01, true).ok());
+    CHECK(world::save_scene(w) == s0);
+    CHECK(w.scene_root() == "a");
     REQUIRE(world::apply_world_delta(w, d02, false).ok());
     CHECK(world::save_scene(w) == s2);
     CHECK(w.scene_root() == "a");
@@ -412,4 +418,18 @@ TEST_CASE("compose_world_deltas handles destroy-recreate, modify-destroy, root c
     const world::WorldDelta d20 = world::compute_world_delta(components, s2, l2, s0, l0);
     const world::WorldDelta roundtrip = world::compose_world_deltas(d02, d20);
     CHECK(roundtrip.empty());
+
+    REQUIRE(world::apply_world_delta(w, d02, true).ok());
+    const world::WorldDelta d_mod_del = world::compose_world_deltas(d02, d20);
+    CHECK(d_mod_del.empty());
+    const world::WorldDelta d_modify_then_destroy =
+        world::compose_world_deltas(d02, world::compute_world_delta(components, s2, l2, s1, l1));
+    CHECK(d_modify_then_destroy.root_before == "a");
+    CHECK(d_modify_then_destroy.root_after.empty());
+    REQUIRE(world::apply_world_delta(w, d_modify_then_destroy, false).ok());
+    CHECK(world::save_scene(w) == s1);
+    CHECK(w.scene_root().empty());
+    REQUIRE(world::apply_world_delta(w, d_modify_then_destroy, true).ok());
+    CHECK(world::save_scene(w) == s0);
+    CHECK(w.scene_root() == "a");
 }
