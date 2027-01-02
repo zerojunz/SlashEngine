@@ -3,7 +3,8 @@ add_library(slash_runtime
     src/gameplay.cpp
     src/icon.cpp
     src/plugins.cpp
-    src/project.cpp)
+    src/project.cpp
+    src/render_thread.cpp)
 add_library(slash::runtime ALIAS slash_runtime)
 
 target_include_directories(slash_runtime PUBLIC include)

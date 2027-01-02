@@ -276,6 +276,7 @@ add_executable(slash_tests
     test_reflection.cpp
     test_render.cpp
     test_render_scale.cpp
+    test_render_thread.cpp
     test_replay.cpp
     test_result.cpp
     test_retarget.cpp
