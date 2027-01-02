@@ -1,7 +1,9 @@
 add_library(slash_l10n
+    src/icu.cpp
     src/l10n.cpp
     src/locale.cpp
-    src/translation.cpp)
+    src/translation.cpp
+    src/xliff.cpp)
 add_library(slash::l10n ALIAS slash_l10n)
 
 target_include_directories(slash_l10n PUBLIC include)

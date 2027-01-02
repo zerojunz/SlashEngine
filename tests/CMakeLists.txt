@@ -146,6 +146,7 @@ add_executable(slash_tests
     test_json.cpp
     test_json_schema.cpp
     test_l10n.cpp
+    test_l10n_icu_xliff.cpp
     test_linear.cpp
     test_latency.cpp
     test_aseprite.cpp

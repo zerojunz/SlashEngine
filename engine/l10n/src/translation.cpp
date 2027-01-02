@@ -3,6 +3,7 @@
 #include "slash/l10n/translation.hpp"
 
 #include "slash/l10n/locale.hpp"
+#include "slash/l10n/xliff.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -796,6 +797,9 @@ Result<TranslationFile> read_translation_file(std::string_view path, std::string
     }
     if (path.ends_with(".mo")) {
         return read_mo(text);
+    }
+    if (path.ends_with(".xlf") || path.ends_with(".xliff")) {
+        return read_xliff(text);
     }
     return read_csv(text);
 }

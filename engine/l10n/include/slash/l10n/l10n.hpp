@@ -4,9 +4,12 @@
 
 #include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"
+#include "slash/l10n/icu.hpp"
 #include "slash/l10n/translation.hpp"
+#include "slash/l10n/xliff.hpp"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -42,6 +45,8 @@ struct Settings {
     Pseudolocalization pseudolocalization;
     RootDirection root_node_layout_direction = RootDirection::ApplicationLocale;
     bool force_right_to_left_layout_direction = false;
+    std::map<std::string, std::map<std::string, std::string, std::less<>>, std::less<>>
+        remaps{}; // NOLINT(readability-redundant-member-init)
 };
 
 [[nodiscard]] json::Value settings_schema();
@@ -68,6 +73,12 @@ void set_locale(world::World& world, std::string_view locale);
                              std::string_view context = {});
 [[nodiscard]] std::string tr_n(const world::World& world, std::string_view message,
                                std::string_view plural, int n, std::string_view context = {});
+[[nodiscard]] std::string tr_format(const world::World& world, std::string_view message,
+                                    const FormatArgs& args, std::string_view context = {});
+
+[[nodiscard]] std::string remap_asset_path(const Settings& settings, std::string_view active_locale,
+                                           std::string_view path);
+[[nodiscard]] std::string remap_asset_path(const world::World& world, std::string_view path);
 
 [[nodiscard]] std::vector<std::string> loaded_locales(const world::World& world);
 [[nodiscard]] std::vector<Translation> translations(const world::World& world);
