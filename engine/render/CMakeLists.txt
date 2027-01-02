@@ -32,6 +32,7 @@ target_compile_options(slash_image_codecs PRIVATE
     "$<$<NOT:$<C_COMPILER_ID:MSVC>>:-w;-ffp-contract=off>")
 
 add_library(slash_render
+    src/bindless_mdi.cpp
     src/clusters.cpp
     src/compositor.cpp
     src/d3d12_rays.cpp
@@ -104,7 +105,8 @@ add_library(slash_render
     src/vulkan_rays.cpp
     src/yuv.cpp)
 add_library(slash::render ALIAS slash_render)
-set_source_files_properties(src/gi_vsm_splats.cpp src/grains_solve.cpp src/light_units.cpp src/path_trace.cpp
+set_source_files_properties(src/bindless_mdi.cpp src/gi_vsm_splats.cpp src/grains_solve.cpp
+    src/light_units.cpp src/path_trace.cpp
     src/perceptual.cpp src/ray_shadows.cpp src/restir.cpp src/splats.cpp src/subsurface.cpp
     src/texture_graph.cpp
     PROPERTIES
