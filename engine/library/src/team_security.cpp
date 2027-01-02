@@ -31,9 +31,10 @@ constexpr std::uint32_t kMaxChunkBytes = 64U * 1024U * 1024U;
     if (a.size() != b.size()) {
         return false;
     }
-    unsigned char diff = 0U;
+    unsigned int diff = 0U;
     for (std::size_t i = 0U; i < a.size(); ++i) {
-        diff |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i]);
+        diff |= static_cast<unsigned int>(static_cast<unsigned char>(a[i])) ^
+                static_cast<unsigned int>(static_cast<unsigned char>(b[i]));
     }
     return diff == 0U;
 }
@@ -95,13 +96,10 @@ constexpr std::uint32_t kMaxChunkBytes = 64U * 1024U * 1024U;
     if (s.empty() || s.find('|') != std::string_view::npos) {
         return false;
     }
-    for (const char c : s) {
+    return std::ranges::all_of(s, [](char c) noexcept {
         const auto uc = static_cast<unsigned char>(c);
-        if (uc < 0x20U || uc == 0x7FU) {
-            return false;
-        }
-    }
-    return true;
+        return uc >= 0x20U && uc != 0x7FU;
+    });
 }
 
 [[nodiscard]] std::string_view role_to_string(TeamRole role) noexcept {

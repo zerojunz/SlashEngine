@@ -27,10 +27,7 @@ struct SymbolMapEntry {
         return false;
     }
     const std::size_t end = pos + pattern.size();
-    if (is_ident_char(pattern.back()) && end < text.size() && is_ident_char(text[end])) {
-        return false;
-    }
-    return true;
+    return !(is_ident_char(pattern.back()) && end < text.size() && is_ident_char(text[end]));
 }
 
 [[nodiscard]] std::string_view map_shader_node(SourceEngineKind source,
