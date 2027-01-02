@@ -14,4 +14,10 @@ fit: files=6 mean_mm=0.003 p95_mm=0.008 within_1mm=1.000 unfitted=0
 fit_inspect: mode_00=0.999 mode_01=-0.499 mode_02=0.401
 learn: modes=3 variance=0.671,0.313,0.016
 learned_face: mode_00=1.000
-skin_capture: forehead=0.7695 eyes=0.7383 nose=0.7091 cheeks=0.6384 mouth=0.6318 chin=0.4959 ears=0.6685
+skin_capture: forehead=0.7687 eyes=0.7367 nose=0.7088 cheeks=0.6408 mouth=0.6307 chin=0.4948 ears=0.6715
+painted_skin melanin=0.1 age=25: albedo=32ae9ee08f51 normal=2bfc8dd18b1f roughness=d7f450a556e5 cavity=92809a5adb6a scatter=b789e3f7f3f0 nose_pore_mm=0.329
+painted_skin melanin=0.1 age=70: albedo=7783ebd5fe64 normal=3ed0486ee04f roughness=d7f450a556e5 cavity=dffcba9ba688 scatter=b789e3f7f3f0 nose_pore_mm=0.452
+painted_skin melanin=0.5 age=25: albedo=12dca336a13b normal=2bfc8dd18b1f roughness=d7f450a556e5 cavity=92809a5adb6a scatter=b789e3f7f3f0 nose_pore_mm=0.329
+painted_skin melanin=0.5 age=70: albedo=2e68a0a496d8 normal=3ed0486ee04f roughness=d7f450a556e5 cavity=dffcba9ba688 scatter=b789e3f7f3f0 nose_pore_mm=0.452
+painted_skin melanin=0.9 age=25: albedo=254b89096246 normal=2bfc8dd18b1f roughness=d7f450a556e5 cavity=92809a5adb6a scatter=b789e3f7f3f0 nose_pore_mm=0.329
+painted_skin melanin=0.9 age=70: albedo=f38ab4133b1c normal=3ed0486ee04f roughness=d7f450a556e5 cavity=dffcba9ba688 scatter=b789e3f7f3f0 nose_pore_mm=0.452

@@ -4,7 +4,9 @@
 #include "slash/core/result.hpp"
 #include "slash/scene3d/face_base.hpp"
 #include "slash/scene3d/model.hpp"
+#include "slash/scene3d/skin_statistics.hpp"
 
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -17,6 +19,7 @@ struct ShapeSpace {
     std::string base_key;
     std::vector<FaceMode> modes;
     std::vector<double> variance;
+    std::optional<SkinStatistics> skin;
 };
 
 [[nodiscard]] Result<ShapeSpace> learn_shape_space(const FaceBase& base,

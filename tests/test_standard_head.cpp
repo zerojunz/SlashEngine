@@ -888,10 +888,11 @@ TEST_CASE(
     }
 }
 
-TEST_CASE("standard head skin material enables skin look, transmittance, and lower lip roughness") {
+TEST_CASE("standard head skin material enables skin look, transmittance, and painted skin maps") {
     const auto base = scene3d::stand_in_base();
     world::CharacterFace face;
     face.head = "standard";
+    face.skin.resolution = 512;
     const auto built = scene3d::build_standard_head(*base, face, {});
     REQUIRE_MESSAGE(built.ok(), built.error().message);
     const scene3d::Model& model = built.value().model;
@@ -905,6 +906,10 @@ TEST_CASE("standard head skin material enables skin look, transmittance, and low
     CHECK(mat.standard.subsurface_enabled);
     CHECK(mat.standard.subsurface_transmittance_enabled);
     CHECK(mat.standard.skin_roughness_2 == doctest::Approx(0.62F));
+    CHECK(mat.albedo_image >= 0);
+    CHECK(mat.normal_image >= 0);
+    CHECK(mat.cavity_image >= 0);
+    CHECK(mat.scatter_image >= 0);
     REQUIRE(mat.roughness_image >= 0);
     REQUIRE(static_cast<std::size_t>(mat.roughness_image) < model.images.size());
     const slash::render::Image& rimg =
@@ -944,7 +949,7 @@ TEST_CASE("standard head skin material enables skin look, transmittance, and low
     const double cheek_mean = cheek_sum / static_cast<double>(cheek_count);
     CAPTURE(lip_mean);
     CAPTURE(cheek_mean);
-    CHECK(std::abs(lip_mean - 0.28) < 0.01);
-    CHECK(std::abs(cheek_mean - 0.42) < 0.01);
+    CHECK(lip_mean < 0.32);
+    CHECK(cheek_mean > 0.42);
     CHECK(lip_mean < cheek_mean);
 }

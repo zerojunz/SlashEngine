@@ -265,6 +265,65 @@ ModelMaterial material_of(const cgltf_data& data, std::size_t index) {
         standard.transparency = "alpha_scissor";
     }
     standard.alpha_scissor_threshold = in.alpha_cutoff;
+    if (in.extras.data != nullptr && *in.extras.data != '\0') {
+        if (auto extras = json::parse(std::string_view(in.extras.data));
+            extras && extras.value().is_object()) {
+            if (const json::Value* skin = extras.value().find("slash_skin");
+                skin != nullptr && skin->is_object()) {
+                const auto resolve_tex = [&](std::string_view key) -> int {
+                    const json::Value* val = skin->find(key);
+                    if (val == nullptr || !val->is_number()) {
+                        return -1;
+                    }
+                    const double raw = val->as_double();
+                    if (!std::isfinite(raw) || std::trunc(raw) != raw || raw < 0.0 ||
+                        raw >= static_cast<double>(data.textures_count)) {
+                        return -1;
+                    }
+                    const auto tex_idx = static_cast<cgltf_size>(raw);
+                    const cgltf_texture& tex = data.textures[tex_idx];
+                    if (tex.image == nullptr) {
+                        return -1;
+                    }
+                    return static_cast<int>(tex.image - data.images);
+                };
+                out.scatter_image = resolve_tex("scatterTexture");
+                out.cavity_image = resolve_tex("cavityTexture");
+                if (const json::Value* look = skin->find("look");
+                    look != nullptr && look->is_string()) {
+                    standard.look = look->as_string();
+                }
+                if (const json::Value* dist = skin->find("scatter_distance_mm");
+                    dist != nullptr && dist->is_number()) {
+                    standard.scatter_distance_mm = static_cast<float>(dist->as_double());
+                }
+                if (const json::Value* r2 = skin->find("skin_roughness_2");
+                    r2 != nullptr && r2->is_number()) {
+                    standard.skin_roughness_2 = static_cast<float>(r2->as_double());
+                }
+                if (const json::Value* mix = skin->find("skin_lobe_mix");
+                    mix != nullptr && mix->is_number()) {
+                    standard.skin_lobe_mix = static_cast<float>(mix->as_double());
+                }
+                if (const json::Value* sss = skin->find("subsurface_enabled");
+                    sss != nullptr && sss->is_bool()) {
+                    standard.subsurface_enabled = sss->as_bool();
+                }
+                if (const json::Value* strength = skin->find("subsurface_strength");
+                    strength != nullptr && strength->is_number()) {
+                    standard.subsurface_strength = static_cast<float>(strength->as_double());
+                }
+                if (const json::Value* skin_mode = skin->find("subsurface_skin_mode");
+                    skin_mode != nullptr && skin_mode->is_bool()) {
+                    standard.subsurface_skin_mode = skin_mode->as_bool();
+                }
+                if (const json::Value* trans = skin->find("subsurface_transmittance_enabled");
+                    trans != nullptr && trans->is_bool()) {
+                    standard.subsurface_transmittance_enabled = trans->as_bool();
+                }
+            }
+        }
+    }
     return out;
 }
 
