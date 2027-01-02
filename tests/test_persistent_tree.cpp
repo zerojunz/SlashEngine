@@ -10,6 +10,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <numbers>
 
@@ -245,11 +246,11 @@ TEST_CASE("persistent_tree3d: quaternion rotation composition, gimbal safety, an
     const slash::Quat safe_q = ptree.local_rotation(child);
     CHECK(static_cast<double>(safe_q.w) == doctest::Approx(1.0));
 
-    w.ecs().get<world::Transform3D>(child).rotation = {slash::real_t{0}, slash::real_t{0.6},
+    w.ecs().get<world::Transform3D>(child).rotation = {slash::real_t{0}, slash::real_t{0.6F},
                                                        slash::real_t{0}};
     ptree.sync(w);
     const slash::Quat expected_euler_q =
-        world::quaternion({slash::real_t{0}, slash::real_t{0.6}, slash::real_t{0}});
+        world::quaternion({slash::real_t{0}, slash::real_t{0.6F}, slash::real_t{0}});
     const slash::Quat after_euler_q = ptree.local_rotation(child);
     CHECK(static_cast<double>(after_euler_q.y) ==
           doctest::Approx(static_cast<double>(expected_euler_q.y)).epsilon(1e-4));
