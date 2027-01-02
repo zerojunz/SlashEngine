@@ -292,6 +292,7 @@ add_executable(slash_tests
     test_work.cpp
     test_services.cpp
     test_shader.cpp
+    test_spatial_audio.cpp
     test_spatial_shader.cpp
     test_shadow.cpp
     test_sky.cpp
