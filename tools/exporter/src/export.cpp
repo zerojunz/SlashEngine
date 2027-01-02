@@ -3077,6 +3077,8 @@ ExportResult export_game(const ExportOptions& options) {
                 native_binary = package / binary;
             }
             if (!native_binary.empty() && fs::is_regular_file(native_binary, error) && !error) {
+                std::error_code clean_ec;
+                fs::remove_all(work / "symbols", clean_ec);
                 SymbolArchiveOptions sym_opts;
                 sym_opts.binary_path = native_binary;
                 sym_opts.symbols_root = work / "symbols";
@@ -3086,9 +3088,9 @@ ExportResult export_game(const ExportOptions& options) {
                 if (const auto archived = archive_crash_symbols(sym_opts); archived) {
                     archived_symbols = archived.value();
                 } else {
-                    log::warn("could not archive crash symbols",
-                              {{"binary", display(native_binary)},
-                               {"error", archived.error().message}});
+                    log::warn(
+                        "could not archive crash symbols",
+                        {{"binary", display(native_binary)}, {"error", archived.error().message}});
                 }
             }
             error.clear();

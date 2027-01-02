@@ -85,7 +85,7 @@ if(SLASH_PREBUILT_TEMPLATE_DIR AND EXISTS "${SLASH_PREBUILT_TEMPLATE_DIR}/templa
         message(FATAL_ERROR "Prebuilt export template has no archives in ${SLASH_PREBUILT_TEMPLATE_DIR}/template.json")
     endif()
     function(_slash_validate_template_rel _rel _out_abs)
-        if(_rel MATCHES "^(/|\\\\|[A-Za-z]:)" OR _rel MATCHES "(^|/|\\\\)\\.\\.(/|\\\\|$)")
+        if(_rel STREQUAL "" OR _rel MATCHES "^(/|\\\\|[A-Za-z]:)" OR _rel MATCHES "(^|/|\\\\)\\.\\.(/|\\\\|$)")
             message(FATAL_ERROR "Unsafe prebuilt template path: ${_rel}")
         endif()
         string(REPLACE "\\" "/" _norm "${_rel}")
