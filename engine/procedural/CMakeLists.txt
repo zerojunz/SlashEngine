@@ -9,6 +9,7 @@ add_library(slash_procedural
     src/noise.cpp
     src/paint.cpp
     src/pcg.cpp
+    src/pcg_streaming.cpp
     src/scatter.cpp
     src/texture.cpp
     src/texture_graph.cpp

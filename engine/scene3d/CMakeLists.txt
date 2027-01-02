@@ -59,6 +59,7 @@ add_library(slash_scene3d
     src/gpu_particles.cpp
     src/particle_collision.cpp
     src/foliage.cpp
+    src/foliage_hism.cpp
     src/gridmap.cpp
     src/fluid.cpp
     src/grains.cpp
