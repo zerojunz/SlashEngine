@@ -957,8 +957,10 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
         const bool need_painted = fitted_albedo < 0 || fitted_normal < 0 || fitted_rough < 0 ||
                                   fitted_scatter < 0 || fitted_cavity < 0;
         if (need_painted && !skin_surf.vertices.empty()) {
-            const int paint_res = face.skin.resolution > 0U ? static_cast<int>(face.skin.resolution)
-                                                            : (base.stand_in ? 512 : 2048);
+            int paint_res = base.stand_in ? 512 : 2048;
+            if (face.skin.resolution > 0U) {
+                paint_res = static_cast<int>(face.skin.resolution);
+            }
             const SkinStatistics* target_stats =
                 (loaded_space && loaded_space->skin) ? &(*loaded_space->skin) : nullptr;
             static jobs::Pool skin_pool(4);

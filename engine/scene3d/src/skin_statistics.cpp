@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <string>
 #include <utility>
 #include <vector>
@@ -442,7 +443,7 @@ SkinStatistics measure_skin(const FaceBase& base, const StandardHead& head,
                 {1, 1},
                 {1, -1},
             }};
-            constexpr double kLn2 = 0.6931471805599453;
+            constexpr double kLn2 = std::numbers::ln2;
 
             const auto trace_ray = [&](int dx, int dy, double& out_r, int& out_step, float& out_d1,
                                        float& out_s1) -> bool {

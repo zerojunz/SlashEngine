@@ -66,14 +66,14 @@ std::string painted_skin_cache_key(const FaceBase& base, const world::CharacterF
         for (const double val : values) {
             arr.emplace_back(val);
         }
-        return json::Value(std::move(arr));
+        return {std::move(arr)};
     };
     auto kv_pair = [](const std::string& key, double val) -> json::Value {
         json::Array pair;
         pair.reserve(2U);
         pair.emplace_back(key);
         pair.emplace_back(val);
-        return json::Value(std::move(pair));
+        return {std::move(pair)};
     };
     doc["lips"] = vec_arr({static_cast<double>(face.lips.x), static_cast<double>(face.lips.y),
                            static_cast<double>(face.lips.z), static_cast<double>(face.lips.w)});
@@ -337,9 +337,12 @@ world::SkinCanvas skin_canvas(const FaceBase& base, const StandardHead& head, in
 Result<world::PaintedSkin> painted_face_maps(const FaceBase& base, const StandardHead& head,
                                              const world::CharacterFace& face, int size,
                                              jobs::Pool* pool, const SkinStatistics* target_stats) {
-    const int use_size =
-        size > 0 ? size
-                 : (face.skin.resolution > 0U ? static_cast<int>(face.skin.resolution) : 2048);
+    int use_size = 2048;
+    if (size > 0) {
+        use_size = size;
+    } else if (face.skin.resolution > 0U) {
+        use_size = static_cast<int>(face.skin.resolution);
+    }
     if (!valid_skin_resolution(use_size)) {
         return make_error(ErrorCode::InvalidArgument,
                           "/skin/resolution: must be one of 512, 1024, 2048, 4096, 8192 (got " +
@@ -387,8 +390,9 @@ Result<world::PaintedSkin> painted_face_maps(const FaceBase& base, const Standar
         if (!cached) {
             return cached.error();
         }
-        if (cached.value()) {
-            return std::move(*cached.value());
+        auto& maybe_skin = cached.value();
+        if (maybe_skin.has_value()) {
+            return std::move(*maybe_skin);
         }
     }
     return paint_fn();

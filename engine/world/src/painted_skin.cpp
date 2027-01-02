@@ -255,7 +255,11 @@ MarkHit eval_standard_mark(const PlacedStandardMark& pm, const Vec3& pos_mm,
                              : 0.0F;
         out.cover = amount * 0.85F * on;
         out.height_mm = (mark.kind == "scar" ? 0.4F : -0.5F) * amount * (1.0F - (age * 0.5F)) * on;
-        out.roughness = mark.kind == "scar" ? 0.35F : (age > 0.5F ? 0.75F : 0.18F);
+        if (mark.kind == "scar") {
+            out.roughness = 0.35F;
+        } else {
+            out.roughness = age > 0.5F ? 0.75F : 0.18F;
+        }
     } else {
         const float n = value_noise_3d(
             static_cast<float>(pos_mm.x) * 0.15F, static_cast<float>(pos_mm.y) * 0.15F,
@@ -545,7 +549,7 @@ PaintedSkin paint_skin(const SkinCanvas& canvas, const CharacterFace& face, jobs
                             c_mm.y + (mark.offset.y * 1000.0F), c_mm.z};
             pm.radius_mm = mark.size > 0.0F ? (mark.size * 100.0F) : 2.2F;
             pm.half_len_mm = mark.length > 0.0F ? (mark.length * 50.0F) : (pm.radius_mm * 2.5F);
-            constexpr float kDegToRad = 3.14159265358979323846F / 180.0F;
+            constexpr float kDegToRad = std::numbers::pi_v<float> / 180.0F;
             const Vec2f cs = slash::cos_sin(mark.angle * kDegToRad * angle_sign);
             pm.cos_a = cs.x;
             pm.sin_a = cs.y;
@@ -673,11 +677,11 @@ PaintedSkin paint_skin(const SkinCanvas& canvas, const CharacterFace& face, jobs
                     const float gz_f = pz * inv_sp;
                     const float inv_r2 = 1.0F / std::max(pore.radius_mm * pore.radius_mm, 1e-6F);
                     const bool wide = (2.2F * pore.radius_mm) > (0.70F * sp);
-                    const std::int32_t c0x =
+                    const auto c0x =
                         static_cast<std::int32_t>(std::floor(wide ? gx_f : (gx_f - 0.5F)));
-                    const std::int32_t c0y =
+                    const auto c0y =
                         static_cast<std::int32_t>(std::floor(wide ? gy_f : (gy_f - 0.5F)));
-                    const std::int32_t c0z =
+                    const auto c0z =
                         static_cast<std::int32_t>(std::floor(wide ? gz_f : (gz_f - 0.5F)));
                     const std::int32_t lo = wide ? -1 : 0;
                     const std::int32_t hi = 1;
