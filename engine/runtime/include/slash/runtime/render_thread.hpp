@@ -5,11 +5,13 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -77,22 +79,25 @@ public:
 private:
     struct QueuedEntry {
         RenderFramePacket packet{};
-        double enqueue_ns = 0.0;
+        std::chrono::steady_clock::time_point enqueue_time{};
     };
 
     void worker_loop(std::uint64_t gen);
 
-    RenderThreadConfig config_{};
+    RenderThreadConfig config_;
     mutable std::mutex mutex_;
     std::condition_variable cv_work_;
     std::condition_variable cv_space_;
     std::condition_variable cv_idle_;
-    ExecuteCallback executor_;
+    std::condition_variable cv_stop_;
+    std::shared_ptr<const ExecuteCallback> executor_;
     std::deque<QueuedEntry> queue_;
     bool executing_ = false;
     bool running_ = false;
+    bool stopping_ = false;
     std::uint64_t worker_generation_ = 0U;
     std::atomic<bool> running_atomic_{false};
+    std::thread::id worker_id_;
     std::thread worker_;
     RenderThreadStats stats_{};
 };

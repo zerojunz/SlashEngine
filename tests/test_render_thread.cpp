@@ -58,6 +58,36 @@ TEST_CASE("PipelinedRenderThread executes packets in order across worker thread 
     rt.stop();
     CHECK_FALSE(rt.running());
     CHECK_FALSE(rt.submit(RenderFramePacket{}).ok());
+
+    CHECK_FALSE(rt.start({}).ok());
+    REQUIRE(rt.start([&](const RenderFramePacket&) {}).ok());
+    CHECK_FALSE(rt.start([&](const RenderFramePacket&) {}).ok());
+    REQUIRE(rt.submit(RenderFramePacket{}).ok());
+    rt.flush();
+    CHECK(rt.stats().executed_frames == 1U);
+    rt.stop();
+}
+
+TEST_CASE("PipelinedRenderThread enforces max_in_flight_frames backpressure") {
+    RenderThreadConfig cfg;
+    cfg.threaded = true;
+    cfg.max_in_flight_frames = 0U;
+
+    PipelinedRenderThread rt(cfg);
+    std::atomic<int> count{0};
+    REQUIRE(rt.start([&](const RenderFramePacket&) {
+                  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                  count.fetch_add(1, std::memory_order_relaxed);
+              }).ok());
+    for (std::uint64_t f = 1U; f <= 3U; ++f) {
+        RenderFramePacket pkt;
+        pkt.frame_index = f;
+        REQUIRE(rt.submit(std::move(pkt)).ok());
+    }
+    rt.flush();
+    CHECK(count.load(std::memory_order_relaxed) == 3);
+    CHECK(rt.stats().backpressure_waits >= 1U);
+    rt.stop();
 }
 
 TEST_CASE("PipelinedRenderThread synchronous fallback runs deterministically on caller thread") {
