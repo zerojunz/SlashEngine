@@ -4,6 +4,7 @@ add_library(slash_editor
     src/editor.cpp
     src/frame.cpp
     src/history_panel.cpp
+    src/live_link.cpp
     src/palette.cpp
     src/prompt.cpp
     src/scenes.cpp
