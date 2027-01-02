@@ -49,7 +49,12 @@ struct CompressedBoneTrack {
     std::uint32_t bone_index = 0U;
     CompressedVec3Track position;
     CompressedQuatTrack rotation;
-    CompressedVec3Track scale{.is_constant = true, .constant_value = {1.0F, 1.0F, 1.0F}};
+    CompressedVec3Track scale{.is_constant = true,
+                              .constant_value = {1.0F, 1.0F, 1.0F},
+                              .bounds_min = {0.0F, 0.0F, 0.0F},
+                              .bounds_max = {0.0F, 0.0F, 0.0F},
+                              .times = {},
+                              .quantized = {}};
 
     [[nodiscard]] BonePose sample(double time) const noexcept;
     [[nodiscard]] std::size_t memory_bytes() const noexcept;
