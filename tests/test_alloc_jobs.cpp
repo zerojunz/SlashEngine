@@ -50,6 +50,8 @@ TEST_SUITE("alloc_jobs") {
             struct alignas(32) Pair {
                 std::uint64_t a;
                 std::uint64_t b;
+                std::uint64_t pad0 = 0U;
+                std::uint64_t pad1 = 0U;
             };
             Pair* pair = arena.create<Pair>(11U, 22U);
             REQUIRE(pair != nullptr);
