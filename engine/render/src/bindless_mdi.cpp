@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <map>
 #include <optional>
 #include <utility>
@@ -14,10 +15,12 @@ namespace {
     cfg.tiles_x = std::clamp(cfg.tiles_x, 1U, 64U);
     cfg.tiles_y = std::clamp(cfg.tiles_y, 1U, 64U);
     cfg.slices_z = std::clamp(cfg.slices_z, 1U, 64U);
-    cfg.near_z = (std::isfinite(cfg.near_z) && cfg.near_z > 1.0e-4F) ? cfg.near_z : 0.1F;
-    cfg.far_z = (std::isfinite(cfg.far_z) && cfg.far_z > cfg.near_z * 1.1F)
-                    ? cfg.far_z
-                    : std::max(cfg.near_z * 100.0F, 500.0F);
+    cfg.near_z =
+        (std::isfinite(cfg.near_z) && cfg.near_z > 1.0e-4F) ? std::min(cfg.near_z, 1.0e4F) : 0.1F;
+    const float min_far = cfg.near_z * 1.1F;
+    cfg.far_z = (std::isfinite(cfg.far_z) && cfg.far_z > min_far)
+                    ? std::min(cfg.far_z, 1.0e6F)
+                    : std::min(std::max(cfg.near_z * 100.0F, 500.0F), 1.0e6F);
     cfg.max_lights_per_cluster = std::clamp(cfg.max_lights_per_cluster, 1U, 256U);
     return cfg;
 }
@@ -36,29 +39,34 @@ namespace {
 
 [[nodiscard]] std::uint64_t mip_byte_size_3d(std::uint32_t w, std::uint32_t h, std::uint32_t d,
                                              Texture3DFormat fmt) noexcept {
-    if (fmt == Texture3DFormat::Bc7Unorm) {
+    const std::uint64_t voxels = static_cast<std::uint64_t>(w) * static_cast<std::uint64_t>(h) *
+                                 static_cast<std::uint64_t>(d);
+    switch (fmt) {
+    case Texture3DFormat::Rgba8Unorm:
+    case Texture3DFormat::R11G11B10Float:
+        return voxels * 4ULL;
+    case Texture3DFormat::Rgba16Float:
+        return voxels * 8ULL;
+    case Texture3DFormat::R8Unorm:
+        return voxels;
+    case Texture3DFormat::Bc7Unorm: {
         const std::uint64_t bx = (static_cast<std::uint64_t>(w) + 3ULL) / 4ULL;
         const std::uint64_t by = (static_cast<std::uint64_t>(h) + 3ULL) / 4ULL;
         return bx * by * 16ULL * static_cast<std::uint64_t>(d);
     }
-    std::uint64_t bpp = 4ULL;
-    switch (fmt) {
-    case Texture3DFormat::Rgba8Unorm:
-    case Texture3DFormat::R11G11B10Float:
-        bpp = 4ULL;
-        break;
-    case Texture3DFormat::Rgba16Float:
-        bpp = 8ULL;
-        break;
-    case Texture3DFormat::R8Unorm:
-        bpp = 1ULL;
-        break;
-    case Texture3DFormat::Bc7Unorm:
-        bpp = 1ULL;
-        break;
     }
-    return static_cast<std::uint64_t>(w) * static_cast<std::uint64_t>(h) *
-           static_cast<std::uint64_t>(d) * bpp;
+    return 0ULL;
+}
+
+[[nodiscard]] std::uint32_t max_mips_for_dims(std::uint32_t w, std::uint32_t h,
+                                              std::uint32_t d) noexcept {
+    std::uint32_t m = std::max(w, std::max(h, d));
+    std::uint32_t levels = 1U;
+    while (m > 1U) {
+        m >>= 1U;
+        ++levels;
+    }
+    return levels;
 }
 
 }
@@ -133,22 +141,33 @@ std::vector<std::uint32_t> BindlessDescriptorTable::consume_dirty_indices() {
 }
 
 MultiDrawIndirectBuffer build_multi_draw_indirect(const std::vector<MultiDrawBatchItem>& items) {
-    std::map<std::uint64_t, std::vector<DrawIndexedIndirectCommand>> grouped;
+    struct PackedEntry {
+        DrawIndexedIndirectCommand command{};
+        std::uint32_t material_bindless_index = 0U;
+    };
+    std::map<std::uint64_t, std::vector<PackedEntry>> grouped;
     for (const MultiDrawBatchItem& item : items) {
         if (item.command.index_count == 0U || item.command.instance_count == 0U) {
             continue;
         }
-        grouped[item.pipeline_hash].push_back(item.command);
+        grouped[item.pipeline_hash].push_back(PackedEntry{
+            .command = item.command,
+            .material_bindless_index = item.material_bindless_index,
+        });
     }
 
     MultiDrawIndirectBuffer out;
     out.commands.reserve(items.size());
+    out.material_bindless_indices.reserve(items.size());
     out.groups.reserve(grouped.size());
     out.draw_counts.reserve(grouped.size());
-    for (const auto& [pso, cmds] : grouped) {
+    for (const auto& [pso, entries] : grouped) {
         const auto offset = static_cast<std::uint32_t>(out.commands.size());
-        const auto count = static_cast<std::uint32_t>(cmds.size());
-        out.commands.insert(out.commands.end(), cmds.begin(), cmds.end());
+        const auto count = static_cast<std::uint32_t>(entries.size());
+        for (const PackedEntry& e : entries) {
+            out.commands.push_back(e.command);
+            out.material_bindless_indices.push_back(e.material_bindless_index);
+        }
         out.draw_counts.push_back(count);
         out.groups.push_back(MultiDrawIndirectGroup{
             .pipeline_hash = pso,
@@ -208,42 +227,52 @@ LogZClusterGrid::assign_point_lights(const std::vector<ClusterPointLight>& light
             !std::isfinite(light.view_position.z)) {
             continue;
         }
-        const float lx = slash::to_float(light.view_position.x);
-        const float ly = slash::to_float(light.view_position.y);
-        const float lz = slash::to_float(light.view_position.z);
-        const float z_min = lz - light.radius;
-        const float z_max = lz + light.radius;
-        if (!std::isfinite(z_min) || !std::isfinite(z_max) || z_max < config_.near_z ||
-            z_min > config_.far_z) {
+        const double lx = light.view_position.x;
+        const double ly = light.view_position.y;
+        const double lz = light.view_position.z;
+        const double rad = static_cast<double>(light.radius);
+        const double z_min = lz - rad;
+        const double z_max = lz + rad;
+        if (!std::isfinite(z_min) || !std::isfinite(z_max) ||
+            z_max < static_cast<double>(config_.near_z) ||
+            z_min > static_cast<double>(config_.far_z)) {
             continue;
         }
-        const std::uint32_t s0 = slice_for_view_z(std::max(z_min, config_.near_z));
-        const std::uint32_t s1 = slice_for_view_z(std::min(z_max, config_.far_z));
+        const std::uint32_t s0 = slice_for_view_z(
+            static_cast<float>(std::max(z_min, static_cast<double>(config_.near_z))));
+        const std::uint32_t s1 = slice_for_view_z(
+            static_cast<float>(std::min(z_max, static_cast<double>(config_.far_z))));
 
         for (std::uint32_t sz = s0; sz <= s1; ++sz) {
-            const auto [zn, zf] = slice_z_bounds(sz);
-            const float z_ref = std::clamp(lz, zn, zf);
-            const float half_w = z_ref * tan_half_x;
-            const float half_h = z_ref * tan_half_y;
-            if (half_w <= 1.0e-5F || half_h <= 1.0e-5F) {
+            const auto [zn_f, zf_f] = slice_z_bounds(sz);
+            const double zn = std::max(static_cast<double>(zn_f), 1.0e-5);
+            const double zf = std::max(static_cast<double>(zf_f), zn);
+            const double half_w_n = zn * static_cast<double>(tan_half_x);
+            const double half_w_f = zf * static_cast<double>(tan_half_x);
+            const double half_h_n = zn * static_cast<double>(tan_half_y);
+            const double half_h_f = zf * static_cast<double>(tan_half_y);
+            if (half_w_n <= 1.0e-7 || half_h_n <= 1.0e-7) {
                 continue;
             }
-            const float u0 = (lx - light.radius) / (2.0F * half_w) + 0.5F;
-            const float u1 = (lx + light.radius) / (2.0F * half_w) + 0.5F;
-            const float v0 = (ly - light.radius) / (2.0F * half_h) + 0.5F;
-            const float v1 = (ly + light.radius) / (2.0F * half_h) + 0.5F;
-            if (!std::isfinite(u0) || !std::isfinite(u1) || !std::isfinite(v0) ||
-                !std::isfinite(v1) || u1 < 0.0F || u0 > 1.0F || v1 < 0.0F || v0 > 1.0F) {
+            const double x_lo = lx - rad;
+            const double x_hi = lx + rad;
+            const double y_lo = ly - rad;
+            const double y_hi = ly + rad;
+            const double u0 = std::min(x_lo / (2.0 * half_w_n), x_lo / (2.0 * half_w_f)) + 0.5;
+            const double u1 = std::max(x_hi / (2.0 * half_w_n), x_hi / (2.0 * half_w_f)) + 0.5;
+            const double v0 = std::min(y_lo / (2.0 * half_h_n), y_lo / (2.0 * half_h_f)) + 0.5;
+            const double v1 = std::max(y_hi / (2.0 * half_h_n), y_hi / (2.0 * half_h_f)) + 0.5;
+            if (u1 < 0.0 || u0 > 1.0 || v1 < 0.0 || v0 > 1.0) {
                 continue;
             }
-            const auto tx0 = static_cast<std::uint32_t>(std::clamp(u0, 0.0F, 0.999999F) *
-                                                        static_cast<float>(config_.tiles_x));
-            const auto tx1 = static_cast<std::uint32_t>(std::clamp(u1, 0.0F, 0.999999F) *
-                                                        static_cast<float>(config_.tiles_x));
-            const auto ty0 = static_cast<std::uint32_t>(std::clamp(v0, 0.0F, 0.999999F) *
-                                                        static_cast<float>(config_.tiles_y));
-            const auto ty1 = static_cast<std::uint32_t>(std::clamp(v1, 0.0F, 0.999999F) *
-                                                        static_cast<float>(config_.tiles_y));
+            const auto tx0 = static_cast<std::uint32_t>(std::clamp(u0, 0.0, 0.999999) *
+                                                        static_cast<double>(config_.tiles_x));
+            const auto tx1 = static_cast<std::uint32_t>(std::clamp(u1, 0.0, 0.999999) *
+                                                        static_cast<double>(config_.tiles_x));
+            const auto ty0 = static_cast<std::uint32_t>(std::clamp(v0, 0.0, 0.999999) *
+                                                        static_cast<double>(config_.tiles_y));
+            const auto ty1 = static_cast<std::uint32_t>(std::clamp(v1, 0.0, 0.999999) *
+                                                        static_cast<double>(config_.tiles_y));
             for (std::uint32_t ty = ty0; ty <= ty1; ++ty) {
                 for (std::uint32_t tx = tx0; tx <= tx1; ++tx) {
                     const std::size_t cid =
@@ -274,7 +303,7 @@ LogZClusterGrid::assign_point_lights(const std::vector<ClusterPointLight>& light
     return out;
 }
 
-Result<std::uint64_t> compute_texture3d_byte_size(const Texture3DVolumeDesc& desc) noexcept {
+Result<std::uint64_t> compute_texture3d_byte_size(const Texture3DVolumeDesc& desc) {
     if (!is_valid_texture3d_format(desc.format)) {
         return make_error(ErrorCode::InvalidArgument, "unsupported Texture3D format");
     }
@@ -282,8 +311,10 @@ Result<std::uint64_t> compute_texture3d_byte_size(const Texture3DVolumeDesc& des
         desc.height > 2048U || desc.depth > 2048U) {
         return make_error(ErrorCode::InvalidArgument, "Texture3D dimensions must be in [1, 2048]");
     }
-    if (desc.mip_levels == 0U || desc.mip_levels > 12U) {
-        return make_error(ErrorCode::InvalidArgument, "Texture3D mip_levels must be in [1, 12]");
+    const std::uint32_t max_mips = max_mips_for_dims(desc.width, desc.height, desc.depth);
+    if (desc.mip_levels == 0U || desc.mip_levels > max_mips) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "Texture3D mip_levels exceeds dimension mip chain");
     }
     std::uint64_t total = 0U;
     std::uint32_t w = desc.width;

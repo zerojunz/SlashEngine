@@ -2,7 +2,9 @@
 
 #include <doctest/doctest.h>
 
-#include <cmath>
+#include <algorithm>
+#include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -31,6 +33,9 @@ TEST_CASE("BindlessDescriptorTable generational allocation, recycling, and >64 c
     CHECK_FALSE(table.is_alive(victim));
     CHECK_FALSE(table.release(victim));
     CHECK_FALSE(table.lookup(victim).has_value());
+    const auto dirty_after_release = table.consume_dirty_indices();
+    REQUIRE(dirty_after_release.size() == 1U);
+    CHECK(dirty_after_release[0] == victim.index);
 
     const auto reused = table.allocate(999999U, BindlessResourceKind::Texture3D);
     REQUIRE(reused.ok());
@@ -42,24 +47,32 @@ TEST_CASE("BindlessDescriptorTable generational allocation, recycling, and >64 c
     REQUIRE(entry.has_value());
     CHECK(entry->kind == BindlessResourceKind::Texture3D);
     CHECK_FALSE(table.allocate(0U, BindlessResourceKind::Sampler).ok());
+
+    BindlessDescriptorTable tiny(0U);
+    CHECK(tiny.capacity() == 1U);
+    REQUIRE(tiny.allocate(1U, BindlessResourceKind::StorageBuffer).ok());
+    CHECK_FALSE(tiny.allocate(2U, BindlessResourceKind::StorageBuffer).ok());
 }
 
 TEST_CASE("MultiDrawIndirect batching, Log-Z light clustering, and Texture3D byte sizing") {
     std::vector<MultiDrawBatchItem> items;
     MultiDrawBatchItem a;
     a.pipeline_hash = 200U;
+    a.material_bindless_index = 11U;
     a.command.index_count = 36U;
     a.command.instance_count = 2U;
     items.push_back(a);
 
     MultiDrawBatchItem b;
     b.pipeline_hash = 100U;
+    b.material_bindless_index = 22U;
     b.command.index_count = 12U;
     b.command.instance_count = 1U;
     items.push_back(b);
 
     MultiDrawBatchItem c;
     c.pipeline_hash = 200U;
+    c.material_bindless_index = 33U;
     c.command.index_count = 72U;
     c.command.instance_count = 4U;
     items.push_back(c);
@@ -76,6 +89,10 @@ TEST_CASE("MultiDrawIndirect batching, Log-Z light clustering, and Texture3D byt
     CHECK(mdi.groups[1].pipeline_hash == 200U);
     CHECK(mdi.groups[1].command_count == 2U);
     CHECK(mdi.commands.size() == 3U);
+    REQUIRE(mdi.material_bindless_indices.size() == 3U);
+    CHECK(mdi.material_bindless_indices[0] == 22U);
+    CHECK(mdi.material_bindless_indices[1] == 11U);
+    CHECK(mdi.material_bindless_indices[2] == 33U);
     CHECK(mdi.draw_counts.size() == 2U);
 
     LogZClusterConfig cfg;
@@ -84,7 +101,8 @@ TEST_CASE("MultiDrawIndirect batching, Log-Z light clustering, and Texture3D byt
     cfg.slices_z = 16U;
     cfg.near_z = 0.25F;
     cfg.far_z = 256.0F;
-    LogZClusterGrid grid(cfg);
+    cfg.max_lights_per_cluster = 1U;
+    const LogZClusterGrid grid(cfg);
     CHECK(grid.cluster_count() == 512U);
     CHECK(grid.slice_for_view_z(0.25F) == 0U);
     CHECK(grid.slice_for_view_z(256.0F) == 15U);
@@ -99,10 +117,22 @@ TEST_CASE("MultiDrawIndirect batching, Log-Z light clustering, and Texture3D byt
     light.view_position = {0.0F, 0.0F, 8.0F};
     light.radius = 2.0F;
     light.light_index = 7U;
-    const LogZClusterAssignment assigned = grid.assign_point_lights({light}, 1.0472F, 16.0F / 9.0F);
+    ClusterPointLight dup = light;
+    dup.light_index = 8U;
+    const LogZClusterAssignment assigned =
+        grid.assign_point_lights({light, dup}, 1.0472F, 16.0F / 9.0F);
     CHECK(assigned.offsets.size() == 512U);
     CHECK_FALSE(assigned.indices.empty());
-    CHECK(assigned.overflow_drops == 0U);
+    CHECK(std::ranges::find(assigned.indices, 7U) != assigned.indices.end());
+    CHECK(assigned.overflow_drops > 0U);
+
+    LogZClusterConfig extreme;
+    extreme.near_z = 0.1F;
+    extreme.far_z = 1.0e38F;
+    const LogZClusterGrid clamped_grid(extreme);
+    const auto eb0 = clamped_grid.slice_z_bounds(0U);
+    CHECK(eb0.first > 0.0F);
+    CHECK(eb0.second > eb0.first);
 
     Texture3DVolumeDesc vol;
     vol.width = 64U;
@@ -116,9 +146,26 @@ TEST_CASE("MultiDrawIndirect batching, Log-Z light clustering, and Texture3D byt
         (64ULL * 32ULL * 64ULL + 32ULL * 16ULL * 32ULL + 16ULL * 8ULL * 16ULL) * 8ULL;
     CHECK(bytes.value() == expected);
 
+    Texture3DVolumeDesc bc7_vol;
+    bc7_vol.width = 8U;
+    bc7_vol.height = 8U;
+    bc7_vol.depth = 4U;
+    bc7_vol.mip_levels = 1U;
+    bc7_vol.format = Texture3DFormat::Bc7Unorm;
+    const auto bc7_bytes = compute_texture3d_byte_size(bc7_vol);
+    REQUIRE(bc7_bytes.ok());
+    CHECK(bc7_bytes.value() == 2ULL * 2ULL * 16ULL * 4ULL);
+
     Texture3DVolumeDesc bad_vol;
     bad_vol.width = 0U;
     CHECK_FALSE(compute_texture3d_byte_size(bad_vol).ok());
+
+    Texture3DVolumeDesc bad_mips;
+    bad_mips.width = 1U;
+    bad_mips.height = 1U;
+    bad_mips.depth = 1U;
+    bad_mips.mip_levels = 2U;
+    CHECK_FALSE(compute_texture3d_byte_size(bad_mips).ok());
 }
 
 }

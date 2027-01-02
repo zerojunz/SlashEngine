@@ -3,7 +3,6 @@
 #include "slash/core/math.hpp"
 #include "slash/core/result.hpp"
 
-#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -83,6 +82,7 @@ struct MultiDrawIndirectGroup {
 
 struct MultiDrawIndirectBuffer {
     std::vector<DrawIndexedIndirectCommand> commands;
+    std::vector<std::uint32_t> material_bindless_indices;
     std::vector<std::uint32_t> draw_counts;
     std::vector<MultiDrawIndirectGroup> groups;
 };
@@ -129,7 +129,7 @@ public:
                         float aspect) const;
 
 private:
-    LogZClusterConfig config_{};
+    LogZClusterConfig config_;
     float log_far_over_near_ = 1.0F;
 };
 
@@ -149,7 +149,6 @@ struct Texture3DVolumeDesc {
     Texture3DFormat format = Texture3DFormat::Rgba16Float;
 };
 
-[[nodiscard]] Result<std::uint64_t>
-compute_texture3d_byte_size(const Texture3DVolumeDesc& desc) noexcept;
+[[nodiscard]] Result<std::uint64_t> compute_texture3d_byte_size(const Texture3DVolumeDesc& desc);
 
 }
