@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,6 +35,8 @@ struct GpuPassTiming {
     std::uint64_t start_ns = 0U;
     std::uint64_t end_ns = 0U;
     double duration_ms = 0.0;
+    bool completed = false;
+    bool valid = false;
 };
 
 struct GpuFrameTimingSummary {
@@ -44,7 +47,9 @@ struct GpuFrameTimingSummary {
 
 class GpuTimestampProfiler {
 public:
-    void set_enabled(bool enabled) noexcept { enabled_ = enabled; }
+    static constexpr std::uint32_t kInvalidPass = std::numeric_limits<std::uint32_t>::max();
+
+    void set_enabled(bool enabled) noexcept;
     [[nodiscard]] bool enabled() const noexcept { return enabled_; }
 
     void begin_frame();

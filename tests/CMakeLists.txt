@@ -9,6 +9,7 @@ if(EMSCRIPTEN)
         test_forward_post.cpp
         test_frame_generation.cpp
         test_frame_graph.cpp
+        test_framegraph_aliasing_hdr.cpp
         test_fsr2.cpp
         test_fsr3.cpp
         test_gpu_particles.cpp
