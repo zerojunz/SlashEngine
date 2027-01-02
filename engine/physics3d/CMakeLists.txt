@@ -5,6 +5,7 @@ add_library(slash_physics3d
     src/drives.cpp
     src/fields.cpp
     src/fluid.cpp
+    src/fracture_cook.cpp
     src/joints.cpp
     src/motion.cpp
     src/physics3d.cpp
