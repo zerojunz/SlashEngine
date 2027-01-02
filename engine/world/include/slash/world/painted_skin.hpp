@@ -51,7 +51,7 @@ struct SkinCanvas {
 struct SkinRegionTargets {
     float pore_mm = 0.0F;
     float pore_spacing_mm = 0.0F;
-    Vec3 colour_offset;
+    Vec3 colour_offset{0.0F, 0.0F, 0.0F};
     float roughness = -1.0F;
 };
 
