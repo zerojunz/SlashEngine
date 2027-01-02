@@ -6,10 +6,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
-#include <optional>
 #include <span>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace slash::render {
@@ -44,7 +42,7 @@ struct ShaderPackEntry {
 
 struct ShaderPackStats {
     std::size_t entry_count = 0U;
-    std::size_t total_bytecode_bytes = 0U;
+    std::uint64_t total_bytecode_bytes = 0U;
     std::uint32_t format_version = 1U;
 };
 

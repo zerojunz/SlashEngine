@@ -25,6 +25,7 @@ if(EMSCRIPTEN)
         test_reflection.cpp
         test_render.cpp
         test_sdfgi.cpp
+        test_shader_pack.cpp
         test_shadow.cpp
         test_sky.cpp
         test_small_triangle_support.cpp
