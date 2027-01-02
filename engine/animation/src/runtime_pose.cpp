@@ -430,7 +430,7 @@ FullBodyIkResult solve_full_body_ik(std::vector<IkChain> chains, float max_pelvi
                                         chain.joints[i].z + dir.z * lengths[i]};
             }
         }
-        if (chain.use_pole && chain.joints.size() >= 3U) {
+        if (chain.use_pole && chain.joints.size() == 3U) {
             const Vec3 end = chain.joints.back();
             const Vec3 axis_raw{end.x - root.x, end.y - root.y, end.z - root.z};
             const float axis_len = vec3_len(axis_raw);

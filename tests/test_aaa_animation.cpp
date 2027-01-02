@@ -5,6 +5,7 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <vector>
 
@@ -175,6 +176,70 @@ TEST_CASE("DQS preserves twisted volume, sparse morphs apply deltas, and FBIK/fo
     REQUIRE(retargeted.size() == 2U);
     CHECK(retargeted[0].position.y == doctest::Approx(2.2F).epsilon(0.01));
     CHECK(retargeted[1].rotation[1] == doctest::Approx(0.70710678F).epsilon(0.01));
+}
+
+TEST_CASE("Animation regression: boundary/NaN sampling, 3-joint/4-joint pole IK, and zero-root "
+          "retargeting") {
+    CompressedVec3Track track;
+    track.times = {0.0F, 1.0F};
+    track.is_constant = false;
+    track.bounds_min = {0.0F, 0.0F, 0.0F};
+    track.bounds_max = {1.0F, 1.0F, 1.0F};
+    track.quantized = {{0U, 0U, 0U}, {65535U, 65535U, 65535U}};
+    const Vec3 near_end = track.sample(0.99999999);
+    CHECK(std::isfinite(near_end.x));
+    CHECK(near_end.x == doctest::Approx(1.0F).epsilon(0.01));
+    const Vec3 nan_sample = track.sample(std::numeric_limits<double>::quiet_NaN());
+    CHECK(std::isfinite(nan_sample.x));
+
+    IkChain arm3;
+    arm3.joints = {{0.0F, 0.0F, 0.0F}, {0.5F, 0.0F, 0.0F}, {1.0F, 0.0F, 0.0F}};
+    arm3.target = {0.6F, 0.4F, 0.0F};
+    arm3.pole = {0.3F, 0.2F, 1.0F};
+    arm3.use_pole = true;
+    arm3.weight = 1.0F;
+    const FullBodyIkResult ik3 = solve_full_body_ik({arm3}, 0.0F, 16);
+    REQUIRE(ik3.solved_chains.size() == 1U);
+    CHECK(ik3.solved_chains[0][1].z > 0.0F);
+    const auto dist3 = [](const Vec3& a, const Vec3& b) {
+        const float dx = b.x - a.x;
+        const float dy = b.y - a.y;
+        const float dz = b.z - a.z;
+        return std::sqrt(dx * dx + dy * dy + dz * dz);
+    };
+    CHECK(dist3(ik3.solved_chains[0][0], ik3.solved_chains[0][1]) ==
+          doctest::Approx(0.5F).epsilon(0.02));
+    CHECK(dist3(ik3.solved_chains[0][1], ik3.solved_chains[0][2]) ==
+          doctest::Approx(0.5F).epsilon(0.02));
+
+    IkChain chain4;
+    chain4.joints = {
+        {0.0F, 0.0F, 0.0F}, {0.4F, 0.0F, 0.0F}, {0.8F, 0.0F, 0.0F}, {1.2F, 0.0F, 0.0F}};
+    chain4.target = {0.8F, 0.6F, 0.0F};
+    chain4.pole = {0.4F, 0.3F, 1.0F};
+    chain4.use_pole = true;
+    chain4.weight = 1.0F;
+    const FullBodyIkResult ik4 = solve_full_body_ik({chain4}, 0.0F, 16);
+    REQUIRE(ik4.solved_chains.size() == 1U);
+    CHECK(dist3(ik4.solved_chains[0][0], ik4.solved_chains[0][1]) ==
+          doctest::Approx(0.4F).epsilon(0.02));
+    CHECK(dist3(ik4.solved_chains[0][1], ik4.solved_chains[0][2]) ==
+          doctest::Approx(0.4F).epsilon(0.02));
+    CHECK(dist3(ik4.solved_chains[0][2], ik4.solved_chains[0][3]) ==
+          doctest::Approx(0.4F).epsilon(0.02));
+
+    const std::vector<RetargetBoneSpec> zero_src{
+        {"Hips", -1, {0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F, 1.0F}},
+    };
+    const std::vector<RetargetBoneSpec> zero_tgt{
+        {"Hips", -1, {0.0F, 1.0F, 0.0F}, {0.0F, 0.0F, 0.0F, 1.0F}},
+    };
+    const std::vector<BonePose> zero_pose{
+        {{0.0F, 0.5F, 0.0F}, {0.0F, 0.0F, 0.0F, 1.0F}, {1, 1, 1}},
+    };
+    const std::vector<BonePose> zero_ret = retarget_pose_runtime(zero_src, zero_tgt, zero_pose);
+    REQUIRE(zero_ret.size() == 1U);
+    CHECK(std::isfinite(zero_ret[0].position.y));
 }
 
 }
