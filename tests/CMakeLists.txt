@@ -199,6 +199,7 @@ add_executable(slash_tests
     test_prediction.cpp
     test_spline_mesh.cpp
     test_sound_graph.cpp
+    test_binary_netcode.cpp
     test_net.cpp
     test_occlusion.cpp
     test_online.cpp

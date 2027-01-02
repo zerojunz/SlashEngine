@@ -64,6 +64,8 @@ struct ENetPeer::State {
     std::unordered_map<::ENetPeer*, int> ids;
     std::deque<Packet> incoming;
     Packet current;
+    bool immediate_flush = false;
+    bool pending_flush = false;
 
     [[nodiscard]] bool active() const { return mode != Mode::None; }
 
@@ -248,6 +250,22 @@ int ENetPeer::round_trip_time(int peer) const {
     return static_cast<int>(found->second->roundTripTime);
 }
 
+void ENetPeer::flush() {
+    State& s = *state_;
+    if (s.active()) {
+        s.flush();
+        s.pending_flush = false;
+    }
+}
+
+void ENetPeer::set_immediate_flush(bool enabled) {
+    state_->immediate_flush = enabled;
+}
+
+bool ENetPeer::immediate_flush() const {
+    return state_->immediate_flush;
+}
+
 void ENetPeer::set_target_peer(int peer) {
     state_->target_peer = peer;
 }
@@ -319,6 +337,10 @@ void ENetPeer::poll() {
         return;
     }
 
+    if (s.pending_flush) {
+        s.flush();
+        s.pending_flush = false;
+    }
     ENetEvent event{};
     int ret = enet_host_service(s.host, &event, 0);
     while (s.host != nullptr) {
@@ -497,7 +519,12 @@ Result<void> ENetPeer::put_packet(std::span<const std::uint8_t> packet) {
     } else {
         State::send(s.peers[kTargetPeerServer], channel, message);
     }
-    s.flush();
+    if (s.immediate_flush) {
+        s.flush();
+        s.pending_flush = false;
+    } else {
+        s.pending_flush = true;
+    }
     return {};
 }
 
@@ -536,6 +563,11 @@ int ENetPeer::local_port() const {
 }
 int ENetPeer::round_trip_time(int) const {
     return -1;
+}
+void ENetPeer::flush() {}
+void ENetPeer::set_immediate_flush(bool) {}
+bool ENetPeer::immediate_flush() const {
+    return false;
 }
 void ENetPeer::set_target_peer(int) {}
 int ENetPeer::packet_peer() const {

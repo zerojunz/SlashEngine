@@ -1,10 +1,12 @@
 add_library(slash_net
+    src/binary_protocol.cpp
     src/enet.cpp
     src/http.cpp
     src/local.cpp
     src/multiplayer.cpp
     src/prediction.cpp
     src/peer.cpp
+    src/replication.cpp
     src/webrtc.cpp
     src/webrtc_native.cpp
     src/webrtc_web.cpp
