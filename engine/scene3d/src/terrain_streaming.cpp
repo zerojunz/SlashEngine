@@ -106,7 +106,7 @@ void visit_cdlod_node(const TerrainTile& t, const Vec3& viewer, float range0, in
     const double dx = vx - cx;
     const double dy = vy - cy;
     const double dz = vz - cz;
-    const float dist = static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz));
+    const auto dist = static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz));
 
     const float lod_range = range0 * static_cast<float>(1 << lod);
     if (lod > 0 && span_x >= 2 && span_z >= 2 &&
