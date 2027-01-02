@@ -5,21 +5,53 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <utility>
 
 namespace slash::services {
 namespace {
 
+constexpr std::size_t kMaxJwsBytes = 65536U;
+constexpr std::size_t kMaxCrashTags = 32U;
+constexpr std::size_t kMaxCrashTagLen = 128U;
+
+[[nodiscard]] bool is_valid_sha256_hex(std::string_view hex) noexcept {
+    if (hex.size() != 64U) {
+        return false;
+    }
+    return std::ranges::all_of(
+        hex, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+[[nodiscard]] bool is_valid_https_dsn(std::string_view url) noexcept {
+    if (!url.starts_with("https://") || url.size() <= 8U || url.size() > 1024U) {
+        return false;
+    }
+    const std::string_view rest = url.substr(8U);
+    const std::size_t slash = rest.find('/');
+    const std::string_view host = slash == std::string_view::npos ? rest : rest.substr(0U, slash);
+    if (host.empty()) {
+        return false;
+    }
+    return std::ranges::all_of(url, [](char ch) {
+        const auto uch = static_cast<unsigned char>(ch);
+        return uch > 0x20U && uch < 0x7FU;
+    });
+}
+
 [[nodiscard]] Result<std::string> base64url_decode(std::string_view input) {
+    if (input.size() > kMaxJwsBytes || (input.size() % 4U) == 1U) {
+        return make_error(ErrorCode::InvalidArgument, "invalid base64url length in JWS");
+    }
     static constexpr std::array<int, 128> kTable = []() {
         std::array<int, 128> t{};
         t.fill(-1);
-        for (int i = 0; i < 26; ++i) {
-            t[static_cast<std::size_t>('A' + i)] = i;
-            t[static_cast<std::size_t>('a' + i)] = 26 + i;
+        for (std::size_t i = 0U; i < 26U; ++i) {
+            t[static_cast<std::size_t>('A') + i] = static_cast<int>(i);
+            t[static_cast<std::size_t>('a') + i] = 26 + static_cast<int>(i);
         }
-        for (int i = 0; i < 10; ++i) {
-            t[static_cast<std::size_t>('0' + i)] = 52 + i;
+        for (std::size_t i = 0U; i < 10U; ++i) {
+            t[static_cast<std::size_t>('0') + i] = 52 + static_cast<int>(i);
         }
         t[static_cast<std::size_t>('-')] = 62;
         t[static_cast<std::size_t>('_')] = 63;
@@ -27,13 +59,10 @@ namespace {
     }();
 
     std::string out;
-    out.reserve((input.size() * 3U) / 4U);
+    out.reserve((input.size() / 4U) * 3U + 2U);
     std::uint32_t acc = 0U;
     int bits = 0;
     for (const char ch : input) {
-        if (ch == '=') {
-            break;
-        }
         const auto uch = static_cast<unsigned char>(ch);
         if (uch >= 128U || kTable[uch] < 0) {
             return make_error(ErrorCode::InvalidArgument, "invalid base64url character in JWS");
@@ -43,6 +72,13 @@ namespace {
         if (bits >= 8) {
             bits -= 8;
             out.push_back(static_cast<char>((acc >> static_cast<unsigned>(bits)) & 0xFFU));
+        }
+    }
+    if (bits > 0) {
+        const std::uint32_t mask = (1U << static_cast<unsigned>(bits)) - 1U;
+        if ((acc & mask) != 0U) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "non-canonical trailing base64url bits in JWS");
         }
     }
     return out;
@@ -65,7 +101,7 @@ namespace {
     }
     if (v->is_number()) {
         const double d = v->as_double();
-        if (std::isfinite(d) && d >= 0.0) {
+        if (std::isfinite(d) && d >= 0.0 && d < 18446744073709551616.0 && std::trunc(d) == d) {
             return static_cast<std::uint64_t>(d);
         }
     }
@@ -74,8 +110,14 @@ namespace {
 
 }
 
-Result<StoreKit2Transaction> verify_storekit2_jws_payload(std::string_view jws_compact,
-                                                          std::string_view expected_bundle_id) {
+Result<StoreKit2Transaction> parse_storekit2_jws_payload(std::string_view jws_compact,
+                                                         std::string_view expected_bundle_id) {
+    if (jws_compact.size() > kMaxJwsBytes) {
+        return make_error(ErrorCode::InvalidArgument, "JWS exceeds maximum length");
+    }
+    if (expected_bundle_id.empty()) {
+        return make_error(ErrorCode::InvalidArgument, "expected_bundle_id must not be empty");
+    }
     const std::size_t dot1 = jws_compact.find('.');
     if (dot1 == std::string_view::npos || dot1 == 0U) {
         return make_error(ErrorCode::InvalidArgument, "malformed JWS compact serialization");
@@ -95,14 +137,19 @@ Result<StoreKit2Transaction> verify_storekit2_jws_payload(std::string_view jws_c
         return make_error(ErrorCode::InvalidArgument, "invalid JWS header JSON");
     }
     const std::string alg = read_string_field(hdr_json.value(), "alg");
-    if (alg != "ES256" && alg != "ES384") {
+    std::size_t expected_sig_bytes = 0U;
+    if (alg == "ES256") {
+        expected_sig_bytes = 64U;
+    } else if (alg == "ES384") {
+        expected_sig_bytes = 96U;
+    } else {
         return make_error(ErrorCode::InvalidArgument,
                           "unsupported StoreKit 2 JWS algorithm: " + alg);
     }
 
     const auto sig_raw = base64url_decode(jws_compact.substr(dot2 + 1U));
-    if (!sig_raw || sig_raw.value().size() < 64U) {
-        return make_error(ErrorCode::InvalidArgument, "invalid or truncated JWS signature");
+    if (!sig_raw || sig_raw.value().size() != expected_sig_bytes) {
+        return make_error(ErrorCode::InvalidArgument, "invalid JWS signature length");
     }
 
     const auto payload_raw = base64url_decode(jws_compact.substr(dot1 + 1U, dot2 - dot1 - 1U));
@@ -121,13 +168,14 @@ Result<StoreKit2Transaction> verify_storekit2_jws_payload(std::string_view jws_c
     tx.bundle_id = read_string_field(payload_json.value(), "bundleId");
     tx.environment = read_string_field(payload_json.value(), "environment");
     tx.purchase_date_ms = read_u64_field(payload_json.value(), "purchaseDate");
-    tx.revoked = payload_json.value().find("revocationDate") != nullptr;
+    const json::Value* rev = payload_json.value().find("revocationDate");
+    tx.revoked = rev != nullptr && !rev->is_null();
 
     if (tx.transaction_id.empty() || tx.product_id.empty() || tx.bundle_id.empty()) {
         return make_error(ErrorCode::InvalidArgument,
                           "StoreKit 2 JWS payload missing required transaction fields");
     }
-    if (!expected_bundle_id.empty() && tx.bundle_id != expected_bundle_id) {
+    if (tx.bundle_id != expected_bundle_id) {
         return make_error(ErrorCode::PermissionDenied,
                           "StoreKit 2 JWS bundleId mismatch: " + tx.bundle_id);
     }
@@ -137,12 +185,16 @@ Result<StoreKit2Transaction> verify_storekit2_jws_payload(std::string_view jws_c
 CloudSyncDecision resolve_cloud_save_conflict(const CloudSaveSlot& local_slot,
                                               const CloudSaveSlot& remote_slot,
                                               CloudConflictPolicy policy) {
+    if (local_slot.slot_id != remote_slot.slot_id) {
+        return {.action = CloudSyncDecision::Action::ConflictPending, .resolved = local_slot};
+    }
     const std::string local_hash =
-        local_slot.sha256.empty() ? sha256_hex(local_slot.payload) : local_slot.sha256;
-    const std::string remote_hash =
-        remote_slot.sha256.empty() ? sha256_hex(remote_slot.payload) : remote_slot.sha256;
+        is_valid_sha256_hex(local_slot.sha256) ? local_slot.sha256 : sha256_hex(local_slot.payload);
+    const std::string remote_hash = is_valid_sha256_hex(remote_slot.sha256)
+                                        ? remote_slot.sha256
+                                        : sha256_hex(remote_slot.payload);
 
-    if (local_hash == remote_hash && local_slot.revision == remote_slot.revision) {
+    if (local_hash == remote_hash) {
         return {.action = CloudSyncDecision::Action::KeepLocal, .resolved = local_slot};
     }
 
@@ -156,6 +208,10 @@ CloudSyncDecision resolve_cloud_save_conflict(const CloudSaveSlot& local_slot,
         return {.action = CloudSyncDecision::Action::ConflictPending, .resolved = local_slot};
     }
 
+    if (remote_slot.modified_epoch_ms == local_slot.modified_epoch_ms &&
+        remote_slot.revision == local_slot.revision) {
+        return {.action = CloudSyncDecision::Action::ConflictPending, .resolved = local_slot};
+    }
     if (remote_slot.modified_epoch_ms > local_slot.modified_epoch_ms ||
         (remote_slot.modified_epoch_ms == local_slot.modified_epoch_ms &&
          remote_slot.revision > local_slot.revision)) {
@@ -248,8 +304,10 @@ std::vector<LobbyDescriptor> MatchmakingService::find_matches(const MatchmakingC
     }
     std::sort(matches.begin(), matches.end(),
               [player_skill](const LobbyDescriptor& a, const LobbyDescriptor& b) {
-                  const int da = std::abs(a.average_skill - player_skill);
-                  const int db = std::abs(b.average_skill - player_skill);
+                  const std::int64_t da = std::abs(static_cast<std::int64_t>(a.average_skill) -
+                                                   static_cast<std::int64_t>(player_skill));
+                  const std::int64_t db = std::abs(static_cast<std::int64_t>(b.average_skill) -
+                                                   static_cast<std::int64_t>(player_skill));
                   if (da != db) {
                       return da < db;
                   }
@@ -276,8 +334,14 @@ Result<CrashReportEnvelope> build_crash_envelope(const CrashTransportConfig& con
         return make_error(ErrorCode::PermissionDenied,
                           "crash report upload requires explicit user consent");
     }
-    if (config.dsn_url.empty() || !config.dsn_url.starts_with("https://")) {
-        return make_error(ErrorCode::InvalidArgument, "crash transport DSN must use https://");
+    if (!is_valid_https_dsn(config.dsn_url)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "crash transport DSN must be a valid https:// URL with a host");
+    }
+    if (platform.empty() || platform.size() > 64U || build_id.empty() || build_id.size() > 128U ||
+        config.release_version.empty() || config.release_version.size() > 64U) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "crash envelope platform, build_id, and release_version must be valid");
     }
     if (minidump_bytes.empty()) {
         return make_error(ErrorCode::InvalidArgument, "minidump payload must not be empty");
@@ -296,8 +360,17 @@ Result<CrashReportEnvelope> build_crash_envelope(const CrashTransportConfig& con
     env.build_id = std::string(build_id);
     env.minidump_sha256 = dump_hash;
     env.minidump_bytes = minidump_bytes.size();
-    env.tags = tags;
-    env.tags["environment"] = config.environment;
+    for (const auto& [k, v] : tags) {
+        if (env.tags.size() >= kMaxCrashTags) {
+            break;
+        }
+        if (k.empty() || k.size() > kMaxCrashTagLen || v.size() > kMaxCrashTagLen) {
+            continue;
+        }
+        const std::string safe_val = (v.find('@') != std::string::npos) ? "[redacted]" : v;
+        env.tags.emplace(k, safe_val);
+    }
+    env.tags.try_emplace("environment", config.environment);
     env.timestamp_epoch_ms = timestamp_epoch_ms;
     return env;
 }
@@ -309,8 +382,8 @@ json::Value crash_envelope_to_json(const CrashReportEnvelope& envelope) {
     out["platform"] = envelope.platform;
     out["build_id"] = envelope.build_id;
     out["minidump_sha256"] = envelope.minidump_sha256;
-    out["minidump_bytes"] = static_cast<std::int64_t>(envelope.minidump_bytes);
-    out["timestamp_epoch_ms"] = static_cast<std::int64_t>(envelope.timestamp_epoch_ms);
+    out["minidump_bytes"] = envelope.minidump_bytes;
+    out["timestamp_epoch_ms"] = envelope.timestamp_epoch_ms;
     json::Value tag_obj = json::Object{};
     for (const auto& [k, v] : envelope.tags) {
         tag_obj[k] = v;

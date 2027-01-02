@@ -9,12 +9,56 @@ namespace slash::accessibility {
 namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
+constexpr float kTwoPi = 2.0F * kPi;
+constexpr std::size_t kMaxQueueEntries = 64U;
 
-[[nodiscard]] float clamp_f(float v, float lo, float hi) noexcept {
-    if (!std::isfinite(v)) {
+[[nodiscard]] real_t clamp_r(real_t v, real_t lo, real_t hi, real_t nan_fallback) noexcept {
+    if (std::isnan(v)) {
+        return std::clamp(nan_fallback, lo, hi);
+    }
+    if (v <= lo) {
         return lo;
     }
-    return std::clamp(v, lo, hi);
+    if (v >= hi) {
+        return hi;
+    }
+    return v;
+}
+
+[[nodiscard]] float clamp_f(float v, float lo, float hi, float nan_fallback) noexcept {
+    if (std::isnan(v)) {
+        return std::clamp(nan_fallback, lo, hi);
+    }
+    if (v <= lo) {
+        return lo;
+    }
+    if (v >= hi) {
+        return hi;
+    }
+    return v;
+}
+
+[[nodiscard]] float srgb_to_linear(float s) noexcept {
+    const float c = clamp_f(s, 0.0F, 1.0F, 0.0F);
+    if (c <= 0.04045F) {
+        return c / 12.92F;
+    }
+    return slash::exp(2.4F * slash::ln((c + 0.055F) / 1.055F));
+}
+
+[[nodiscard]] float linear_to_srgb(double l) noexcept {
+    const float c = clamp_f(static_cast<float>(l), 0.0F, 1.0F, 0.0F);
+    if (c <= 0.0031308F) {
+        return c * 12.92F;
+    }
+    return clamp_f(1.055F * slash::exp((1.0F / 2.4F) * slash::ln(c)) - 0.055F, 0.0F, 1.0F, 0.0F);
+}
+
+[[nodiscard]] float wrap_angle_pi(float rad) noexcept {
+    if (!std::isfinite(rad)) {
+        return 0.0F;
+    }
+    return std::remainder(rad, kTwoPi);
 }
 
 [[nodiscard]] Vec3 mul_mat3(const float m[9], Vec3 v) noexcept {
@@ -26,8 +70,8 @@ constexpr float kPi = std::numbers::pi_v<float>;
 
 void ClosedCaptionQueue::set_style(const CaptionStyle& style) noexcept {
     style_ = style;
-    style_.font_scale = clamp_f(style_.font_scale, 0.5F, 3.0F);
-    style_.background_opacity = clamp_f(style_.background_opacity, 0.0F, 1.0F);
+    style_.font_scale = clamp_f(style_.font_scale, 0.5F, 3.0F, 1.0F);
+    style_.background_opacity = clamp_f(style_.background_opacity, 0.0F, 1.0F, 0.75F);
     style_.max_visible_lines = std::clamp<std::size_t>(style_.max_visible_lines, 1U, 10U);
 }
 
@@ -37,16 +81,22 @@ std::uint64_t ClosedCaptionQueue::push(std::string speaker, std::string text, fl
     if (text.empty()) {
         return 0U;
     }
-    const float dur = clamp_f(duration_sec, 0.25F, 60.0F);
+    if (entries_.size() >= kMaxQueueEntries) {
+        entries_.erase(entries_.begin());
+    }
+    const float dur = clamp_f(duration_sec, 0.25F, 60.0F, 4.0F);
+    const bool valid_dir =
+        direction_azimuth_rad.has_value() && std::isfinite(*direction_azimuth_rad);
     const std::uint64_t id = next_id_++;
-    entries_.push_back({.id = id,
-                        .speaker = std::move(speaker),
-                        .text = std::move(text),
-                        .priority = priority,
-                        .duration_sec = dur,
-                        .elapsed_sec = 0.0F,
-                        .direction_azimuth_rad = direction_azimuth_rad.value_or(0.0F),
-                        .has_direction = direction_azimuth_rad.has_value()});
+    entries_.push_back(
+        {.id = id,
+         .speaker = std::move(speaker),
+         .text = std::move(text),
+         .priority = priority,
+         .duration_sec = dur,
+         .elapsed_sec = 0.0F,
+         .direction_azimuth_rad = valid_dir ? wrap_angle_pi(*direction_azimuth_rad) : 0.0F,
+         .has_direction = valid_dir});
     return id;
 }
 
@@ -79,8 +129,9 @@ std::vector<CaptionEntry> ClosedCaptionQueue::visible_entries() const {
 
 std::string ClosedCaptionQueue::format_entry(const CaptionEntry& entry) const {
     std::string prefix;
-    if (style_.directional_indicators && entry.has_direction) {
-        const float az = entry.direction_azimuth_rad;
+    if (style_.directional_indicators && entry.has_direction &&
+        std::isfinite(entry.direction_azimuth_rad)) {
+        const float az = wrap_angle_pi(entry.direction_azimuth_rad);
         if (az < -kPi * 0.25F) {
             prefix += "[<] ";
         } else if (az > kPi * 0.25F) {
@@ -96,13 +147,17 @@ std::string ClosedCaptionQueue::format_entry(const CaptionEntry& entry) const {
 }
 
 Vec3 apply_daltonization(Vec3 linear_rgb, const ColorFilterSettings& settings) noexcept {
-    Vec3 rgb{clamp_f(linear_rgb.x, 0.0F, 1.0F), clamp_f(linear_rgb.y, 0.0F, 1.0F),
-             clamp_f(linear_rgb.z, 0.0F, 1.0F)};
+    const real_t zero = 0.0F;
+    const real_t one = 1.0F;
+    const real_t half = 0.5F;
+    Vec3 rgb{clamp_r(linear_rgb.x, zero, one, zero), clamp_r(linear_rgb.y, zero, one, zero),
+             clamp_r(linear_rgb.z, zero, one, zero)};
 
-    const float strength = clamp_f(settings.strength, 0.0F, 1.0F);
-    if (settings.mode != ColorblindMode::None && strength > 0.0F) {
+    const real_t strength = clamp_f(settings.strength, 0.0F, 1.0F, 1.0F);
+    if (settings.mode != ColorblindMode::None && strength > zero) {
         constexpr float kRgbToLms[9] = {17.8824F, 43.5161F,   4.11935F,  3.45565F, 27.1554F,
                                         3.86714F, 0.0299566F, 0.184309F, 1.46709F};
+        // NOLINTNEXTLINE(modernize-use-std-numbers)
         constexpr float kLmsToRgb[9] = {0.0809444F,    -0.130504F,   0.116721F,
                                         -0.0102485F,   0.0540193F,   -0.113615F,
                                         -0.000365297F, -0.00412161F, 0.693511F};
@@ -121,21 +176,23 @@ Vec3 apply_daltonization(Vec3 linear_rgb, const ColorFilterSettings& settings) n
         } else if (settings.mode == ColorblindMode::Tritanopia) {
             sim_mat = kTritan;
         }
-        const Vec3 sim_rgb = mul_mat3(kLmsToRgb, mul_mat3(sim_mat, lms));
+        const Vec3 raw_sim = mul_mat3(kLmsToRgb, mul_mat3(sim_mat, lms));
+        const Vec3 sim_rgb{clamp_r(raw_sim.x, zero, one, zero), clamp_r(raw_sim.y, zero, one, zero),
+                           clamp_r(raw_sim.z, zero, one, zero)};
         const Vec3 err{rgb.x - sim_rgb.x, rgb.y - sim_rgb.y, rgb.z - sim_rgb.z};
         const Vec3 corr = mul_mat3(kErrShift, err);
-        const Vec3 daltonized{clamp_f(rgb.x + corr.x, 0.0F, 1.0F),
-                              clamp_f(rgb.y + corr.y, 0.0F, 1.0F),
-                              clamp_f(rgb.z + corr.z, 0.0F, 1.0F)};
+        const Vec3 daltonized{clamp_r(rgb.x + corr.x, zero, one, zero),
+                              clamp_r(rgb.y + corr.y, zero, one, zero),
+                              clamp_r(rgb.z + corr.z, zero, one, zero)};
         rgb = {rgb.x + (daltonized.x - rgb.x) * strength, rgb.y + (daltonized.y - rgb.y) * strength,
                rgb.z + (daltonized.z - rgb.z) * strength};
     }
 
     if (settings.high_contrast) {
-        const float boost = clamp_f(settings.contrast_boost, 1.0F, 3.0F);
-        rgb.x = clamp_f((rgb.x - 0.5F) * boost + 0.5F, 0.0F, 1.0F);
-        rgb.y = clamp_f((rgb.y - 0.5F) * boost + 0.5F, 0.0F, 1.0F);
-        rgb.z = clamp_f((rgb.z - 0.5F) * boost + 0.5F, 0.0F, 1.0F);
+        const real_t boost = clamp_f(settings.contrast_boost, 1.0F, 3.0F, 1.25F);
+        rgb.x = clamp_r((rgb.x - half) * boost + half, zero, one, half);
+        rgb.y = clamp_r((rgb.y - half) * boost + half, zero, one, half);
+        rgb.z = clamp_r((rgb.z - half) * boost + half, zero, one, half);
     }
     return rgb;
 }
@@ -146,18 +203,21 @@ void apply_daltonization_rgba8(std::uint8_t* rgba, std::size_t pixel_count,
         return;
     }
     for (std::size_t i = 0U; i < pixel_count; ++i) {
-        const Vec3 in{static_cast<float>(rgba[4U * i]) / 255.0F,
-                      static_cast<float>(rgba[4U * i + 1U]) / 255.0F,
-                      static_cast<float>(rgba[4U * i + 2U]) / 255.0F};
+        const Vec3 in{srgb_to_linear(static_cast<float>(rgba[4U * i]) / 255.0F),
+                      srgb_to_linear(static_cast<float>(rgba[4U * i + 1U]) / 255.0F),
+                      srgb_to_linear(static_cast<float>(rgba[4U * i + 2U]) / 255.0F)};
         const Vec3 out = apply_daltonization(in, settings);
-        rgba[4U * i] = static_cast<std::uint8_t>(std::lround(out.x * 255.0F));
-        rgba[4U * i + 1U] = static_cast<std::uint8_t>(std::lround(out.y * 255.0F));
-        rgba[4U * i + 2U] = static_cast<std::uint8_t>(std::lround(out.z * 255.0F));
+        rgba[4U * i] = static_cast<std::uint8_t>(
+            std::lround(linear_to_srgb(static_cast<double>(out.x)) * 255.0F));
+        rgba[4U * i + 1U] = static_cast<std::uint8_t>(
+            std::lround(linear_to_srgb(static_cast<double>(out.y)) * 255.0F));
+        rgba[4U * i + 2U] = static_cast<std::uint8_t>(
+            std::lround(linear_to_srgb(static_cast<double>(out.z)) * 255.0F));
     }
 }
 
 void TtsNarrationQueue::set_speech_rate(float rate) noexcept {
-    rate_ = clamp_f(rate, 0.5F, 2.5F);
+    rate_ = clamp_f(rate, 0.5F, 2.5F, 1.0F);
 }
 
 std::uint64_t TtsNarrationQueue::enqueue(std::string text, std::string locale,
@@ -174,8 +234,18 @@ std::uint64_t TtsNarrationQueue::enqueue(std::string text, std::string locale,
     if (priority == TtsPriority::Interrupt) {
         queue_.clear();
         queue_.push_front(std::move(u));
+    } else if (priority == TtsPriority::Normal) {
+        if (queue_.size() >= kMaxQueueEntries) {
+            queue_.pop_back();
+        }
+        const auto pos = std::find_if(queue_.begin(), queue_.end(), [](const TtsUtterance& cur) {
+            return cur.priority == TtsPriority::Low;
+        });
+        queue_.insert(pos, std::move(u));
     } else {
-        queue_.push_back(std::move(u));
+        if (queue_.size() < kMaxQueueEntries) {
+            queue_.push_back(std::move(u));
+        }
     }
     return id;
 }
@@ -212,7 +282,7 @@ bool HoldToToggleAdapter::update(bool raw_pressed, float dt_seconds, float debou
     }
     if (raw_pressed && !prev_raw_ && debounce_remaining_ <= 0.0F) {
         latched_ = !latched_;
-        debounce_remaining_ = clamp_f(debounce_sec, 0.0F, 2.0F);
+        debounce_remaining_ = clamp_f(debounce_sec, 0.0F, 1.0F, 0.0F);
     }
     prev_raw_ = raw_pressed;
     return latched_;
@@ -226,18 +296,18 @@ void HoldToToggleAdapter::reset() noexcept {
 
 CvaaAccessibilityProfile sanitize_profile(const CvaaAccessibilityProfile& in) noexcept {
     CvaaAccessibilityProfile out = in;
-    out.captions.font_scale = clamp_f(out.captions.font_scale, 0.5F, 3.0F);
-    out.captions.background_opacity = clamp_f(out.captions.background_opacity, 0.0F, 1.0F);
+    out.captions.font_scale = clamp_f(out.captions.font_scale, 0.5F, 3.0F, 1.0F);
+    out.captions.background_opacity = clamp_f(out.captions.background_opacity, 0.0F, 1.0F, 0.75F);
     out.captions.max_visible_lines =
         std::clamp<std::size_t>(out.captions.max_visible_lines, 1U, 10U);
-    out.color_filter.strength = clamp_f(out.color_filter.strength, 0.0F, 1.0F);
-    out.color_filter.contrast_boost = clamp_f(out.color_filter.contrast_boost, 1.0F, 3.0F);
-    out.tts_rate = clamp_f(out.tts_rate, 0.5F, 2.5F);
-    out.motor.aim_assist_strength = clamp_f(out.motor.aim_assist_strength, 0.0F, 1.0F);
-    out.motor.input_debounce_sec = clamp_f(out.motor.input_debounce_sec, 0.0F, 1.0F);
-    out.motor.game_speed_scale = clamp_f(out.motor.game_speed_scale, 0.25F, 1.0F);
+    out.color_filter.strength = clamp_f(out.color_filter.strength, 0.0F, 1.0F, 1.0F);
+    out.color_filter.contrast_boost = clamp_f(out.color_filter.contrast_boost, 1.0F, 3.0F, 1.25F);
+    out.tts_rate = clamp_f(out.tts_rate, 0.5F, 2.5F, 1.0F);
+    out.motor.aim_assist_strength = clamp_f(out.motor.aim_assist_strength, 0.0F, 1.0F, 0.0F);
+    out.motor.input_debounce_sec = clamp_f(out.motor.input_debounce_sec, 0.0F, 1.0F, 0.0F);
+    out.motor.game_speed_scale = clamp_f(out.motor.game_speed_scale, 0.25F, 1.0F, 1.0F);
     out.cognitive.reminder_interval_sec =
-        clamp_f(out.cognitive.reminder_interval_sec, 5.0F, 300.0F);
+        clamp_f(out.cognitive.reminder_interval_sec, 5.0F, 300.0F, 30.0F);
     return out;
 }
 

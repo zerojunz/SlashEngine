@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -12,22 +13,6 @@
 #include <vector>
 
 namespace slash::services {
-
-enum class LiveOpsPlatform : std::uint8_t {
-    GameCenter,
-    GooglePlayGames,
-    StoreKit2,
-    Steamworks,
-    EpicOnlineServices,
-};
-
-struct PlatformIdentity {
-    LiveOpsPlatform platform = LiveOpsPlatform::Steamworks;
-    std::string player_id;
-    std::string display_name;
-    std::string auth_token;
-    bool authenticated = false;
-};
 
 struct StoreKit2Transaction {
     std::string transaction_id;
@@ -40,7 +25,7 @@ struct StoreKit2Transaction {
 };
 
 [[nodiscard]] Result<StoreKit2Transaction>
-verify_storekit2_jws_payload(std::string_view jws_compact, std::string_view expected_bundle_id);
+parse_storekit2_jws_payload(std::string_view jws_compact, std::string_view expected_bundle_id);
 
 enum class CloudConflictPolicy : std::uint8_t {
     PreferNewestTimestamp,
@@ -120,7 +105,7 @@ struct CrashTransportConfig {
     std::string dsn_url;
     std::string release_version;
     std::string environment = "production";
-    std::size_t max_minidump_bytes = 16U * 1024U * 1024U;
+    std::size_t max_minidump_bytes = static_cast<std::size_t>(16U) * 1024U * 1024U;
     bool user_consent_granted = false;
 };
 

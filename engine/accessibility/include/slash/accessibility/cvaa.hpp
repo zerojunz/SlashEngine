@@ -1,7 +1,6 @@
 #pragma once
 
 #include "slash/core/math.hpp"
-#include "slash/core/result.hpp"
 
 #include <array>
 #include <cstddef>
@@ -9,7 +8,6 @@
 #include <deque>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace slash::accessibility {
