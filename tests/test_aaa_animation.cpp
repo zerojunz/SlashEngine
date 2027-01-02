@@ -16,6 +16,15 @@ using namespace slash::animation;
 
 TEST_CASE("CompressedClip strips constant tracks, quantizes TRS, and eliminates JSON value "
           "round-trips") {
+    const auto make_num_array = [](std::initializer_list<double> vals) -> json::Value {
+        json::Array arr;
+        arr.reserve(vals.size());
+        for (const double v : vals) {
+            arr.emplace_back(v);
+        }
+        return {std::move(arr)};
+    };
+
     Animation anim;
     anim.length = 1.0;
     anim.loop = LoopMode::Linear;
@@ -26,7 +35,7 @@ TEST_CASE("CompressedClip strips constant tracks, quantizes TRS, and eliminates 
     pos.property = scene3d::NodeProperty::Position;
     for (int i = 0; i <= 20; ++i) {
         const double t = static_cast<double>(i) * 0.05;
-        pos.keys.push_back({t, json::Array{t * 2.0, 1.0, -t}});
+        pos.keys.push_back({t, make_num_array({t * 2.0, 1.0, -t})});
     }
     anim.tracks.push_back(std::move(pos));
 
@@ -35,7 +44,7 @@ TEST_CASE("CompressedClip strips constant tracks, quantizes TRS, and eliminates 
     scale.node = "Hips";
     scale.property = scene3d::NodeProperty::Scale;
     for (int i = 0; i <= 20; ++i) {
-        scale.keys.push_back({static_cast<double>(i) * 0.05, json::Array{1.0, 1.0, 1.0}});
+        scale.keys.push_back({static_cast<double>(i) * 0.05, make_num_array({1.0, 1.0, 1.0})});
     }
     anim.tracks.push_back(std::move(scale));
 
@@ -48,7 +57,7 @@ TEST_CASE("CompressedClip strips constant tracks, quantizes TRS, and eliminates 
         const Vec2f cs = slash::cos_sin(angle * 0.5F);
         rot.keys.push_back(
             {static_cast<double>(i) * 0.05,
-             json::Array{0.0, static_cast<double>(cs.y), 0.0, static_cast<double>(cs.x)}});
+             make_num_array({0.0, static_cast<double>(cs.y), 0.0, static_cast<double>(cs.x)})});
     }
     anim.tracks.push_back(std::move(rot));
 
