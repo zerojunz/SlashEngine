@@ -20,19 +20,25 @@ constexpr float kGravity = 9.81F;
 }
 
 [[nodiscard]] Vec2f norm2(Vec2f v) noexcept {
-    const float len = std::sqrt(v.x * v.x + v.y * v.y);
-    if (!std::isfinite(len) || len <= 1.0e-6F) {
+    const double vx = v.x;
+    const double vy = v.y;
+    const double len = std::hypot(vx, vy);
+    if (!std::isfinite(len) || len <= 1.0e-6) {
         return {1.0F, 0.0F};
     }
-    return {v.x / len, v.y / len};
+    return {static_cast<float>(vx / len), static_cast<float>(vy / len)};
 }
 
 [[nodiscard]] Vec3 norm3(Vec3 v, Vec3 fallback) noexcept {
-    const float len = std::sqrt(static_cast<float>(v.x * v.x + v.y * v.y + v.z * v.z));
-    if (!std::isfinite(len) || len <= 1.0e-6F) {
+    const double vx = v.x;
+    const double vy = v.y;
+    const double vz = v.z;
+    const double len = std::hypot(vx, std::hypot(vy, vz));
+    if (!std::isfinite(len) || len <= 1.0e-6) {
         return fallback;
     }
-    return {v.x / len, v.y / len, v.z / len};
+    return {static_cast<real_t>(vx / len), static_cast<real_t>(vy / len),
+            static_cast<real_t>(vz / len)};
 }
 
 }
@@ -47,6 +53,10 @@ void SpectralWaterSurface::set_config(SpectralWaterConfig config) {
         config_.sea_level = 0.0F;
     }
     config_.wind_direction = norm2(config_.wind_direction);
+    config_.wind_speed_mps =
+        (std::isfinite(config_.wind_speed_mps) && config_.wind_speed_mps >= 0.0F)
+            ? std::min(config_.wind_speed_mps, 100.0F)
+            : 8.0F;
     config_.fresnel_f0 = clamp01(config_.fresnel_f0);
     config_.shoreline_foam_depth =
         (std::isfinite(config_.shoreline_foam_depth) && config_.shoreline_foam_depth > 1.0e-3F)
@@ -54,7 +64,10 @@ void SpectralWaterSurface::set_config(SpectralWaterConfig config) {
             : 1.0F;
     config_.caustic_strength = clamp01(config_.caustic_strength);
     for (float& a : config_.absorption_rgb) {
-        a = (std::isfinite(a) && a >= 0.0F) ? a : 0.1F;
+        a = (std::isfinite(a) && a >= 0.0F) ? std::min(a, 100.0F) : 0.1F;
+    }
+    for (float& c : config_.deep_scatter_rgb) {
+        c = clamp01(c);
     }
     if (config_.waves.empty()) {
         config_.waves = {
@@ -94,7 +107,9 @@ WaterSurfaceSample SpectralWaterSurface::evaluate_surface(float world_x, float w
     float dydz = 0.0F;
 
     for (const GerstnerWaveComponent& w : config_.waves) {
-        const float amp = (std::isfinite(w.amplitude) && w.amplitude > 0.0F) ? w.amplitude : 0.0F;
+        const float amp = (std::isfinite(w.amplitude) && w.amplitude > 0.0F)
+                              ? std::min(w.amplitude, 100.0F)
+                              : 0.0F;
         const float wl =
             (std::isfinite(w.wavelength) && w.wavelength > 0.1F) ? w.wavelength : 10.0F;
         if (amp <= 0.0F) {
@@ -102,12 +117,21 @@ WaterSurfaceSample SpectralWaterSurface::evaluate_surface(float world_x, float w
         }
         const Vec2f d = norm2(w.direction);
         const float k = kTwoPi / wl;
+        const float ka = k * amp;
+        if (!std::isfinite(ka) || ka <= 0.0F) {
+            continue;
+        }
         const float omega =
-            std::sqrt(kGravity * k) *
-            (std::isfinite(w.phase_speed) && w.phase_speed > 0.0F ? w.phase_speed : 1.0F);
-        const float q = clamp01(w.steepness) /
-                        std::max(k * amp * static_cast<float>(config_.waves.size()), 1.0e-3F);
-        const float phase = k * (d.x * wx + d.y * wz) - omega * t;
+            std::sqrt(kGravity * k) * (std::isfinite(w.phase_speed) && w.phase_speed > 0.0F
+                                           ? std::min(w.phase_speed, 50.0F)
+                                           : 1.0F);
+        const float q =
+            clamp01(w.steepness) / std::max(ka * static_cast<float>(config_.waves.size()), 1.0e-3F);
+        const float phase =
+            static_cast<float>(std::fmod(static_cast<double>(k) * (static_cast<double>(d.x) * wx +
+                                                                   static_cast<double>(d.y) * wz) -
+                                             static_cast<double>(omega) * static_cast<double>(t),
+                                         static_cast<double>(kTwoPi)));
         const Vec2f cs = slash::cos_sin(phase);
         const float c = cs.x;
         const float s = cs.y;
@@ -116,7 +140,6 @@ WaterSurfaceSample SpectralWaterSurface::evaluate_surface(float world_x, float w
         disp_y += amp * s;
         disp_z += q * amp * d.y * c;
 
-        const float ka = k * amp;
         dxdx -= q * d.x * d.x * ka * s;
         dzdz -= q * d.y * d.y * ka * s;
         dxdz -= q * d.x * d.y * ka * s;
@@ -142,7 +165,13 @@ WaterShadingResult SpectralWaterSurface::evaluate_optics(float water_depth, Vec3
     const Vec3 n = norm3(normal, {0.0F, 1.0F, 0.0F});
     const Vec3 l = norm3(sun_dir, {0.0F, 1.0F, 0.0F});
 
-    const float ndotv = clamp01(static_cast<float>(v.x * n.x + v.y * n.y + v.z * n.z));
+    const double vx = v.x;
+    const double vy = v.y;
+    const double vz = v.z;
+    const double nx = n.x;
+    const double ny = n.y;
+    const double nz = n.z;
+    const float ndotv = clamp01(static_cast<float>(vx * nx + vy * ny + vz * nz));
     const float om = 1.0F - ndotv;
     const float om5 = om * om * om * om * om;
     out.fresnel = clamp01(config_.fresnel_f0 + (1.0F - config_.fresnel_f0) * om5);
@@ -153,13 +182,13 @@ WaterShadingResult SpectralWaterSurface::evaluate_optics(float water_depth, Vec3
     const Vec2f c1 = slash::cos_sin(wx * 1.7F + wz * 1.3F - t * 2.1F);
     const Vec2f c2 = slash::cos_sin(wx * -1.4F + wz * 2.2F + t * 1.7F);
     const float caustic_raw = std::max(0.0F, c1.x * c2.x);
-    const float ndotl = clamp01(static_cast<float>(l.y));
-    const float caustic_atten = slash::exp(-depth * 0.35F);
+    const float ndotl = clamp01(slash::to_float(l.y));
+    const float caustic_atten = slash::exp(-std::min(depth * 0.35F, 40.0F));
     out.caustic_intensity =
         config_.caustic_strength * caustic_raw * caustic_raw * caustic_atten * ndotl;
 
     for (std::size_t ch = 0U; ch < 3U; ++ch) {
-        const float tr = clamp01(slash::exp(-config_.absorption_rgb[ch] * depth));
+        const float tr = clamp01(slash::exp(-std::min(config_.absorption_rgb[ch] * depth, 40.0F)));
         out.transmittance_rgb[ch] = tr;
         const float bed = clamp01(bed_rgb[ch]) + out.caustic_intensity * 0.35F;
         out.refracted_rgb[ch] = clamp01(bed * tr + config_.deep_scatter_rgb[ch] * (1.0F - tr));
@@ -177,23 +206,26 @@ std::vector<WaterClipmapRing> SpectralWaterSurface::build_clipmap_rings(Vec3 cam
     if (!std::isfinite(camera_pos.x) || !std::isfinite(camera_pos.z)) {
         return rings;
     }
-    const float base =
-        (std::isfinite(base_cell_size) && base_cell_size > 0.05F) ? base_cell_size : 1.0F;
+    const double base = (std::isfinite(base_cell_size) && base_cell_size > 0.05F)
+                            ? std::min(static_cast<double>(base_cell_size), 1.0e4)
+                            : 1.0;
     const int count = std::clamp(ring_count, 1, 12);
     rings.reserve(static_cast<std::size_t>(count));
-    float inner = 0.0F;
+    double inner = 0.0;
+    const double cam_x = camera_pos.x;
+    const double cam_z = camera_pos.z;
     for (int lvl = 0; lvl < count; ++lvl) {
-        const float cell = base * static_cast<float>(1 << lvl);
-        const float outer = cell * 32.0F;
-        const float snap = cell * 2.0F;
-        const float ox = std::floor(static_cast<float>(camera_pos.x) / snap) * snap;
-        const float oz = std::floor(static_cast<float>(camera_pos.z) / snap) * snap;
+        const double cell = base * static_cast<double>(1 << lvl);
+        const double outer = cell * 32.0;
+        const double snap = cell * 2.0;
+        const double ox = std::floor(cam_x / snap) * snap;
+        const double oz = std::floor(cam_z / snap) * snap;
         rings.push_back(WaterClipmapRing{
             .level = lvl,
-            .cell_size = cell,
-            .inner_radius = inner,
-            .outer_radius = outer,
-            .snapped_origin = {ox, oz},
+            .cell_size = static_cast<float>(cell),
+            .inner_radius = static_cast<float>(inner),
+            .outer_radius = static_cast<float>(outer),
+            .snapped_origin = {static_cast<float>(ox), static_cast<float>(oz)},
         });
         inner = outer;
     }
@@ -213,7 +245,7 @@ std::vector<float> SpectralWaterSurface::generate_fft_height_tile(std::uint32_t 
             const float wx = static_cast<float>(x) * inv_n * patch;
             const WaterSurfaceSample s = evaluate_surface(wx, wz, time_seconds);
             heights[static_cast<std::size_t>(z) * static_cast<std::size_t>(n) +
-                    static_cast<std::size_t>(x)] = static_cast<float>(s.displaced_position.y);
+                    static_cast<std::size_t>(x)] = slash::to_float(s.displaced_position.y);
         }
     }
     return heights;
