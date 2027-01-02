@@ -385,12 +385,13 @@ Result<ShaderPack> ShaderPack::load_file(const std::filesystem::path& path) {
     if (!in.is_open()) {
         return make_error(ErrorCode::NotFound, "failed opening shader pack: " + path.string());
     }
-    std::size_t byte_count = 0U;
-    if constexpr (sizeof(std::size_t) < sizeof(std::uintmax_t)) {
-        byte_count = static_cast<std::size_t>(file_size);
-    } else {
-        byte_count = file_size;
-    }
+    const std::size_t byte_count = [&]() noexcept -> std::size_t {
+        if constexpr (sizeof(std::size_t) < sizeof(std::uintmax_t)) {
+            return static_cast<std::size_t>(file_size);
+        } else {
+            return file_size;
+        }
+    }();
     std::vector<std::uint8_t> raw(byte_count);
     if (!raw.empty()) {
         in.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
