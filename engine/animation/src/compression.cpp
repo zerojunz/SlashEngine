@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <utility>
 
 namespace slash::animation {
@@ -32,18 +31,24 @@ std::array<float, 4> nlerp_quat(const std::array<float, 4>& a, const std::array<
 }
 
 std::uint16_t quantize_u16(float value, float lo, float hi) noexcept {
-    const float span = hi - lo;
-    if (!std::isfinite(value) || span <= 1e-12F) {
+    const double span = static_cast<double>(hi) - static_cast<double>(lo);
+    if (!std::isfinite(value) || !std::isfinite(lo) || !std::isfinite(hi) || !std::isfinite(span) ||
+        span <= 1e-12) {
         return 0U;
     }
-    const float norm = std::clamp((value - lo) / span, 0.0F, 1.0F);
-    const auto code = static_cast<std::int64_t>(std::llround(static_cast<double>(norm) * 65535.0));
+    const double norm =
+        std::clamp((static_cast<double>(value) - static_cast<double>(lo)) / span, 0.0, 1.0);
+    const auto code = static_cast<std::int64_t>(std::llround(norm * 65535.0));
     return static_cast<std::uint16_t>(std::clamp<std::int64_t>(code, 0, 65535));
 }
 
 float dequantize_u16(std::uint16_t code, float lo, float hi) noexcept {
-    const float t = static_cast<float>(code) / 65535.0F;
-    return lo + t * (hi - lo);
+    const double span = static_cast<double>(hi) - static_cast<double>(lo);
+    if (!std::isfinite(lo) || !std::isfinite(hi) || !std::isfinite(span)) {
+        return std::isfinite(lo) ? lo : 0.0F;
+    }
+    const double t = static_cast<double>(code) / 65535.0;
+    return static_cast<float>(static_cast<double>(lo) + t * span);
 }
 
 CompressedQuatSample encode_quat_sample(const std::array<float, 4>& xyzw) noexcept {
@@ -92,15 +97,23 @@ std::array<float, 4> decode_quat_sample(const CompressedQuatSample& s) noexcept 
 }
 
 std::pair<std::size_t, float> find_segment(const std::vector<float>& times, double time) noexcept {
-    if (times.size() <= 1U || time <= static_cast<double>(times.front())) {
+    if (times.size() <= 1U || !std::isfinite(time) || time <= static_cast<double>(times.front())) {
         return {0U, 0.0F};
     }
     if (time >= static_cast<double>(times.back())) {
         return {times.size() - 1U, 0.0F};
     }
-    const auto it = std::upper_bound(times.begin(), times.end(), static_cast<float>(time));
+    const auto it =
+        std::upper_bound(times.begin(), times.end(), time,
+                         [](double t, float key) noexcept { return t < static_cast<double>(key); });
     const auto hi = static_cast<std::size_t>(it - times.begin());
-    const std::size_t lo = hi > 0U ? hi - 1U : 0U;
+    if (hi == 0U) {
+        return {0U, 0.0F};
+    }
+    if (hi >= times.size()) {
+        return {times.size() - 1U, 0.0F};
+    }
+    const std::size_t lo = hi - 1U;
     const double span = static_cast<double>(times[hi]) - static_cast<double>(times[lo]);
     const float alpha = span > 1e-9 ? static_cast<float>(std::clamp(
                                           (time - static_cast<double>(times[lo])) / span, 0.0, 1.0))
@@ -114,7 +127,8 @@ Vec3 CompressedVec3Track::sample(double time) const noexcept {
     if (is_constant || quantized.empty()) {
         return constant_value;
     }
-    const auto [lo, alpha] = find_segment(times, time);
+    const auto [raw_lo, alpha] = find_segment(times, time);
+    const std::size_t lo = std::min(raw_lo, quantized.size() - 1U);
     const auto decode = [&](std::size_t idx) -> Vec3 {
         const auto& q = quantized[idx];
         return {dequantize_u16(q[0], bounds_min.x, bounds_max.x),
@@ -138,7 +152,8 @@ std::array<float, 4> CompressedQuatTrack::sample(double time) const noexcept {
     if (is_constant || quantized.empty()) {
         return constant_value;
     }
-    const auto [lo, alpha] = find_segment(times, time);
+    const auto [raw_lo, alpha] = find_segment(times, time);
+    const std::size_t lo = std::min(raw_lo, quantized.size() - 1U);
     const std::array<float, 4> a = decode_quat_sample(quantized[lo]);
     if (alpha <= 0.0F || lo + 1U >= quantized.size()) {
         return a;
@@ -157,8 +172,10 @@ BonePose CompressedBoneTrack::sample(double time) const noexcept {
 }
 
 std::size_t CompressedBoneTrack::memory_bytes() const noexcept {
-    return sizeof(CompressedBoneTrack) + bone_name.size() + position.memory_bytes() +
-           rotation.memory_bytes() + scale.memory_bytes();
+    return sizeof(CompressedBoneTrack) + bone_name.size() +
+           (position.memory_bytes() - sizeof(CompressedVec3Track)) +
+           (rotation.memory_bytes() - sizeof(CompressedQuatTrack)) +
+           (scale.memory_bytes() - sizeof(CompressedVec3Track));
 }
 
 float TypedValueTrack::sample_float(double time) const noexcept {
@@ -168,7 +185,8 @@ float TypedValueTrack::sample_float(double time) const noexcept {
     if (is_constant || float_values.size() == 1U) {
         return float_values.front();
     }
-    const auto [lo, alpha] = find_segment(times, time);
+    const auto [raw_lo, alpha] = find_segment(times, time);
+    const std::size_t lo = std::min(raw_lo, float_values.size() - 1U);
     if (alpha <= 0.0F || lo + 1U >= float_values.size()) {
         return float_values[lo];
     }
@@ -182,7 +200,8 @@ Vec3 TypedValueTrack::sample_vec3(double time) const noexcept {
     if (is_constant || vec3_values.size() == 1U) {
         return vec3_values.front();
     }
-    const auto [lo, alpha] = find_segment(times, time);
+    const auto [raw_lo, alpha] = find_segment(times, time);
+    const std::size_t lo = std::min(raw_lo, vec3_values.size() - 1U);
     if (alpha <= 0.0F || lo + 1U >= vec3_values.size()) {
         return vec3_values[lo];
     }
@@ -198,7 +217,8 @@ std::array<float, 4> TypedValueTrack::sample_quat(double time) const noexcept {
     if (is_constant || quat_values.size() == 1U) {
         return quat_values.front();
     }
-    const auto [lo, alpha] = find_segment(times, time);
+    const auto [raw_lo, alpha] = find_segment(times, time);
+    const std::size_t lo = std::min(raw_lo, quat_values.size() - 1U);
     if (alpha <= 0.0F || lo + 1U >= quat_values.size()) {
         return quat_values[lo];
     }
@@ -212,8 +232,9 @@ bool TypedValueTrack::sample_bool(double time) const noexcept {
     if (is_constant || bool_values.size() == 1U) {
         return bool_values.front() != 0U;
     }
-    const auto [lo, alpha] = find_segment(times, time);
+    const auto [raw_lo, alpha] = find_segment(times, time);
     (void)alpha;
+    const std::size_t lo = std::min(raw_lo, bool_values.size() - 1U);
     return bool_values[lo] != 0U;
 }
 
@@ -224,7 +245,7 @@ std::size_t TypedValueTrack::memory_bytes() const noexcept {
 }
 
 double CompressedClip::wrap_time(double time) const noexcept {
-    if (duration <= 1e-9) {
+    if (!std::isfinite(time) || !std::isfinite(duration) || duration <= 1e-9) {
         return 0.0;
     }
     if (loop == LoopMode::None) {
@@ -279,20 +300,26 @@ CompressedVec3Track compress_vec3_track(const std::vector<float>& times,
     if (count == 0U) {
         return out;
     }
-    out.constant_value = values.front();
-    Vec3 lo = values.front();
-    Vec3 hi = values.front();
+    auto sanitize_vec = [](Vec3 v) noexcept -> Vec3 {
+        return {std::isfinite(v.x) ? v.x : 0.0F, std::isfinite(v.y) ? v.y : 0.0F,
+                std::isfinite(v.z) ? v.z : 0.0F};
+    };
+    const float tol = (std::isfinite(tolerance) && tolerance >= 0.0F) ? tolerance : 1e-4F;
+    const Vec3 first = sanitize_vec(values.front());
+    out.constant_value = first;
+    Vec3 lo = first;
+    Vec3 hi = first;
     bool constant = true;
     for (std::size_t i = 1U; i < count; ++i) {
-        lo.x = std::min(lo.x, values[i].x);
-        lo.y = std::min(lo.y, values[i].y);
-        lo.z = std::min(lo.z, values[i].z);
-        hi.x = std::max(hi.x, values[i].x);
-        hi.y = std::max(hi.y, values[i].y);
-        hi.z = std::max(hi.z, values[i].z);
-        if (std::abs(values[i].x - values.front().x) > tolerance ||
-            std::abs(values[i].y - values.front().y) > tolerance ||
-            std::abs(values[i].z - values.front().z) > tolerance) {
+        const Vec3 v = sanitize_vec(values[i]);
+        lo.x = std::min(lo.x, v.x);
+        lo.y = std::min(lo.y, v.y);
+        lo.z = std::min(lo.z, v.z);
+        hi.x = std::max(hi.x, v.x);
+        hi.y = std::max(hi.y, v.y);
+        hi.z = std::max(hi.z, v.z);
+        if (std::abs(v.x - first.x) > tol || std::abs(v.y - first.y) > tol ||
+            std::abs(v.z - first.z) > tol) {
             constant = false;
         }
     }
@@ -306,9 +333,9 @@ CompressedVec3Track compress_vec3_track(const std::vector<float>& times,
     out.times.assign(times.begin(), times.begin() + static_cast<std::ptrdiff_t>(count));
     out.quantized.reserve(count);
     for (std::size_t i = 0U; i < count; ++i) {
-        out.quantized.push_back({quantize_u16(values[i].x, lo.x, hi.x),
-                                 quantize_u16(values[i].y, lo.y, hi.y),
-                                 quantize_u16(values[i].z, lo.z, hi.z)});
+        const Vec3 v = sanitize_vec(values[i]);
+        out.quantized.push_back({quantize_u16(v.x, lo.x, hi.x), quantize_u16(v.y, lo.y, hi.y),
+                                 quantize_u16(v.z, lo.z, hi.z)});
     }
     return out;
 }
@@ -422,8 +449,8 @@ CompressedClip compress_animation(const Animation& animation, std::string_view n
                 const auto f0 = static_cast<float>(first.as_double());
                 bool constant = true;
                 for (const Key& k : track.keys) {
-                    const auto v = k.value.is_number() ? static_cast<float>(k.value.as_double())
-                                                       : f0;
+                    const auto v =
+                        k.value.is_number() ? static_cast<float>(k.value.as_double()) : f0;
                     if (std::abs(v - f0) > settings.scalar_tolerance) {
                         constant = false;
                     }

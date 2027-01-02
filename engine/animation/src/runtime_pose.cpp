@@ -59,8 +59,11 @@ float vec3_len(Vec3 v) noexcept {
 }
 
 Vec3 vec3_norm(Vec3 v) noexcept {
+    if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) {
+        return {0.0F, 1.0F, 0.0F};
+    }
     const float l = vec3_len(v);
-    if (l <= 1e-8F) {
+    if (!std::isfinite(l) || l <= 1e-8F) {
         return {0.0F, 1.0F, 0.0F};
     }
     return {v.x / l, v.y / l, v.z / l};
@@ -79,7 +82,7 @@ void Inertializer::capture_transition(const std::vector<BonePose>& current_pose,
                                       const std::vector<BonePose>& target_pose,
                                       float duration_sec) {
     const std::size_t n = std::min(current_pose.size(), target_pose.size());
-    duration_ = std::max(duration_sec, 1e-4F);
+    duration_ = (std::isfinite(duration_sec) && duration_sec > 1e-4F) ? duration_sec : 1e-4F;
     elapsed_ = 0.0F;
     remaining_ = duration_;
     deltas_.resize(n);
@@ -92,9 +95,8 @@ void Inertializer::capture_transition(const std::vector<BonePose>& current_pose,
         d.scale_offset = {current_pose[i].scale.x - target_pose[i].scale.x,
                           current_pose[i].scale.y - target_pose[i].scale.y,
                           current_pose[i].scale.z - target_pose[i].scale.z};
-        d.rot_offset = quat_normalize(
-            quat_mul(quat_normalize(current_pose[i].rotation),
-                     quat_conj(quat_normalize(target_pose[i].rotation))));
+        d.rot_offset = quat_normalize(quat_mul(quat_normalize(current_pose[i].rotation),
+                                               quat_conj(quat_normalize(target_pose[i].rotation))));
         if (d.rot_offset[3] < 0.0F) {
             for (float& c : d.rot_offset) {
                 c = -c;
@@ -109,7 +111,8 @@ std::vector<BonePose> Inertializer::evaluate(const std::vector<BonePose>& target
     if (remaining_ <= 0.0F || deltas_.empty()) {
         return out;
     }
-    elapsed_ += std::max(dt_sec, 0.0F);
+    const float safe_dt = (std::isfinite(dt_sec) && dt_sec > 0.0F) ? dt_sec : 0.0F;
+    elapsed_ += safe_dt;
     remaining_ = std::max(0.0F, duration_ - elapsed_);
     const float u = std::clamp(elapsed_ / duration_, 0.0F, 1.0F);
     const float w = quintic_decay(u);
@@ -136,11 +139,14 @@ void SyncGroup::set_clips(std::vector<SyncClip> clips) {
 
 void SyncGroup::set_weight(std::size_t index, float weight) {
     if (index < clips_.size()) {
-        clips_[index].weight = std::max(weight, 0.0F);
+        clips_[index].weight = (std::isfinite(weight) && weight > 0.0F) ? weight : 0.0F;
     }
 }
 
 void SyncGroup::set_phase(double normalized_phase) noexcept {
+    if (!std::isfinite(normalized_phase)) {
+        return;
+    }
     double p = std::fmod(normalized_phase, 1.0);
     if (p < 0.0) {
         p += 1.0;
@@ -152,18 +158,25 @@ double SyncGroup::effective_duration() const noexcept {
     double weight_sum = 0.0;
     double dur_sum = 0.0;
     for (const SyncClip& clip : clips_) {
-        if (clip.weight > 0.0F && clip.duration > 1e-6) {
+        if (std::isfinite(clip.weight) && clip.weight > 0.0F && std::isfinite(clip.duration) &&
+            clip.duration > 1e-6) {
             weight_sum += static_cast<double>(clip.weight);
             dur_sum += static_cast<double>(clip.weight) * clip.duration;
         }
     }
     if (weight_sum <= 1e-9) {
-        return clips_.empty() ? 1.0 : std::max(clips_.front().duration, 1e-6);
+        if (clips_.empty() || !std::isfinite(clips_.front().duration)) {
+            return 1.0;
+        }
+        return std::max(clips_.front().duration, 1e-6);
     }
     return dur_sum / weight_sum;
 }
 
 double SyncGroup::advance(double dt_sec) {
+    if (!std::isfinite(dt_sec)) {
+        return phase_;
+    }
     const double eff = effective_duration();
     if (eff > 1e-9) {
         set_phase(phase_ + (dt_sec / eff));
@@ -223,10 +236,15 @@ DualQuaternion DualQuaternion::from_pose(const BonePose& pose) noexcept {
 }
 
 DualQuaternion DualQuaternion::normalized() const noexcept {
-    const float len2 = real[0] * real[0] + real[1] * real[1] + real[2] * real[2] +
-                       real[3] * real[3];
+    const float len2 =
+        real[0] * real[0] + real[1] * real[1] + real[2] * real[2] + real[3] * real[3];
     if (!std::isfinite(len2) || len2 <= 1e-12F) {
         return {};
+    }
+    for (const float c : dual) {
+        if (!std::isfinite(c)) {
+            return {};
+        }
     }
     const float inv = 1.0F / std::sqrt(len2);
     DualQuaternion out;
@@ -269,7 +287,7 @@ void skin_vertices_dqs(const std::vector<SkinVertex>& rest_vertices,
         bool has_pivot = false;
         for (std::size_t k = 0U; k < 4U; ++k) {
             const float w = src.weights[k];
-            if (w <= 0.0F) {
+            if (!std::isfinite(w) || w <= 0.0F) {
                 continue;
             }
             const std::size_t j = std::min<std::size_t>(src.joints[k], bone_dqs.size() - 1U);
@@ -323,7 +341,7 @@ void apply_sparse_morphs(std::vector<SkinVertex>& vertices,
     const std::size_t count = std::min(targets.size(), weights.size());
     for (std::size_t t = 0U; t < count; ++t) {
         const float w = weights[t];
-        if (std::abs(w) <= 1e-6F) {
+        if (!std::isfinite(w) || std::abs(w) <= 1e-6F) {
             continue;
         }
         for (const SparseMorphDelta& d : targets[t].deltas) {
@@ -348,10 +366,12 @@ FullBodyIkResult solve_full_body_ik(std::vector<IkChain> chains, float max_pelvi
                                     int iterations) {
     FullBodyIkResult result;
     const int iters = std::clamp(iterations, 1, 64);
+    const float safe_max_drop =
+        (std::isfinite(max_pelvis_drop) && max_pelvis_drop > 0.0F) ? max_pelvis_drop : 0.0F;
 
     float pelvis_drop = 0.0F;
     for (const IkChain& chain : chains) {
-        if (chain.joints.size() < 2U || chain.weight <= 0.0F) {
+        if (chain.joints.size() < 2U || !std::isfinite(chain.weight) || chain.weight <= 0.0F) {
             continue;
         }
         float total_len = 0.0F;
@@ -363,8 +383,8 @@ FullBodyIkResult solve_full_body_ik(std::vector<IkChain> chains, float max_pelvi
         const float dist = vec3_len({chain.target.x - chain.joints.front().x,
                                      chain.target.y - chain.joints.front().y,
                                      chain.target.z - chain.joints.front().z});
-        if (dist > total_len && chain.target.y < chain.joints.front().y) {
-            pelvis_drop = std::max(pelvis_drop, std::min(dist - total_len, max_pelvis_drop));
+        if (std::isfinite(dist) && dist > total_len && chain.target.y < chain.joints.front().y) {
+            pelvis_drop = std::max(pelvis_drop, std::min(dist - total_len, safe_max_drop));
         }
     }
     result.pelvis_offset_y = -pelvis_drop;
@@ -384,7 +404,7 @@ FullBodyIkResult solve_full_body_ik(std::vector<IkChain> chains, float max_pelvi
                                    chain.joints[i + 1U].z - chain.joints[i].z});
         }
         const Vec3 root = chain.joints.front();
-        const float w = std::clamp(chain.weight, 0.0F, 1.0F);
+        const float w = std::isfinite(chain.weight) ? std::clamp(chain.weight, 0.0F, 1.0F) : 0.0F;
         const Vec3 blended_target{
             chain.joints.back().x + (chain.target.x - chain.joints.back().x) * w,
             chain.joints.back().y + (chain.target.y - chain.joints.back().y) * w,
@@ -409,13 +429,40 @@ FullBodyIkResult solve_full_body_ik(std::vector<IkChain> chains, float max_pelvi
                                         chain.joints[i].y + dir.y * lengths[i],
                                         chain.joints[i].z + dir.z * lengths[i]};
             }
-            if (chain.use_pole && chain.joints.size() == 3U) {
-                const Vec3 mid_dir = vec3_norm({chain.pole.x - chain.joints[1].x,
-                                                chain.pole.y - chain.joints[1].y,
-                                                chain.pole.z - chain.joints[1].z});
-                chain.joints[1].x += mid_dir.x * 0.02F;
-                chain.joints[1].y += mid_dir.y * 0.02F;
-                chain.joints[1].z += mid_dir.z * 0.02F;
+        }
+        if (chain.use_pole && chain.joints.size() >= 3U) {
+            const Vec3 end = chain.joints.back();
+            const Vec3 axis_raw{end.x - root.x, end.y - root.y, end.z - root.z};
+            const float axis_len = vec3_len(axis_raw);
+            if (std::isfinite(axis_len) && axis_len > 1e-6F) {
+                const Vec3 axis{axis_raw.x / axis_len, axis_raw.y / axis_len,
+                                axis_raw.z / axis_len};
+                const Vec3 pole_rel{chain.pole.x - root.x, chain.pole.y - root.y,
+                                    chain.pole.z - root.z};
+                const float pole_along =
+                    pole_rel.x * axis.x + pole_rel.y * axis.y + pole_rel.z * axis.z;
+                const Vec3 pole_perp{pole_rel.x - axis.x * pole_along,
+                                     pole_rel.y - axis.y * pole_along,
+                                     pole_rel.z - axis.z * pole_along};
+                const float pole_perp_len = vec3_len(pole_perp);
+                if (std::isfinite(pole_perp_len) && pole_perp_len > 1e-6F) {
+                    const Vec3 pole_dir{pole_perp.x / pole_perp_len, pole_perp.y / pole_perp_len,
+                                        pole_perp.z / pole_perp_len};
+                    for (std::size_t k = 1U; k + 1U < chain.joints.size(); ++k) {
+                        const Vec3 j_rel{chain.joints[k].x - root.x, chain.joints[k].y - root.y,
+                                         chain.joints[k].z - root.z};
+                        const float j_along =
+                            j_rel.x * axis.x + j_rel.y * axis.y + j_rel.z * axis.z;
+                        const Vec3 j_perp{j_rel.x - axis.x * j_along, j_rel.y - axis.y * j_along,
+                                          j_rel.z - axis.z * j_along};
+                        const float j_perp_len = vec3_len(j_perp);
+                        if (std::isfinite(j_perp_len) && j_perp_len > 1e-6F) {
+                            chain.joints[k] = {root.x + axis.x * j_along + pole_dir.x * j_perp_len,
+                                               root.y + axis.y * j_along + pole_dir.y * j_perp_len,
+                                               root.z + axis.z * j_along + pole_dir.z * j_perp_len};
+                        }
+                    }
+                }
             }
         }
         const float err = vec3_len({chain.joints.back().x - blended_target.x,
@@ -429,30 +476,32 @@ FullBodyIkResult solve_full_body_ik(std::vector<IkChain> chains, float max_pelvi
 
 Vec3 FootLockState::update(Vec3 anim_foot_pos, float foot_speed, float terrain_height, float dt_sec,
                            const FootLockConfig& config) {
-    const float target_y = std::max(anim_foot_pos.y, terrain_height + config.foot_sole_offset);
+    const float safe_terrain = std::isfinite(terrain_height) ? terrain_height : 0.0F;
+    const float safe_speed = std::isfinite(foot_speed) ? foot_speed : 0.0F;
+    const float safe_dt = (std::isfinite(dt_sec) && dt_sec > 0.0F) ? dt_sec : 0.0F;
+    const float target_y = std::max(anim_foot_pos.y, safe_terrain + config.foot_sole_offset);
     const Vec3 grounded{anim_foot_pos.x, target_y, anim_foot_pos.z};
-    if (!locked_ && foot_speed <= config.lock_speed_threshold &&
-        anim_foot_pos.y <= terrain_height + config.foot_sole_offset + 0.08F) {
+    if (!locked_ && safe_speed <= config.lock_speed_threshold &&
+        anim_foot_pos.y <= safe_terrain + config.foot_sole_offset + 0.08F) {
         locked_ = true;
         locked_world_pos = grounded;
-    } else if (locked_ && foot_speed >= config.release_speed_threshold) {
+    } else if (locked_ && safe_speed >= config.release_speed_threshold) {
         locked_ = false;
     }
     const float target_weight = locked_ ? 1.0F : 0.0F;
-    const float step = std::clamp(config.blend_rate * std::max(dt_sec, 0.0F), 0.0F, 1.0F);
+    const float step = std::clamp(config.blend_rate * safe_dt, 0.0F, 1.0F);
     lock_weight_ += (target_weight - lock_weight_) * step;
     if (locked_) {
-        locked_world_pos.y = terrain_height + config.foot_sole_offset;
+        locked_world_pos.y = safe_terrain + config.foot_sole_offset;
     }
     return {grounded.x + (locked_world_pos.x - grounded.x) * lock_weight_,
             grounded.y + (locked_world_pos.y - grounded.y) * lock_weight_,
             grounded.z + (locked_world_pos.z - grounded.z) * lock_weight_};
 }
 
-std::vector<BonePose>
-retarget_pose_runtime(const std::vector<RetargetBoneSpec>& source_skeleton,
-                      const std::vector<RetargetBoneSpec>& target_skeleton,
-                      const std::vector<BonePose>& source_pose) {
+std::vector<BonePose> retarget_pose_runtime(const std::vector<RetargetBoneSpec>& source_skeleton,
+                                            const std::vector<RetargetBoneSpec>& target_skeleton,
+                                            const std::vector<BonePose>& source_pose) {
     std::unordered_map<std::string, std::size_t> src_by_name;
     src_by_name.reserve(source_skeleton.size());
     for (std::size_t i = 0U; i < source_skeleton.size(); ++i) {
@@ -476,9 +525,12 @@ retarget_pose_runtime(const std::vector<RetargetBoneSpec>& source_skeleton,
                 quat_normalize(quat_mul(quat_normalize(sp.rotation), quat_conj(src_rest)));
             pose.rotation = quat_normalize(quat_mul(delta_rot, pose.rotation));
             if (tgt.parent < 0) {
-                const float src_h = std::max(std::abs(src.rest_local_pos.y), 1e-3F);
-                const float tgt_h = std::max(std::abs(tgt.rest_local_pos.y), 1e-3F);
-                const float ratio = tgt_h / src_h;
+                float ratio = 1.0F;
+                if (std::isfinite(src.rest_local_pos.y) && std::isfinite(tgt.rest_local_pos.y) &&
+                    std::abs(src.rest_local_pos.y) >= 1e-3F &&
+                    std::abs(tgt.rest_local_pos.y) >= 1e-3F) {
+                    ratio = std::abs(tgt.rest_local_pos.y) / std::abs(src.rest_local_pos.y);
+                }
                 pose.position = {
                     tgt.rest_local_pos.x + (sp.position.x - src.rest_local_pos.x) * ratio,
                     tgt.rest_local_pos.y + (sp.position.y - src.rest_local_pos.y) * ratio,

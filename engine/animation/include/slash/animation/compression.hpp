@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <variant>
 #include <vector>
 
 namespace slash::animation {
@@ -50,7 +49,7 @@ struct CompressedBoneTrack {
     std::uint32_t bone_index = 0U;
     CompressedVec3Track position;
     CompressedQuatTrack rotation;
-    CompressedVec3Track scale;
+    CompressedVec3Track scale{.is_constant = true, .constant_value = {1.0F, 1.0F, 1.0F}};
 
     [[nodiscard]] BonePose sample(double time) const noexcept;
     [[nodiscard]] std::size_t memory_bytes() const noexcept;

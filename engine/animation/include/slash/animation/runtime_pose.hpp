@@ -133,9 +133,8 @@ struct FullBodyIkResult {
     float max_error = 0.0F;
 };
 
-[[nodiscard]] FullBodyIkResult solve_full_body_ik(std::vector<IkChain> chains,
-                                                  float max_pelvis_drop = 0.35F,
-                                                  int iterations = 16);
+[[nodiscard]] FullBodyIkResult
+solve_full_body_ik(std::vector<IkChain> chains, float max_pelvis_drop = 0.35F, int iterations = 16);
 
 struct FootLockConfig {
     float lock_speed_threshold = 0.15F;

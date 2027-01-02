@@ -45,9 +45,9 @@ TEST_CASE("CompressedClip strips constant tracks, quantizes TRS, and eliminates 
     for (int i = 0; i <= 20; ++i) {
         const float angle = static_cast<float>(i) * 0.05F * std::numbers::pi_v<float> * 0.5F;
         const Vec2f cs = slash::cos_sin(angle * 0.5F);
-        rot.keys.push_back({static_cast<double>(i) * 0.05,
-                            json::Array{0.0, static_cast<double>(cs.y), 0.0,
-                                        static_cast<double>(cs.x)}});
+        rot.keys.push_back(
+            {static_cast<double>(i) * 0.05,
+             json::Array{0.0, static_cast<double>(cs.y), 0.0, static_cast<double>(cs.x)}});
     }
     anim.tracks.push_back(std::move(rot));
 
