@@ -1,4 +1,5 @@
 add_library(slash_core
+    src/alloc.cpp
     src/assert.cpp
     src/easing.cpp
     src/expression.cpp
