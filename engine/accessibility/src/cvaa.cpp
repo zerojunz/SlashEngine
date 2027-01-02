@@ -157,10 +157,11 @@ Vec3 apply_daltonization(Vec3 linear_rgb, const ColorFilterSettings& settings) n
     if (settings.mode != ColorblindMode::None && strength > zero) {
         constexpr float kRgbToLms[9] = {17.8824F, 43.5161F,   4.11935F,  3.45565F, 27.1554F,
                                         3.86714F, 0.0299566F, 0.184309F, 1.46709F};
-        // NOLINTNEXTLINE(modernize-use-std-numbers)
+        // NOLINTBEGIN(modernize-use-std-numbers)
         constexpr float kLmsToRgb[9] = {0.0809444F,    -0.130504F,   0.116721F,
                                         -0.0102485F,   0.0540193F,   -0.113615F,
                                         -0.000365297F, -0.00412161F, 0.693511F};
+        // NOLINTEND(modernize-use-std-numbers)
         constexpr float kProtan[9] = {0.0F, 2.02344F, -2.52581F, 0.0F, 1.0F,
                                       0.0F, 0.0F,     0.0F,      1.0F};
         constexpr float kDeutan[9] = {1.0F,     0.0F, 0.0F, 0.494207F, 0.0F,
