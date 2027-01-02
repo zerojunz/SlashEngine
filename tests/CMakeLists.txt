@@ -322,6 +322,7 @@ add_executable(slash_tests
     test_ui_controls.cpp
     test_ui_menus.cpp
     test_ui_drag.cpp
+    test_ui_scale_rich_virtual.cpp
     test_ui_scroll.cpp
     test_unity_build.cpp
     test_upscaler.cpp

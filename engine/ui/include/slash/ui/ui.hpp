@@ -8,6 +8,7 @@
 #include "slash/input/input.hpp"
 #include "slash/render/device.hpp"
 #include "slash/text/text.hpp"
+#include "slash/ui/scaling.hpp"
 #include "slash/world/canvas_layer.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
@@ -43,6 +44,7 @@ struct Settings {
     double button_shortcut_feedback_highlight_time = 0.2;
     std::string accessibility_support = "auto";
     bool screen_reader_active = false;
+    CanvasScaling scaling{}; // NOLINT(readability-redundant-member-init)
     bool operator==(const Settings&) const = default;
 };
 
@@ -384,6 +386,7 @@ struct Problem {
 
 struct Layout {
     Vec2 viewport;
+    ScaledViewport scaled_viewport;
     std::vector<world::Canvas> canvases;
     std::vector<Placed> controls;
     std::unordered_map<entt::entity, std::size_t> index;
