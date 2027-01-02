@@ -310,6 +310,7 @@ add_executable(slash_tests
     test_syntax_highlighter.cpp
     test_taa.cpp
     test_temporal_upscaler.cpp
+    test_terrain_streaming_rvt.cpp
     test_test_run.cpp
     test_text.cpp
     test_text_edit.cpp

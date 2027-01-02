@@ -101,6 +101,7 @@ add_library(slash_scene3d
     src/surface_tool.cpp
     src/surface_tree.cpp
     src/terrain.cpp
+    src/terrain_streaming.cpp
     src/vehicle.cpp
     src/cluster_streaming.cpp
     src/virtual_geometry.cpp
