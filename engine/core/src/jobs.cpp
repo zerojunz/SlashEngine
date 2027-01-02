@@ -35,9 +35,9 @@ struct Pool::Task {
 #pragma warning(disable : 4324)
 #endif
 struct Pool::Group {
-    std::function<void(std::size_t)> run;
-    std::size_t elements = 0;
     alignas(64) std::atomic<std::size_t> next{0};
+    std::size_t elements = 0;
+    std::function<void(std::size_t)> run;
     alignas(64) std::atomic<std::size_t> processed{0};
 };
 #ifdef _MSC_VER
