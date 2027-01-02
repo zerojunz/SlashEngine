@@ -342,4 +342,32 @@ TEST_CASE("shape_space: learns 3 planted modes within 2 deg, round-trips bit-exa
         auto oob_built = scene3d::build_standard_head(*base, oob_face, dir_reader);
         CHECK_FALSE(oob_built.ok());
     }
+
+    {
+        scene3d::ShapeSpace with_skin = learned.value();
+        scene3d::SkinStatistics stats;
+        scene3d::RegionSkin nose;
+        nose.pore_mm = 0.28;
+        nose.pore_spacing_mm = 0.72;
+        nose.colour_spread = 0.04;
+        nose.colour_mean = {static_cast<real_t>(0.55), static_cast<real_t>(0.36),
+                            static_cast<real_t>(0.27)};
+        nose.gloss = 0.64;
+        stats.regions.emplace_back("nose", nose);
+        with_skin.skin = stats;
+
+        const fs::path skin_json = dir / "with_skin.shapes.json";
+        REQUIRE(scene3d::write_shape_space(*base, with_skin, skin_json.string()).ok());
+        const auto skin_loaded = scene3d::read_shape_space(skin_json.string());
+        REQUIRE_MESSAGE(skin_loaded.ok(), skin_loaded.error().message);
+        REQUIRE(skin_loaded.value().skin.has_value());
+        REQUIRE(skin_loaded.value().skin->regions.size() == 1U);
+        CHECK(skin_loaded.value().skin->regions[0].first == "nose");
+        CHECK(skin_loaded.value().skin->regions[0].second.pore_mm == doctest::Approx(0.28));
+        CHECK(skin_loaded.value().skin->regions[0].second.pore_spacing_mm == doctest::Approx(0.72));
+        CHECK(skin_loaded.value().skin->regions[0].second.colour_spread == doctest::Approx(0.04));
+        CHECK(skin_loaded.value().skin->regions[0].second.gloss == doctest::Approx(0.64));
+        CHECK(slash::to_float(skin_loaded.value().skin->regions[0].second.colour_mean.x) ==
+              doctest::Approx(0.55F));
+    }
 }

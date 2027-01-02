@@ -2,6 +2,7 @@
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
+#include "slash/core/sha256.hpp"
 #include "slash/exporter/commands.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/render/device.hpp"
@@ -10,11 +11,14 @@
 #include "slash/scene3d/character.hpp"
 #include "slash/scene3d/face_base.hpp"
 #include "slash/scene3d/face_join.hpp"
+#include "slash/scene3d/painted_face.hpp"
+#include "slash/scene3d/skin_statistics.hpp"
 #include "slash/scene3d/standard_head.hpp"
 #include "slash/world/character.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/face.hpp"
+#include "slash/world/painted_skin.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -491,6 +495,38 @@ int main() {
         sw->destroy_mesh(skin_mesh.value());
         sw->destroy_texture(region_target.value());
         sw->destroy_texture(color_target.value());
+
+        const slash::world::SkinCanvas hero_canvas =
+            slash::scene3d::skin_canvas(*base.value(), hero_head.value(), 512);
+        const auto img_hash = [](const slash::render::Image& img) -> std::string {
+            const std::string_view bytes(reinterpret_cast<const char*>(img.pixels.data()),
+                                         img.pixels.size());
+            return slash::sha256_hex(bytes).substr(0, 12);
+        };
+        for (const float melanin : {0.1F, 0.5F, 0.9F}) {
+            for (const float age : {25.0F, 70.0F}) {
+                slash::world::CharacterFace pf = parsed_hero.value();
+                pf.tone.melanin = melanin;
+                pf.age = age;
+                pf.skin.resolution = 512;
+                const slash::world::PaintedSkin ps = slash::world::paint_skin(hero_canvas, pf);
+                const slash::scene3d::SkinStatistics st = slash::scene3d::measure_skin(
+                    *base.value(), hero_head.value(), ps.albedo, ps.cavity, ps.roughness);
+                double nose_pore = 0.0;
+                for (const auto& [rname, rskin] : st.regions) {
+                    if (rname == "nose") {
+                        nose_pore = rskin.pore_mm;
+                        break;
+                    }
+                }
+                std::printf("painted_skin melanin=%.1f age=%.0f: albedo=%s normal=%s roughness=%s "
+                            "cavity=%s scatter=%s nose_pore_mm=%.3f\n",
+                            static_cast<double>(melanin), static_cast<double>(age),
+                            img_hash(ps.albedo).c_str(), img_hash(ps.normal).c_str(),
+                            img_hash(ps.roughness).c_str(), img_hash(ps.cavity).c_str(),
+                            img_hash(ps.scatter).c_str(), nose_pore);
+            }
+        }
     }
 
     std::filesystem::remove_all(project_dir, ec);

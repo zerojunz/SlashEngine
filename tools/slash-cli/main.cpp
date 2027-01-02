@@ -617,6 +617,7 @@ struct Engine {
         } else {
             slash::exporter::register_export_commands(commands);
             slash::scene3d::set_face_base_source(slash::exporter::installed_face_base_source());
+            slash::scene3d::set_painted_skin_cache(slash::exporter::installed_painted_skin_cache());
         }
         command::SessionOptions session_options = options;
         session_options.capture_logs = false;

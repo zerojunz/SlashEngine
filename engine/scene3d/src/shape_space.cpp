@@ -302,6 +302,23 @@ Result<std::pair<std::string, std::string>> serialize_shape_space(const FaceBase
         modes_json.push_back(std::move(entry));
     }
     doc["modes"] = std::move(modes_json);
+    if (space.skin && !space.skin->regions.empty()) {
+        json::Value regions_obj = json::Object{};
+        for (const auto& [rname, rs] : space.skin->regions) {
+            json::Value ro = json::Object{};
+            ro["pore_mm"] = rs.pore_mm;
+            ro["pore_spacing_mm"] = rs.pore_spacing_mm;
+            ro["colour_spread"] = rs.colour_spread;
+            ro["colour_mean"] = json::Array{static_cast<double>(rs.colour_mean.x),
+                                            static_cast<double>(rs.colour_mean.y),
+                                            static_cast<double>(rs.colour_mean.z)};
+            ro["gloss"] = rs.gloss;
+            regions_obj[rname] = std::move(ro);
+        }
+        json::Value skin_obj = json::Object{};
+        skin_obj["regions"] = std::move(regions_obj);
+        doc["skin"] = std::move(skin_obj);
+    }
     std::string json_text = json::write(doc, json::Style::Pretty) + "\n";
 
     return std::make_pair(std::move(json_text), std::move(glb_bytes).value());
@@ -384,6 +401,41 @@ Result<ShapeSpace> read_shape_space(std::string_view json_path, const ModelReade
         out.modes[mi].name = modes_arr[mi].find("name")->as_string();
         const double sigma_mm = modes_arr[mi].find("sigma_mm")->as_double();
         out.modes[mi].sigma = static_cast<float>(sigma_mm * 0.001);
+    }
+    if (const json::Value* skin_val = doc.find("skin");
+        skin_val != nullptr && skin_val->is_object()) {
+        if (const json::Value* reg_obj = skin_val->find("regions");
+            reg_obj != nullptr && reg_obj->is_object()) {
+            SkinStatistics stats;
+            for (const auto& [rname, rv] : reg_obj->as_object()) {
+                if (!rv.is_object()) {
+                    continue;
+                }
+                RegionSkin rs;
+                if (const json::Value* v = rv.find("pore_mm"); v != nullptr) {
+                    rs.pore_mm = v->as_double();
+                }
+                if (const json::Value* v = rv.find("pore_spacing_mm"); v != nullptr) {
+                    rs.pore_spacing_mm = v->as_double();
+                }
+                if (const json::Value* v = rv.find("colour_spread"); v != nullptr) {
+                    rs.colour_spread = v->as_double();
+                }
+                if (const json::Value* v = rv.find("colour_mean");
+                    v != nullptr && v->is_array() && v->as_array().size() == 3U) {
+                    rs.colour_mean = {static_cast<real_t>(v->as_array()[0].as_double()),
+                                      static_cast<real_t>(v->as_array()[1].as_double()),
+                                      static_cast<real_t>(v->as_array()[2].as_double())};
+                }
+                if (const json::Value* v = rv.find("gloss"); v != nullptr) {
+                    rs.gloss = v->as_double();
+                }
+                stats.regions.emplace_back(rname, rs);
+            }
+            if (!stats.regions.empty()) {
+                out.skin = std::move(stats);
+            }
+        }
     }
     if (!mesh.blend_shapes.empty()) {
         if (mesh.blend_shapes.size() != out.modes.size()) {

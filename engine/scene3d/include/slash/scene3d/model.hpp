@@ -38,6 +38,8 @@ struct ModelMaterial {
     int roughness_image = -1;
     int normal_image = -1;
     int emission_image = -1;
+    int scatter_image = -1;
+    int cavity_image = -1;
 };
 
 struct VertexWeights {

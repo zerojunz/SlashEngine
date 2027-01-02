@@ -2902,6 +2902,10 @@ Reply face_learn(Session& session, const json::Value& params) {
     if (const json::Value* mm = params.find("max_modes"); mm != nullptr) {
         max_modes = static_cast<int>(mm->as_int());
     }
+    bool learn_skin = true;
+    if (const json::Value* sk = params.find("skin"); sk != nullptr) {
+        learn_skin = sk->as_bool();
+    }
 
     auto base_res = ensure_face_base(session);
     if (!base_res) {
@@ -2912,6 +2916,7 @@ Reply face_learn(Session& session, const json::Value& params) {
 
     std::vector<std::vector<Vec3>> fitted_heads;
     fitted_heads.reserve(face_paths.size());
+    std::vector<scene3d::SkinStatistics> skin_samples;
     for (std::size_t i = 0; i < face_paths.size(); ++i) {
         const std::string ptr = "/faces/" + std::to_string(i);
         const std::string& fpath = face_paths[i].as_string();
@@ -2939,12 +2944,79 @@ Reply face_learn(Session& session, const json::Value& params) {
         if (!built) {
             return param_error(code::kInvalidParams, ptr, built.error().message);
         }
+        if (learn_skin && !parsed.value().maps.albedo.empty() &&
+            !parsed.value().maps.roughness.empty() &&
+            (!parsed.value().maps.cavity.empty() || !parsed.value().maps.normal.empty())) {
+            const auto& bm = built.value().model;
+            if (!bm.materials.empty()) {
+                const auto& sm = bm.materials[0];
+                const int detail_idx =
+                    !parsed.value().maps.cavity.empty() ? sm.cavity_image : sm.normal_image;
+                if (sm.albedo_image >= 0 && detail_idx >= 0 && sm.roughness_image >= 0 &&
+                    static_cast<std::size_t>(sm.albedo_image) < bm.images.size() &&
+                    static_cast<std::size_t>(detail_idx) < bm.images.size() &&
+                    static_cast<std::size_t>(sm.roughness_image) < bm.images.size()) {
+                    scene3d::SkinStatistics st = scene3d::measure_skin(
+                        base, built.value(),
+                        bm.images[static_cast<std::size_t>(sm.albedo_image)].image,
+                        bm.images[static_cast<std::size_t>(detail_idx)].image,
+                        bm.images[static_cast<std::size_t>(sm.roughness_image)].image);
+                    if (!st.regions.empty()) {
+                        skin_samples.push_back(std::move(st));
+                    }
+                }
+            }
+        }
         fitted_heads.push_back(std::move(built.value().rest));
     }
 
     auto learned = scene3d::learn_shape_space(base, fitted_heads, keep_variance, max_modes);
     if (!learned) {
         return param_error(code::kInvalidParams, "/faces", learned.error().message);
+    }
+    if (learn_skin && !skin_samples.empty()) {
+        struct Sum {
+            double pore_mm = 0.0;
+            double pore_spacing_mm = 0.0;
+            double colour_spread = 0.0;
+            double cr = 0.0;
+            double cg = 0.0;
+            double cb = 0.0;
+            double gloss = 0.0;
+            int n = 0;
+        };
+        std::map<std::string, Sum> merged;
+        for (const scene3d::SkinStatistics& sample : skin_samples) {
+            for (const auto& [rname, rs] : sample.regions) {
+                Sum& acc = merged[rname];
+                acc.pore_mm += rs.pore_mm;
+                acc.pore_spacing_mm += rs.pore_spacing_mm;
+                acc.colour_spread += rs.colour_spread;
+                acc.cr += static_cast<double>(rs.colour_mean.x);
+                acc.cg += static_cast<double>(rs.colour_mean.y);
+                acc.cb += static_cast<double>(rs.colour_mean.z);
+                acc.gloss += rs.gloss;
+                ++acc.n;
+            }
+        }
+        scene3d::SkinStatistics avg;
+        for (const auto& [rname, acc] : merged) {
+            if (acc.n <= 0) {
+                continue;
+            }
+            const double inv = 1.0 / static_cast<double>(acc.n);
+            avg.regions.emplace_back(
+                rname, scene3d::RegionSkin{.pore_mm = acc.pore_mm * inv,
+                                           .pore_spacing_mm = acc.pore_spacing_mm * inv,
+                                           .colour_spread = acc.colour_spread * inv,
+                                           .gloss = acc.gloss * inv,
+                                           .colour_mean = {static_cast<real_t>(acc.cr * inv),
+                                                           static_cast<real_t>(acc.cg * inv),
+                                                           static_cast<real_t>(acc.cb * inv)}});
+        }
+        if (!avg.regions.empty()) {
+            learned.value().skin = std::move(avg);
+        }
     }
 
     const std::string shapes_path = "faces/" + stem + std::string(world::kShapesSuffix);
@@ -3388,7 +3460,10 @@ void register_face_commands(Registry& registry) {
             {{"faces", std::move(learn_faces)},
              {"name", text_property("Output space name (slugified into faces/<slug>.shapes.*).")},
              {"keep_variance", std::move(learn_keep)},
-             {"max_modes", std::move(learn_max)}},
+             {"max_modes", std::move(learn_max)},
+             {"skin",
+              property("boolean",
+                       "Learn per-region skin statistics from fitted maps. Default true.")}},
             {"faces", "name"}),
         .handler = face_learn,
     });

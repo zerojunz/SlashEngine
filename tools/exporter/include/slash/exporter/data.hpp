@@ -3,6 +3,7 @@
 #include "slash/core/result.hpp"
 #include "slash/exporter/toolchains.hpp"
 #include "slash/scene3d/face_base.hpp"
+#include "slash/scene3d/painted_face.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -43,5 +44,8 @@ void set_data_dir_for_test(std::filesystem::path dir);
 
 [[nodiscard]] scene3d::FaceBaseSource
 installed_face_base_source(const std::filesystem::path& dir = {});
+
+[[nodiscard]] scene3d::PaintedSkinCacheHook
+installed_painted_skin_cache(const std::filesystem::path& dir = {});
 
 }

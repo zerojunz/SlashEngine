@@ -2411,6 +2411,17 @@ std::vector<json::ValidationError> validate_face_semantics(const json::Value& do
                 errors.push_back({ptr("/" + std::string(field)), std::move(msg)});
             }
         }
+        if (const json::Value* skin = doc.find("skin"); skin != nullptr && skin->is_object()) {
+            if (const json::Value* res = skin->find("resolution"); res != nullptr) {
+                const auto val = static_cast<std::int64_t>(res->as_double());
+                if (val != 512 && val != 1024 && val != 2048 && val != 4096 && val != 8192) {
+                    errors.push_back(
+                        {ptr("/skin/resolution"),
+                         "resolution for head \"standard\" must be one of 512, 1024, 2048, 4096, "
+                         "8192"});
+                }
+            }
+        }
     } else if (!inherits_head) {
         if (doc.find("baked") != nullptr) {
             errors.push_back({ptr("/baked"), "baked is only valid when head is \"standard\""});

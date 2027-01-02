@@ -1869,7 +1869,8 @@ Learns a principal-component shape space (`faces/<slug>.shapes.json` and `faces/
 from three or more standard `.face.json` files (`faces`) built on the active face base. Mean-centres
 the vertex positions, solves the `k × k` Gram eigensystem (`symmetric_eigen`) to extract unit modes
 `mode_00..` with per-mode `sigma_mm`, keeps modes until cumulative variance reaches `keep_variance`
-(default `0.995`) up to `max_modes` (default `64`), and returns `shapes`, `files`
+(default `0.995`) up to `max_modes` (default `64`), optionally records averaged per-region skin
+statistics from fitted faces when `skin` is true (the default), and returns `shapes`, `files`
 (`[{path, bytes, hash}]`), `modes` and `variance` (share per mode). Fewer than 3 faces is `-32602`
 at `/faces`; a procedural face in `faces` is `-32602` at `/faces/<i>`. Supports `dry_run` and
 `undo`. Needs: `read`, `edit`, `filesystem`.

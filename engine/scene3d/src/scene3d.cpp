@@ -286,6 +286,12 @@ void fill_model_textures(render::Material3D& out, const ModelMaterial& from,
     if (from.standard.emission_enabled) {
         out.emission_texture = texture(from.emission_image, true, render::MipMode::Srgb);
     }
+    if (from.scatter_image >= 0) {
+        out.skin.scatter_texture = texture(from.scatter_image, false, render::MipMode::Linear);
+    }
+    if (from.cavity_image >= 0) {
+        out.skin.cavity_texture = texture(from.cavity_image, false, render::MipMode::Linear);
+    }
 }
 
 std::vector<std::uint32_t> without_torn(const std::vector<std::uint32_t>& all,

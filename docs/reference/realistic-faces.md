@@ -239,16 +239,38 @@ note}]}`. Sessions without the `network` capability answer only from the configu
 
 Standard heads assign `look: "skin"` to the `skin` surface (`subsurface_enabled`,
 `subsurface_transmittance_enabled`, broad lobe `skin_roughness_2: 0.62`, `skin_lobe_mix: 0.85`,
-`scatter_distance_mm: 3.6`), with an initial region roughness map setting lips to `0.28` and the
-rest of the skin to `0.42` until the painted-skin milestone replaces it. Both the real-time
-clustered renderer (`mesh.hlsl` including the `mesh_plain` variant, `subsurface.hlsl`, and their
-CPU twins) and the CPU/GPU path tracers (`path_trace.cpp` and `ray_light.comp`) shade skin with two
-GGX specular
-lobes at `f0 = 0.028`, pore-cavity specular occlusion, distance-faded reoriented detail normals,
-and Burley normalized diffusion (`kBurleyRatio = {1.0, 0.389, 0.194}`, screen-space 16-tap
-separable marginal blur in real time and 3-axis × 3-channel MIS disc probe sampling in the path
-tracers). Per-region visual parity between real-time and path-traced frames is measured with
-`render::perceptual_difference`.
+`scatter_distance_mm: 3.6`). Both the real-time clustered renderer (`mesh.hlsl` including the
+`mesh_plain` variant, `subsurface.hlsl`, and their CPU twins) and the CPU/GPU path tracers
+(`path_trace.cpp` and `ray_light.comp`) shade skin with two GGX specular lobes at `f0 = 0.028`,
+pore-cavity specular occlusion, distance-faded reoriented detail normals, and Burley normalized
+diffusion (`kBurleyRatio = {1.0, 0.389, 0.194}`, screen-space 16-tap separable marginal blur in
+real time and 3-axis × 3-channel MIS disc probe sampling in the path tracers). Per-region visual
+parity between real-time and path-traced frames is measured with `render::perceptual_difference`.
+
+## Painted skin
+
+When a standard face does not supply fitted maps under `maps`, `build_standard_head` paints five
+square maps (`albedo`, `normal`, `roughness`, `cavity` and `scatter`) at `skin.resolution` (one of
+`512`, `1024`, `2048`, `4096`, `8192`; default `2048`) through `world::paint_skin` and
+`scene3d::painted_face_maps`:
+
+1. **Pigment & blood (`skin_reflectance`, `skin_layers`, `estimate_tone`):** Computes linear RGB at
+   650, 550 and 450 nm from Jacques's eumelanin/pheomelanin epidermis absorption and Prahl's
+   oxy-/deoxyhaemoglobin dermis absorption with Kubelka–Munk `R∞`, modulated per region (+40% blood
+   on cheeks, nose and ears; +15% melanin round the eyes; grey-blue shadow in the beard zone) and
+   by `tone` (`melanin`, `eumelanin`, `blood`).
+2. **Real-scale micro-detail (`skin_canvas`, `paint_skin`):** Places pores in millimetre cells on
+   the rest surface (larger on the nose and chin, finest round the eyes, none on lips), fine lines
+   along expression-compression `tension`, deeper `crease` folds, region roughness (forehead, nose,
+   chin `0.36`; cheeks `0.48`; lips `0.25`, scaled by `skin.oil`), scatter distance scales (nose
+   and ears `1.3`, forehead `0.8`, else `1.0`), and `age` scaling of pore radius, lines and
+   blotches. `marks` project onto the 76 standard landmarks via `mark_standard_landmark`.
+3. **Cache & studio statistics (`measure_skin`, `skin_outside`, `installed_painted_skin_cache`):**
+   Hosts cache painted maps under `$SLASH_DATA_DIR/skin/<key>/` keyed by base key, face parameters,
+   resolution, target skin statistics and cache version. `face.learn` (with `skin: true`, the
+   default) measures per-region pore size, spacing, Oklab colour mean/spread and gloss from fitted
+   faces into `.shapes.json` so faces referencing that `shape_space` inherit the studio's skin
+   statistics.
 
 ## The proof
 

@@ -908,8 +908,9 @@ void add_standard_head(const StandardHead& head, const StandardHeadPlacement& pl
     material_map.reserve(head.model.materials.size());
     for (const ModelMaterial& mat : head.model.materials) {
         ModelMaterial copy = mat;
-        for (int* img : {&copy.albedo_image, &copy.metallic_image, &copy.roughness_image,
-                         &copy.normal_image, &copy.emission_image}) {
+        for (int* img :
+             {&copy.albedo_image, &copy.metallic_image, &copy.roughness_image, &copy.normal_image,
+              &copy.emission_image, &copy.scatter_image, &copy.cavity_image}) {
             if (*img >= 0) {
                 *img += image_base;
             }
