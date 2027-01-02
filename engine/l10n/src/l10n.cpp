@@ -305,7 +305,8 @@ void read_string(const json::Value* object, std::string_view key, std::string& o
 }
 
 bool translation_suffix(std::string_view path) {
-    return path.ends_with(".csv") || path.ends_with(".po") || path.ends_with(".mo");
+    return path.ends_with(".csv") || path.ends_with(".po") || path.ends_with(".mo") ||
+           path.ends_with(".xlf") || path.ends_with(".xliff");
 }
 
 void load_sources(State& state, asset::Assets& assets) {
@@ -317,7 +318,8 @@ void load_sources(State& state, asset::Assets& assets) {
     for (const std::string& path : state.settings.translations) {
         Source source;
         source.path = path;
-        if (path.ends_with(".po") || path.ends_with(".mo")) {
+        if (path.ends_with(".po") || path.ends_with(".mo") || path.ends_with(".xlf") ||
+            path.ends_with(".xliff")) {
             auto loaded = assets.load<TranslationFile>(path);
             if (!loaded) {
                 state.load_problems.push_back({path, 0, loaded.error().message});
@@ -394,6 +396,14 @@ json::Value settings_schema() {
     schema["properties"]["force_right_to_left"] =
         boolean(false, "Lay out every control right to left but those set to ltr, to check a "
                        "layout before a right-to-left translation exists.");
+    json::Value remaps;
+    remaps["type"] = "object";
+    remaps["additionalProperties"]["type"] = "object";
+    remaps["additionalProperties"]["additionalProperties"]["type"] = "string";
+    remaps["description"] =
+        "Localized asset and voice-over path remappings: maps a base project asset path to a "
+        "locale -> localized project asset path object.";
+    schema["properties"]["translation_remaps"] = std::move(remaps);
     return schema;
 }
 
@@ -406,18 +416,41 @@ std::vector<json::ValidationError> validate_settings(const json::Value& settings
     if (!errors.empty()) {
         return errors;
     }
-    const json::Value* translations = member(&settings, "translations");
-    if (translations == nullptr) {
-        return errors;
+    if (const json::Value* translations = member(&settings, "translations");
+        translations != nullptr) {
+        const json::Array& files = translations->as_array();
+        for (std::size_t i = 0; i < files.size(); ++i) {
+            const std::string& path = files[i].as_string();
+            const std::string pointer = std::string(at) + "/translations/" + std::to_string(i);
+            if (!is_project_path(path)) {
+                errors.push_back(
+                    {pointer, "expected a project path, relative and separated by '/'"});
+            } else if (!translation_suffix(path)) {
+                errors.push_back({pointer, "expected a .csv, .po, .mo, .xlf or .xliff file"});
+            }
+        }
     }
-    const json::Array& files = translations->as_array();
-    for (std::size_t i = 0; i < files.size(); ++i) {
-        const std::string& path = files[i].as_string();
-        const std::string pointer = std::string(at) + "/translations/" + std::to_string(i);
-        if (!is_project_path(path)) {
-            errors.push_back({pointer, "expected a project path, relative and separated by '/'"});
-        } else if (!translation_suffix(path)) {
-            errors.push_back({pointer, "expected a .csv, .po or .mo file"});
+    if (const json::Value* remaps = member(&settings, "translation_remaps");
+        remaps != nullptr && remaps->is_object()) {
+        for (const auto& [src_path, by_locale] : remaps->as_object()) {
+            const std::string base_ptr = std::string(at) + "/translation_remaps/" + src_path;
+            if (!is_project_path(src_path)) {
+                errors.push_back(
+                    {base_ptr, "expected a project path, relative and separated by '/'"});
+            }
+            if (!by_locale.is_object()) {
+                continue;
+            }
+            for (const auto& [loc, target_val] : by_locale.as_object()) {
+                const std::string loc_ptr = base_ptr + "/" + loc;
+                if (!is_locale(loc)) {
+                    errors.push_back({loc_ptr, "expected a valid locale code"});
+                }
+                if (target_val.is_string() && !is_project_path(target_val.as_string())) {
+                    errors.push_back(
+                        {loc_ptr, "expected a project path, relative and separated by '/'"});
+                }
+            }
         }
     }
     return errors;
@@ -458,6 +491,23 @@ Settings parse_settings(const json::Value& settings) {
         }
     }
     read_bool(&settings, "force_right_to_left", out.force_right_to_left_layout_direction);
+    if (const json::Value* remaps = member(&settings, "translation_remaps");
+        remaps != nullptr && remaps->is_object()) {
+        for (const auto& [src_path, by_locale] : remaps->as_object()) {
+            if (!by_locale.is_object()) {
+                continue;
+            }
+            auto& entries = out.remaps[src_path];
+            for (const auto& [loc, target_val] : by_locale.as_object()) {
+                if (target_val.is_string()) {
+                    const std::string std_loc = standardize_locale(loc);
+                    if (!std_loc.empty()) {
+                        entries[std_loc] = target_val.as_string();
+                    }
+                }
+            }
+        }
+    }
     return out;
 }
 
@@ -471,7 +521,7 @@ std::string preferred_locale() {
 }
 
 void add_asset_types(asset::Assets& assets) {
-    assets.add_type<TranslationFile>("translation", {".po", ".mo"},
+    assets.add_type<TranslationFile>("translation", {".po", ".mo", ".xlf", ".xliff"},
                                      [](std::string_view text, std::string_view path) {
                                          return read_translation_file(asset::file_of(path), text);
                                      });
@@ -599,6 +649,81 @@ std::string tr_n(const world::World& world, std::string_view message, std::strin
         out = pseudolocalize(state->settings.pseudolocalization, out);
     }
     return out;
+}
+
+std::string tr_format(const world::World& world, std::string_view message, const FormatArgs& args,
+                      std::string_view context) {
+    const State* state = state_of(world);
+    std::string pattern;
+    std::string active = "en";
+    if (state == nullptr) {
+        pattern = std::string(message);
+    } else {
+        const std::scoped_lock lock(state->mutex);
+        refresh(*state);
+        active = state->locale;
+        const std::string* found = lookup(*state, [&](const Translation& translation) {
+            return translation.message(message, context);
+        });
+        pattern = found != nullptr ? *found : std::string(message);
+    }
+    auto formatted = format_icu_message(pattern, args, active);
+    std::string out = formatted ? std::move(formatted).value() : std::move(pattern);
+    if (state != nullptr && state->settings.pseudolocalization.use_pseudolocalization) {
+        out = pseudolocalize(state->settings.pseudolocalization, out);
+    }
+    return out;
+}
+
+std::string remap_asset_path(const Settings& settings, std::string_view active_locale,
+                             std::string_view path) {
+    const auto it = settings.remaps.find(path);
+    if (it == settings.remaps.end() || it->second.empty()) {
+        return std::string(path);
+    }
+    auto pick_for = [&](std::string_view loc) -> const std::string* {
+        if (loc.empty()) {
+            return nullptr;
+        }
+        const std::string* best = nullptr;
+        int best_score = 0;
+        for (const auto& [candidate_loc, target] : it->second) {
+            if (target.empty()) {
+                continue;
+            }
+            const int score = compare_locales(loc, candidate_loc);
+            if (score > best_score) {
+                best_score = score;
+                best = &target;
+                if (score == 10) {
+                    return best;
+                }
+            }
+        }
+        return best;
+    };
+    if (const std::string* hit = pick_for(active_locale); hit != nullptr) {
+        return *hit;
+    }
+    if (settings.fallback.size() >= 2U) {
+        if (const std::string* hit = pick_for(settings.fallback); hit != nullptr) {
+            return *hit;
+        }
+    }
+    return std::string(path);
+}
+
+std::string remap_asset_path(const world::World& world, std::string_view path) {
+    const State* state = state_of(world);
+    if (state == nullptr) {
+        return std::string(path);
+    }
+    std::string active;
+    {
+        const std::scoped_lock lock(state->mutex);
+        active = state->locale;
+    }
+    return remap_asset_path(state->settings, active, path);
 }
 
 std::vector<std::string> loaded_locales(const world::World& world) {
