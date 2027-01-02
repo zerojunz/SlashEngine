@@ -73,6 +73,7 @@ add_library(slash_render
     src/ray_records.cpp
     src/ray_shadows.cpp
     src/restir.cpp
+    src/rt_production.cpp
     src/splats.cpp
     src/resize.cpp
     src/sdfgi.cpp
@@ -104,8 +105,9 @@ add_library(slash_render
     src/vulkan_rays.cpp
     src/yuv.cpp)
 add_library(slash::render ALIAS slash_render)
-set_source_files_properties(src/gi_vsm_splats.cpp src/grains_solve.cpp src/light_units.cpp src/path_trace.cpp
-    src/perceptual.cpp src/ray_shadows.cpp src/restir.cpp src/splats.cpp src/subsurface.cpp
+set_source_files_properties(src/gi_vsm_splats.cpp src/grains_solve.cpp src/light_units.cpp
+    src/path_trace.cpp src/perceptual.cpp src/ray_shadows.cpp src/restir.cpp src/rt_production.cpp
+    src/splats.cpp src/subsurface.cpp
     src/texture_graph.cpp
     PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>")
