@@ -1,5 +1,6 @@
 add_library(slash_services
     src/endpoint.cpp
+    src/liveops.cpp
     src/online.cpp
     src/services.cpp
     src/settings.cpp)

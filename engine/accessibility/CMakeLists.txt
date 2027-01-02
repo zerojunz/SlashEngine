@@ -1,4 +1,4 @@
-add_library(slash_accessibility src/dom.cpp src/mobile.cpp src/tree.cpp)
+add_library(slash_accessibility src/cvaa.cpp src/dom.cpp src/mobile.cpp src/tree.cpp)
 add_library(slash::accessibility ALIAS slash_accessibility)
 
 target_include_directories(slash_accessibility PUBLIC include)

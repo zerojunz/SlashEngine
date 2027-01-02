@@ -288,6 +288,7 @@ add_executable(slash_tests
     test_galaxy.cpp
     test_work.cpp
     test_services.cpp
+    test_services_cvaa.cpp
     test_shader.cpp
     test_spatial_shader.cpp
     test_shadow.cpp
