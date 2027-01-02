@@ -997,9 +997,9 @@ void add_standard_head(const StandardHead& head, const StandardHeadPlacement& pl
                     }
                 }
                 dst.weights.push_back(w);
-            } else if (s == 1) {
+            } else if (s == 1 || s == 11) {
                 dst.weights.push_back(one_joint(left_eye_bone));
-            } else if (s == 2) {
+            } else if (s == 2 || s == 12) {
                 dst.weights.push_back(one_joint(right_eye_bone));
             } else if (s == 4 || s == 6) {
                 dst.weights.push_back(one_joint(jaw_bone));

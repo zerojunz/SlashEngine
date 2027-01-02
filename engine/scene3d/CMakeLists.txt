@@ -44,6 +44,7 @@ add_library(slash_scene3d
     src/splats.cpp
     src/streaming.cpp
     src/delight.cpp
+    src/eye.cpp
     src/face_base.cpp
     src/face_bake.cpp
     src/face_fit.cpp

@@ -239,8 +239,10 @@ add_executable(slash_tests
     test_character.cpp
     test_character_sheet.cpp
     test_flesh.cpp
+    test_eyes.cpp
     test_face.cpp
     test_face_tools.cpp
+    test_mouth.cpp
     test_fauna.cpp
     test_vehicle.cpp
     test_vfx.cpp

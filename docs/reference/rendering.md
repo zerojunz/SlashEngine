@@ -272,6 +272,21 @@ Oklab HyAB + Gaussian-derivative feature error for comparing real-time frames ag
 references; `tests/test_skin_shading.cpp` and `tests/test_perceptual.cpp` hold every device and
 path tracer to the software reference.
 
+The eye look (`Surface3D::look == "eye"`, `Material3D::look == SurfaceLook::Eye`) packs cornea IOR,
+iris radius, iris depth, pupil radius, limbus width and eyeball radius into `MeshSurfaceUniforms`'s
+`look` and `look_detail` lanes (bypassing the visibility buffer). On the eye shell (`eye_ior > 1`),
+`mesh.hlsl`, `mesh_plain.hlsl` and `src/mesh.cpp` (`detail::eye_refract_uvs`) compute closed-form
+Snell refraction onto the iris cone to sample the right half of the eye atlas, darken the pupil
+disc, shade the cornea with a roughness-0.02 GGX lobe at dielectric `f0 = ((ior - 1)/(ior + 1))²`,
+and blend across `eye_limbus_mm` into two-lobe wet sclera (`0.18` / `0.42`, `f0 = 0.028`) sampled
+from the atlas's left half. In both path tracers (`src/path_trace.cpp` and `shaders/ray_light.comp`),
+the cornea region acts as a smooth dielectric glass (`detail::refract_dielectric`, transparent to
+shadow rays) refracting onto the inner iris mesh (`eye_ior == 1`). The enamel look
+(`Surface3D::look == "enamel"`, `Material3D::look == SurfaceLook::Enamel`) uses a single GGX lobe
+at `roughness = 0.22` and `f0 = 0.045`, Burley subsurface scattering at `scatter_distance_mm`
+(shared `kBurleyRatio`), and broadened enamel transmittance in real time and both path tracers;
+`tests/test_eyes.cpp` and `tests/test_mouth.cpp` verify device and path-tracer parity.
+
 Mesh blending softens the seams where meshes cross, in the clustered renderer
 (`Material3D::mesh_blend`, a `MeshBlendShading` that `scene3d::Renderer::apply_mesh_blend` fills
 from an entity's `MeshBlend3D` and the frame's profiles; project.json's `rendering.mesh_blend`,

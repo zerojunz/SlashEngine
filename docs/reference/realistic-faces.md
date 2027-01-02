@@ -157,7 +157,7 @@ standard bust. `world::character_measures` queries the installed `StandardHeadSo
 The bust is placed with its collarbone ring at `CharacterMeasures::shoulder` without scaling so its
 head width matches `standard_head_info` to 1e-6 m. The character skeleton places `Neck` at the
 collar, `Head` at the midpoint of `tragus_l`/`tragus_r` lowered 25 mm, `Jaw` at the tragus
-midpoint, and `LeftEye`/`RightEye` at the eyeball surface centroids. All 11 surfaces, materials,
+midpoint, and `LeftEye`/`RightEye` at the eyeball surface centroids. All 13 surfaces, materials,
 textures and 56 live expression blend shapes carry onto the character mesh, and the body's top
 collar ring is stitched to the bust's collar ring (`join_rings`) with shared 50/50 seam weights so
 the gap stays under 0.1 mm at rest and under a 30° `Head` yaw turn across slight (1.1 m) through
@@ -271,6 +271,33 @@ square maps (`albedo`, `normal`, `roughness`, `cavity` and `scatter`) at `skin.r
    default) measures per-region pore size, spacing, Oklab colour mean/spread and gloss from fitted
    faces into `.shapes.json` so faces referencing that `shape_space` inherit the studio's skin
    statistics.
+
+## Eyes
+
+Standard heads build both eyes in code (`scene3d::build_eye`, `scene3d::fit_eye_sphere`) as closed
+cornea-bulged sclera shells (`eye_left`, `eye_right`) enclosing recessed shallow iris cones
+(`iris_left`, `iris_right`, 13 base surfaces total). With the default 12 mm eye radius, 7.8 mm
+cornea radius and 6 mm iris radius, the cornea sphere centre sits 5.408 mm ahead of the eyeball
+centre (cornea apex 13.208 mm) and every iris vertex sits at least 0.2 mm inside the shell.
+
+`world::paint_eye` paints a deterministic `size × size/2` sclera-and-iris atlas (warm-cast sclera
+with hashed random-walk veins on the left half; polar radial fibres, crypts, collarette and limbal
+ring coloured by `eyes` on the right half), overridable per half by `iris.sclera_texture` and
+`iris.texture`. Real-time shading (`look: "eye"`) refracts the view ray through the cornea at
+`eye_ior` (default `1.376`) onto the iris plane, darkens the pupil radius (`eye_pupil`), shades the
+cornea with a roughness-0.02 GGX highlight and blends across `eye_limbus_mm` into two-lobe wet
+sclera. Both path tracers treat the cornea as a smooth dielectric glass refracting onto the inner
+iris mesh (passing shadow rays through the cornea). `pupilDilateLeft` and `pupilDilateRight` blend
+shape weights (0..1) drive `eye_pupil` up to `0.75` per eye through `apply_eye_shape_weights` in
+`scene3d::Renderer`.
+
+## Mouth
+
+Standard heads assign `look: "enamel"` to `teeth_upper` and `teeth_lower` (single GGX lobe at
+roughness `0.22`, `f0 = 0.045`, Burley subsurface scattering at `scatter_distance_mm: 0.6` and
+enhanced enamel transmittance), `look: "skin"` wet-skin shading (`roughness: 0.22`,
+`skin_roughness_2: 0.4`, `scatter_distance_mm: 1.5`) to `gums` and `tongue`, and vertex-colour
+ambient occlusion darkening to the `mouth` interior.
 
 ## The proof
 

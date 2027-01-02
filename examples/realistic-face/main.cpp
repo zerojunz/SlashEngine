@@ -27,6 +27,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <tuple>
 
 int main() {
     slash::world::ComponentRegistry components;
@@ -526,6 +527,110 @@ int main() {
                             img_hash(ps.roughness).c_str(), img_hash(ps.cavity).c_str(),
                             img_hash(ps.scatter).c_str(), nose_pore);
             }
+        }
+
+        if (hero_head.value().model.meshes[0].surfaces.size() > 1U) {
+            const auto& eye_surf = hero_head.value().model.meshes[0].surfaces[1];
+            const auto& eye_m = hero_head.value().model.materials[static_cast<std::size_t>(
+                eye_surf.material >= 0 ? eye_surf.material : 1)];
+            std::array<float, 3> eye_center{0.0F, 0.0F, 0.0F};
+            for (const auto& v : eye_surf.vertices) {
+                eye_center[0] += v.position[0];
+                eye_center[1] += v.position[1];
+                eye_center[2] += v.position[2];
+            }
+            const float inv =
+                1.0F / static_cast<float>(std::max<std::size_t>(eye_surf.vertices.size(), 1U));
+            eye_center[0] *= inv;
+            eye_center[1] *= inv;
+            eye_center[2] *= inv;
+
+            auto eye_target =
+                sw->create_texture({.width = 64, .height = 64, .render_target = true});
+            auto eye_mesh = sw->create_mesh(eye_surf.vertices, eye_surf.indices);
+            slash::render::TextureId eye_tex = slash::render::TextureId::None;
+            if (eye_m.albedo_image >= 0 && static_cast<std::size_t>(eye_m.albedo_image) <
+                                               hero_head.value().model.images.size()) {
+                const auto& ei = hero_head.value()
+                                     .model.images[static_cast<std::size_t>(eye_m.albedo_image)]
+                                     .image;
+                if (auto made = sw->create_texture(
+                        {.width = ei.width, .height = ei.height, .srgb = true}, ei.pixels);
+                    made) {
+                    eye_tex = made.value();
+                }
+            }
+            const auto capture_eye = [&](float angle_deg, float dilate) {
+                slash::render::Material3D em;
+                em.look = slash::render::SurfaceLook::Eye;
+                em.albedo = {1.0F, 1.0F, 1.0F, 1.0F};
+                em.albedo_texture = {.texture = eye_tex, .repeat = false};
+                em.roughness = 0.02F;
+                em.eye.ior = eye_m.standard.eye_ior;
+                em.eye.iris_radius_mm = eye_m.standard.eye_iris_radius_mm;
+                em.eye.iris_depth_mm = eye_m.standard.eye_iris_depth_mm;
+                em.eye.pupil = eye_m.standard.eye_pupil;
+                em.eye.limbus_mm = eye_m.standard.eye_limbus_mm;
+                slash::scene3d::apply_eye_shape_weights("eye_left", {{"pupilDilateLeft", dilate}},
+                                                        em);
+                const float rad = angle_deg * (3.14159265F / 180.0F);
+                const slash::Vec2f cs = slash::cos_sin(rad);
+                const float d = 0.042F;
+                slash::render::Scene3D es;
+                es.method = slash::render::RenderMethod::ForwardPlus;
+                es.camera = slash::render::look_at(
+                    {eye_center[0] + (d * cs.y), eye_center[1], eye_center[2] + (d * cs.x)},
+                    {eye_center[0], eye_center[1], eye_center[2] + 0.008F}, {0.0F, 1.0F, 0.0F});
+                es.projection = slash::render::perspective(34.0F, 1.0F, 0.002F, 2.0F);
+                es.ambient = {0.25F, 0.25F, 0.25F};
+                es.ambient_energy = 1.0F;
+                es.lights = {{.type = slash::render::LightType::Directional,
+                              .color = {1.0F, 0.98F, 0.95F},
+                              .energy = 2.2F,
+                              .direction = {-0.3F, -0.4F, -0.85F}}};
+                static_cast<void>(sw->begin_frame({.target = eye_target.value(),
+                                                   .clear = {0.4F, 0.4F, 0.4F, 1.0F},
+                                                   .scene = es}));
+                static_cast<void>(sw->draw_mesh(eye_mesh.value(), kId, em));
+                static_cast<void>(sw->end_frame());
+                const slash::render::Image img = sw->read_texture(eye_target.value()).value();
+                double cx = 0.0;
+                double cy = 0.0;
+                std::size_t pupil_px = 0;
+                for (std::uint32_t y = 12; y + 12 < img.height; ++y) {
+                    for (std::uint32_t x = 12; x + 12 < img.width; ++x) {
+                        const std::size_t o = ((std::size_t{y} * img.width) + x) * 4U;
+                        const int r = img.pixels[o];
+                        const int g = img.pixels[o + 1U];
+                        const int b = img.pixels[o + 2U];
+                        const int lum = (r + g + b) / 3;
+                        if (lum < 66 && std::abs(r - b) < 12) {
+                            cx += static_cast<double>(x);
+                            cy += static_cast<double>(y);
+                            ++pupil_px;
+                        }
+                    }
+                }
+                if (pupil_px > 0U) {
+                    cx /= static_cast<double>(pupil_px);
+                    cy /= static_cast<double>(pupil_px);
+                }
+                return std::tuple{cx, cy, pupil_px};
+            };
+            const auto [cx0, cy0, px0] = capture_eye(0.0F, 0.0F);
+            const auto [cx30, cy30, px30] = capture_eye(30.0F, 0.0F);
+            const auto [cx1, cy1, px1] = capture_eye(0.0F, 1.0F);
+            (void)px30;
+            (void)cx1;
+            (void)cy1;
+            std::printf("eye_capture: straight_center=(%.1f,%.1f) off30_center=(%.1f,%.1f) "
+                        "pupil_px_0=%zu pupil_px_1=%zu\n",
+                        cx0, cy0, cx30, cy30, px0, px1);
+            if (eye_tex != slash::render::TextureId::None) {
+                sw->destroy_texture(eye_tex);
+            }
+            sw->destroy_mesh(eye_mesh.value());
+            sw->destroy_texture(eye_target.value());
         }
     }
 

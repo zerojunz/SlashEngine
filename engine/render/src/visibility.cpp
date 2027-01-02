@@ -33,6 +33,9 @@ bool is_visibility_eligible(const Scene3D& scene, const MeshDraw& draw,
     if (draw.material.terrain.enabled) {
         return false;
     }
+    if (draw.material.look == SurfaceLook::Eye || draw.material.look == SurfaceLook::Enamel) {
+        return false;
+    }
     if (draw.material.look != SurfaceLook::Standard &&
         draw.material.skin.scatter_texture.texture != TextureId::None) {
         return false;

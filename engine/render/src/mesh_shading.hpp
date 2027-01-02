@@ -486,6 +486,8 @@ struct MeshPixel {
     Float3 tangent{};
     Float3 binormal{};
     Float4 color{};
+    std::array<float, 2> uv{0.0F, 0.0F};
+    Float4 eye_iris_texel{1.0F, 1.0F, 1.0F, 1.0F};
     bool front = true;
     std::array<Float4, kMeshTextures> texels{white_texels()};
     Float3 lightmap{};
@@ -559,6 +561,23 @@ struct VoxelGILight {
                                                const MeshSceneUniforms& scene, const MeshMaps& maps,
                                                const MeshPixel& pixel,
                                                Float4* subsurface = nullptr);
+struct EyeRefractResult {
+    std::array<float, 2> sclera_uv{0.25F, 0.5F};
+    std::array<float, 2> iris_uv{0.75F, 0.5F};
+    std::array<float, 2> iris_xy_mm{0.0F, 0.0F};
+    Float3 iris_normal{0.0F, 0.0F, 1.0F};
+    float limbus_t = 1.0F;
+    float pupil_mask = 0.0F;
+    bool on_cornea = false;
+};
+
+[[nodiscard]] EyeRefractResult eye_refract_uvs(const MeshSurfaceUniforms& surface,
+                                               const Float3& camera_pos, const Float3& world,
+                                               const Float3& normal, const Float3& tangent,
+                                               std::array<float, 2> uv);
+[[nodiscard]] bool refract_dielectric(const Float3& direction, const Float3& normal, float ior,
+                                      Float3& out_direction);
+
 struct PathSurface {
     Float3 base{};
     float alpha = 1.0F;
@@ -568,6 +587,9 @@ struct PathSurface {
     Float3 emitted{};
     bool unshaded = false;
     bool skin_look = false;
+    bool enamel_look = false;
+    bool eye_dielectric = false;
+    float eye_ior = 1.376F;
     float skin_roughness_2 = 0.25F;
     float skin_lobe_mix = 0.85F;
     float cavity_factor = 1.0F;

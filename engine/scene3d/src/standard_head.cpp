@@ -9,6 +9,7 @@
 #include "slash/scene3d/face_sliders.hpp"
 #include "slash/scene3d/painted_face.hpp"
 #include "slash/scene3d/shape_space.hpp"
+#include "slash/world/painted_skin.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1011,10 +1012,190 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
                 skin_mat.standard.scatter_distance_mm = 3.6F;
             }
         }
+
+        const auto blit_eye_half = [](render::Image& atlas, const render::Image& src, int x_off) {
+            if (src.width == 0U || src.height == 0U ||
+                src.pixels.size() < std::size_t{src.width} * src.height * 4U) {
+                return;
+            }
+            const int half = static_cast<int>(atlas.height);
+            for (int y = 0; y < half; ++y) {
+                const float fy = (static_cast<float>(y) + 0.5F) * static_cast<float>(src.height) /
+                                     static_cast<float>(half) -
+                                 0.5F;
+                const int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0,
+                                          static_cast<int>(src.height) - 1);
+                const int y1 = std::min(y0 + 1, static_cast<int>(src.height) - 1);
+                const float ty = std::clamp(fy - static_cast<float>(y0), 0.0F, 1.0F);
+                for (int x = 0; x < half; ++x) {
+                    const float fx = (static_cast<float>(x) + 0.5F) *
+                                         static_cast<float>(src.width) / static_cast<float>(half) -
+                                     0.5F;
+                    const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0,
+                                              static_cast<int>(src.width) - 1);
+                    const int x1 = std::min(x0 + 1, static_cast<int>(src.width) - 1);
+                    const float tx = std::clamp(fx - static_cast<float>(x0), 0.0F, 1.0F);
+                    const auto sample = [&](int sx, int sy, int c) -> float {
+                        const std::size_t idx = ((static_cast<std::size_t>(sy) * src.width) +
+                                                 static_cast<std::size_t>(sx)) *
+                                                    4U +
+                                                static_cast<std::size_t>(c);
+                        return static_cast<float>(src.pixels[idx]);
+                    };
+                    const std::size_t dst_idx = ((static_cast<std::size_t>(y) * atlas.width) +
+                                                 static_cast<std::size_t>(x_off + x)) *
+                                                4U;
+                    for (int c = 0; c < 4; ++c) {
+                        const float c00 = sample(x0, y0, c);
+                        const float c10 = sample(x1, y0, c);
+                        const float c01 = sample(x0, y1, c);
+                        const float c11 = sample(x1, y1, c);
+                        const float v = ((c00 * (1.0F - tx)) + (c10 * tx)) * (1.0F - ty) +
+                                        ((c01 * (1.0F - tx)) + (c11 * tx)) * ty;
+                        atlas.pixels[dst_idx + static_cast<std::size_t>(c)] =
+                            static_cast<std::uint8_t>(std::clamp(std::lround(v), 0L, 255L));
+                    }
+                }
+            }
+        };
+
+        static jobs::Pool eye_pool(4);
+        render::Image eye_atlas = world::paint_eye(face, 512, face.seed, &eye_pool);
+        if (!face.iris.sclera_texture.empty() && read) {
+            if (auto bytes = read(face.iris.sclera_texture); bytes) {
+                if (auto decoded = render::decode_image(bytes.value()); decoded) {
+                    blit_eye_half(eye_atlas, decoded.value(), 0);
+                }
+            }
+        }
+        if (!face.iris.texture.empty() && read) {
+            if (auto bytes = read(face.iris.texture); bytes) {
+                if (auto decoded = render::decode_image(bytes.value()); decoded) {
+                    blit_eye_half(eye_atlas, decoded.value(), static_cast<int>(eye_atlas.height));
+                }
+            }
+        }
+        const auto eye_atlas_idx = static_cast<int>(out.model.images.size());
+        out.model.images.push_back(ModelImage{.path = {}, .image = std::move(eye_atlas)});
+
+        float eye_radius_mm = 12.0F;
+        if (mesh.surfaces.size() > 1U && !mesh.surfaces[1].vertices.empty()) {
+            float min_x = std::numeric_limits<float>::infinity();
+            float max_x = -std::numeric_limits<float>::infinity();
+            for (const render::Vertex3D& v : mesh.surfaces[1].vertices) {
+                min_x = std::min(min_x, v.position[0]);
+                max_x = std::max(max_x, v.position[0]);
+            }
+            const float r_est = 0.5F * (max_x - min_x) * 1000.0F;
+            if (r_est > 2.0F && r_est < 30.0F) {
+                eye_radius_mm = r_est;
+            }
+        }
+        const float eye_scale = eye_radius_mm / 12.0F;
+        const float pupil_init = std::clamp(face.iris.pupil, 0.05F, 0.95F);
+
+        const auto configure_surface_mat = [&](std::size_t surf_idx, auto&& fn) {
+            if (surf_idx >= mesh.surfaces.size()) {
+                return;
+            }
+            const int midx = mesh.surfaces[surf_idx].material;
+            if (midx < 0 || static_cast<std::size_t>(midx) >= out.model.materials.size()) {
+                return;
+            }
+            fn(out.model.materials[static_cast<std::size_t>(midx)]);
+        };
+
+        for (const std::size_t sidx : {std::size_t{1}, std::size_t{2}}) {
+            configure_surface_mat(sidx, [&](ModelMaterial& mat) {
+                mat.standard.look = "eye";
+                mat.standard.albedo_color = {1.0F, 1.0F, 1.0F, 1.0F};
+                mat.standard.metallic = 0.0F;
+                mat.standard.roughness = 0.02F;
+                mat.standard.eye_ior = 1.376F;
+                mat.standard.eye_iris_radius_mm = 6.0F * eye_scale;
+                mat.standard.eye_iris_depth_mm = 2.5F * eye_scale;
+                mat.standard.eye_pupil = pupil_init;
+                mat.standard.eye_limbus_mm = 0.5F * eye_scale;
+                mat.albedo_image = eye_atlas_idx;
+            });
+        }
+        for (const std::size_t sidx : {std::size_t{11}, std::size_t{12}}) {
+            configure_surface_mat(sidx, [&](ModelMaterial& mat) {
+                mat.standard.look = "eye";
+                mat.standard.albedo_color = {1.0F, 1.0F, 1.0F, 1.0F};
+                mat.standard.metallic = 0.0F;
+                mat.standard.roughness = 0.22F;
+                mat.standard.eye_ior = 1.0F;
+                mat.standard.eye_iris_radius_mm = 6.0F * eye_scale;
+                mat.standard.eye_iris_depth_mm = 2.5F * eye_scale;
+                mat.standard.eye_pupil = pupil_init;
+                mat.standard.eye_limbus_mm = 0.5F * eye_scale;
+                mat.albedo_image = eye_atlas_idx;
+            });
+        }
+        for (const std::size_t sidx : {std::size_t{3}, std::size_t{4}}) {
+            configure_surface_mat(sidx, [&](ModelMaterial& mat) {
+                mat.standard.look = "enamel";
+                mat.standard.metallic = 0.0F;
+                mat.standard.roughness = 0.22F;
+                mat.standard.scatter_distance_mm = 0.6F;
+                mat.standard.subsurface_enabled = true;
+                mat.standard.subsurface_strength = 1.0F;
+                mat.standard.subsurface_skin_mode = false;
+                mat.standard.subsurface_transmittance_enabled = true;
+                mat.standard.subsurface_transmittance_depth = 0.02F;
+                mat.standard.subsurface_transmittance_color = {0.96F, 0.94F, 0.88F, 1.0F};
+            });
+        }
+        for (const std::size_t sidx : {std::size_t{5}, std::size_t{6}}) {
+            configure_surface_mat(sidx, [&](ModelMaterial& mat) {
+                mat.standard.look = "skin";
+                mat.standard.metallic = 0.0F;
+                mat.standard.roughness = 0.22F;
+                mat.standard.skin_roughness_2 = 0.4F;
+                mat.standard.skin_lobe_mix = 0.85F;
+                mat.standard.scatter_distance_mm = 1.5F;
+                mat.standard.subsurface_enabled = true;
+                mat.standard.subsurface_strength = 1.0F;
+                mat.standard.subsurface_skin_mode = true;
+                mat.standard.subsurface_transmittance_enabled = true;
+            });
+        }
+        configure_surface_mat(7, [&](ModelMaterial& mat) {
+            mat.standard.vertex_color_use_as_albedo = true;
+            mat.standard.cull_mode = "disabled";
+        });
     }
 
     out.measures = measure_face(base, out.rest);
     return out;
+}
+
+void apply_eye_shape_weights(std::string_view material_name,
+                             const std::map<std::string, float>& shape_weights,
+                             render::Material3D& material) {
+    if (material.look != render::SurfaceLook::Eye || shape_weights.empty()) {
+        return;
+    }
+    const bool is_left = material_name.find("left") != std::string_view::npos;
+    const bool is_right = material_name.find("right") != std::string_view::npos;
+    std::string_view shape_name;
+    if (is_left && !is_right) {
+        shape_name = "pupilDilateLeft";
+    } else if (is_right && !is_left) {
+        shape_name = "pupilDilateRight";
+    } else {
+        return;
+    }
+    const auto it = shape_weights.find(std::string(shape_name));
+    if (it == shape_weights.end()) {
+        return;
+    }
+    const float w = std::clamp(it->second, 0.0F, 1.0F);
+    if (w > 0.0F) {
+        const float base_pupil = std::clamp(material.eye.pupil, 0.05F, 0.95F);
+        material.eye.pupil = base_pupil + ((0.75F - base_pupil) * w);
+    }
 }
 
 std::string baked_head_path(std::string_view recipe_path) {
@@ -1559,9 +1740,9 @@ Model exportable_head_model(const StandardHead& head) {
         surf.weights.clear();
         surf.weights.reserve(surf.vertices.size());
         std::uint16_t joint = 1;
-        if (s == 1) {
+        if (s == 1 || s == 11) {
             joint = 3;
-        } else if (s == 2) {
+        } else if (s == 2 || s == 12) {
             joint = 4;
         } else if (s == 4 || s == 6) {
             joint = 2;

@@ -2,12 +2,14 @@
 
 #include "slash/core/math.hpp"
 #include "slash/core/result.hpp"
+#include "slash/render/mesh.hpp"
 #include "slash/scene3d/face_base.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/world/character.hpp"
 #include "slash/world/face.hpp"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,6 +53,10 @@ struct StandardHead {
 
 [[nodiscard]] std::string baked_head_path(std::string_view recipe_path);
 [[nodiscard]] Model exportable_head_model(const StandardHead& head);
+
+void apply_eye_shape_weights(std::string_view material_name,
+                             const std::map<std::string, float>& shape_weights,
+                             render::Material3D& material);
 
 void install_standard_head_source();
 

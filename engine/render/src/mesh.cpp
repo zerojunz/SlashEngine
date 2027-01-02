@@ -176,6 +176,7 @@ struct Layers {
     Float3 binormal{};
     bool transmittance = false;
     bool skin = false;
+    bool enamel = false;
     Float4 transmittance_color{};
     float transmittance_depth = 0.0F;
     float transmittance_boost = 0.0F;
@@ -183,6 +184,8 @@ struct Layers {
     float skin_roughness_2 = 0.25F;
     float skin_lobe_mix = 0.85F;
     float cavity_factor = 1.0F;
+    bool separate_diffuse_normal = false;
+    Float3 diffuse_normal{};
 };
 
 struct LightSum {
@@ -213,6 +216,8 @@ void light_compute(const Float3& n, const Float3& l, const Float3& v, const Floa
             for (const auto& [color, variance] : kProfile) {
                 through = add(through, scale(color, slash::exp(dd / variance)));
             }
+        } else if (layers.enamel) {
+            through = scale(xyz(layers.transmittance_color), slash::exp(dd * 0.25F));
         } else {
             through = scale(xyz(layers.transmittance_color), slash::exp(dd));
         }
@@ -241,10 +246,16 @@ void light_compute(const Float3& n, const Float3& l, const Float3& v, const Floa
                            scale(light_color, clearcoat_brdf_nl * attenuation * specular_amount));
     }
     if (metallic < 1.0F) {
+        const float dn_dot_l = layers.separate_diffuse_normal
+                                   ? std::max(std::min(dot3(layers.diffuse_normal, l), 1.0F), 0.0F)
+                                   : c_n_dot_l;
+        const float dn_dot_v = layers.separate_diffuse_normal
+                                   ? std::max(dot3(layers.diffuse_normal, v), 1e-4F)
+                                   : c_n_dot_v;
         const float fd90_minus_1 = (2.0F * c_l_dot_h * c_l_dot_h * roughness) - 0.5F;
-        const float fd_v = 1.0F + (fd90_minus_1 * schlick_fresnel(c_n_dot_v));
-        const float fd_l = 1.0F + (fd90_minus_1 * schlick_fresnel(c_n_dot_l));
-        const float diffuse_brdf_nl = std::numbers::inv_pi_v<float> * fd_v * fd_l * c_n_dot_l;
+        const float fd_v = 1.0F + (fd90_minus_1 * schlick_fresnel(dn_dot_v));
+        const float fd_l = 1.0F + (fd90_minus_1 * schlick_fresnel(dn_dot_l));
+        const float diffuse_brdf_nl = std::numbers::inv_pi_v<float> * fd_v * fd_l * dn_dot_l;
         out.diffuse = add(out.diffuse, scale(light_color, diffuse_brdf_nl * attenuation));
     }
     if (layers.skin_look) {
@@ -963,14 +974,29 @@ MeshSurfaceUniforms mesh_surface_uniforms(const Material3D& material, std::uint3
         if (material.skin.detail_normal_texture.texture != TextureId::None) {
             flags |= kMeshDetailNormal;
         }
-        out.look = {static_cast<float>(material.look),
-                    std::clamp(material.skin.roughness_2, 0.0F, 1.0F),
-                    std::clamp(material.skin.lobe_mix, 0.0F, 1.0F),
-                    std::clamp(material.skin.cavity_strength, 0.0F, 1.0F)};
-        out.look_detail = {std::max(material.skin.detail_normal_scale, 0.0F),
-                           std::max(material.skin.detail_uv_scale, 0.001F),
-                           std::max(material.skin.detail_fade_m, 0.001F),
-                           std::max(material.skin.scatter_distance_mm, 0.0F) * 0.001F};
+        if (material.look == SurfaceLook::Eye) {
+            out.look = {static_cast<float>(material.look), std::max(material.eye.ior, 1.0F),
+                        std::max(material.eye.iris_radius_mm, 0.5F) * 0.001F,
+                        std::max(material.eye.iris_depth_mm, 0.2F) * 0.001F};
+            out.look_detail = {std::clamp(material.eye.pupil, 0.05F, 0.95F),
+                               std::max(material.eye.limbus_mm, 0.05F) * 0.001F,
+                               std::max(material.eye.radius_mm, 2.0F) * 0.001F,
+                               (material.eye.iris_surface || material.eye.ior <= 1.0F) ? 1.0F
+                                                                                       : 0.0F};
+        } else if (material.look == SurfaceLook::Enamel) {
+            out.look = {static_cast<float>(material.look), 0.22F, 1.0F, 0.0F};
+            out.look_detail = {0.0F, 1.0F, 1.0F,
+                               std::max(material.skin.scatter_distance_mm, 0.0F) * 0.001F};
+        } else {
+            out.look = {static_cast<float>(material.look),
+                        std::clamp(material.skin.roughness_2, 0.0F, 1.0F),
+                        std::clamp(material.skin.lobe_mix, 0.0F, 1.0F),
+                        std::clamp(material.skin.cavity_strength, 0.0F, 1.0F)};
+            out.look_detail = {std::max(material.skin.detail_normal_scale, 0.0F),
+                               std::max(material.skin.detail_uv_scale, 0.001F),
+                               std::max(material.skin.detail_fade_m, 0.001F),
+                               std::max(material.skin.scatter_distance_mm, 0.0F) * 0.001F};
+        }
     }
     if (material.cull == CullMode::Disabled) {
         flags |= kMeshSideCheck;
@@ -1800,6 +1826,104 @@ std::optional<SurfacePixel> surface_pixel(const MeshSurfaceUniforms& surface,
 
 }
 
+EyeRefractResult eye_refract_uvs(const MeshSurfaceUniforms& surface, const Float3& camera_pos,
+                                 const Float3& world, const Float3& normal, const Float3& tangent,
+                                 std::array<float, 2> uv) {
+    EyeRefractResult out;
+    out.sclera_uv = {std::clamp(uv[0], 0.0F, 1.0F) * 0.5F, std::clamp(uv[1], 0.0F, 1.0F)};
+    const bool is_iris_surface = surface.look_detail[3] > 0.5F;
+    const float pupil_r = std::clamp(surface.look_detail[0], 0.05F, 0.95F);
+    if (is_iris_surface) {
+        const float ix = (uv[0] - 0.75F) / 0.24F;
+        const float iy = (uv[1] - 0.5F) / 0.48F;
+        const float iris_r = std::sqrt((ix * ix) + (iy * iy));
+        out.iris_uv = uv;
+        out.iris_xy_mm = {ix * surface.look[2] * 1000.0F, iy * surface.look[2] * 1000.0F};
+        out.limbus_t = 0.0F;
+        out.pupil_mask = 1.0F - smoothstep(pupil_r - 0.02F, pupil_r + 0.02F, iris_r);
+        out.on_cornea = false;
+        return out;
+    }
+
+    const float r_eye = std::max(surface.look_detail[2], 0.002F);
+    const float r_iris = std::max(surface.look[2], 0.0005F);
+    const float iris_depth = std::max(surface.look[3], 0.0002F);
+    const float limbus = std::max(surface.look_detail[1], 0.00005F);
+    const float du = uv[0] - 0.5F;
+    const float dv = uv[1] - 0.5F;
+    const float xy_x = du * (4.0F * r_eye);
+    const float xy_y = dv * (4.0F * r_eye);
+    const float rho = std::sqrt((xy_x * xy_x) + (xy_y * xy_y));
+    out.limbus_t = smoothstep(r_iris - (0.5F * limbus), r_iris + (0.5F * limbus), rho);
+    out.on_cornea = rho <= (r_iris + (0.5F * limbus));
+
+    const Float3 geom_n = normalize(normal);
+    const Float3 view_v = normalize(sub(camera_pos, world));
+    const float eta = 1.0F / std::max(surface.look[1], 1.0001F);
+    const float cos_i = std::clamp(dot3(view_v, geom_n), 0.0F, 1.0F);
+    const float sin2_t = eta * eta * std::max(0.0F, 1.0F - (cos_i * cos_i));
+    const float cos_t = std::sqrt(std::max(0.0F, 1.0F - sin2_t));
+    const Float3 r_in = add(scale(view_v, -eta), scale(geom_n, (eta * cos_i) - cos_t));
+
+    const float r_c = (7.8F / 6.0F) * r_iris;
+    const float rho_clamped = std::min(rho, r_c * 0.99F);
+    const float cos_a =
+        std::sqrt(std::max(0.01F, 1.0F - ((rho_clamped * rho_clamped) / (r_c * r_c))));
+    const Float3 t_raw = sub(tangent, scale(geom_n, dot3(tangent, geom_n)));
+    const Float3 t_eye = normalize(t_raw);
+    const Float3 b_eye = normalize(cross(geom_n, t_eye));
+    const Float3 z_eye = normalize(
+        sub(sub(scale(geom_n, cos_a), scale(t_eye, xy_x / r_c)), scale(b_eye, xy_y / r_c)));
+    const Float3 x_eye = normalize(sub(t_eye, scale(z_eye, dot3(t_eye, z_eye))));
+    const Float3 y_eye = normalize(cross(z_eye, x_eye));
+    out.iris_normal = z_eye;
+
+    const float z_join = std::sqrt(std::max((r_eye * r_eye) - (r_iris * r_iris), 0.0F));
+    const float z_c = z_join - std::sqrt(std::max((r_c * r_c) - (r_iris * r_iris), 0.0F));
+    const float z_apex = z_c + r_c;
+    const float r_iris_out = std::max(0.0005F, r_iris - 0.00025F);
+    const float margin = 0.0003F;
+    const float r_s_safe = std::max(r_eye - margin, r_iris_out + 0.00005F);
+    const float r_c_safe = std::max(r_c - margin, r_iris_out + 0.00005F);
+    const float z_max_s =
+        std::sqrt(std::max((r_s_safe * r_s_safe) - (r_iris_out * r_iris_out), 0.0F));
+    const float z_max_c =
+        z_c + std::sqrt(std::max((r_c_safe * r_c_safe) - (r_iris_out * r_iris_out), 0.0F));
+    const float z_rim = std::min({z_apex - iris_depth - 0.0003F, z_max_s, z_max_c});
+    const float z_center = std::min(z_rim + 0.0003F, z_apex - margin);
+    const float z_surf = z_c + std::sqrt(std::max(0.0F, (r_c * r_c) - (rho_clamped * rho_clamped)));
+    const float frac_r = std::min(rho / r_iris_out, 1.0F);
+    const float z_iris_here = z_center + ((z_rim - z_center) * frac_r);
+    const float z_local = std::max(0.0002F, z_surf - z_iris_here);
+
+    const float step_t = z_local / std::max(-dot3(r_in, z_eye), 0.2F);
+    const float iris_x = xy_x + (dot3(r_in, x_eye) * step_t);
+    const float iris_y = xy_y + (dot3(r_in, y_eye) * step_t);
+    out.iris_xy_mm = {iris_x * 1000.0F, iris_y * 1000.0F};
+    const float nx = iris_x / r_iris;
+    const float ny = iris_y / r_iris;
+    const float iris_r = std::sqrt((nx * nx) + (ny * ny));
+    out.pupil_mask = 1.0F - smoothstep(pupil_r - 0.02F, pupil_r + 0.02F, iris_r);
+    out.iris_uv = {std::clamp(0.75F + (0.24F * nx), 0.505F, 0.995F),
+                   std::clamp(0.5F + (0.48F * ny), 0.005F, 0.995F)};
+    return out;
+}
+
+bool refract_dielectric(const Float3& direction, const Float3& normal, float ior,
+                        Float3& out_direction) {
+    const Float3 n = normalize(normal);
+    const Float3 d = normalize(direction);
+    const float cos_i = std::clamp(-dot3(d, n), 0.0F, 1.0F);
+    const float eta = 1.0F / std::max(ior, 1.0001F);
+    const float sin2_t = eta * eta * std::max(0.0F, 1.0F - (cos_i * cos_i));
+    if (sin2_t >= 1.0F) {
+        return false;
+    }
+    const float cos_t = std::sqrt(std::max(0.0F, 1.0F - sin2_t));
+    out_direction = normalize(add(scale(d, eta), scale(n, (eta * cos_i) - cos_t)));
+    return true;
+}
+
 std::optional<PathSurface> path_surface(const MeshSurfaceUniforms& surface, const MeshPixel& pixel,
                                         float view_distance) {
     const std::optional<SurfacePixel> found = surface_pixel(surface, pixel, view_distance);
@@ -1808,24 +1932,68 @@ std::optional<PathSurface> path_surface(const MeshSurfaceUniforms& surface, cons
     }
     const std::uint32_t flags = surface.options[0];
     const bool is_skin = !found->terrain && surface.look[0] > 0.5F && surface.look[0] < 1.5F;
+    const bool is_eye = !found->terrain && surface.look[0] > 1.5F && surface.look[0] < 2.5F;
+    const bool is_enamel = !found->terrain && surface.look[0] > 2.5F && surface.look[0] < 3.5F;
+    const bool is_iris_surface = is_eye && surface.look_detail[3] > 0.5F;
     const float cavity = is_skin && (flags & kMeshCavityTexture) != 0 ? pixel.texels[7][0] : 1.0F;
     const float cavity_factor = is_skin ? (1.0F - (surface.look[3] * (1.0F - cavity))) : 1.0F;
     const float scatter_scale =
         is_skin && (flags & kMeshScatterTexture) != 0 ? pixel.texels[6][0] : 1.0F;
     const float scatter_distance_m =
-        is_skin && surface.subsurface[0] != 0.0F && surface.look_detail[3] > 0.0F
+        (is_skin || is_enamel) && surface.subsurface[0] != 0.0F && surface.look_detail[3] > 0.0F
             ? (surface.look_detail[3] * scatter_scale)
             : 0.0F;
-    PathSurface out{.base = found->base,
+
+    Float3 base = found->base;
+    float rough = found->roughness;
+    bool two_lobe = is_skin;
+    float rough2 = surface.look[1];
+    float lobe_mix = surface.look[2];
+    bool eye_dielectric = false;
+    float eye_ior = 1.376F;
+
+    if (is_eye) {
+        if (is_iris_surface) {
+            const EyeRefractResult er =
+                eye_refract_uvs(surface, {}, pixel.world, pixel.normal, pixel.tangent, pixel.uv);
+            base = lerp3(base, {0.02F, 0.02F, 0.02F}, er.pupil_mask);
+            rough = 0.95F;
+            two_lobe = false;
+        } else {
+            const float r_eye = std::max(surface.look_detail[2], 0.002F);
+            const float r_iris = std::max(surface.look[2], 0.0005F);
+            const float limbus = std::max(surface.look_detail[1], 0.00005F);
+            const float du = pixel.uv[0] - 0.5F;
+            const float dv = pixel.uv[1] - 0.5F;
+            const float rho = std::sqrt((du * du) + (dv * dv)) * (4.0F * r_eye);
+            if (rho <= (r_iris + (0.5F * limbus))) {
+                eye_dielectric = true;
+                eye_ior = std::max(surface.look[1], 1.0001F);
+                rough = 0.02F;
+            } else {
+                rough = 0.18F;
+                two_lobe = true;
+                rough2 = 0.42F;
+                lobe_mix = 0.85F;
+            }
+        }
+    } else if (is_enamel) {
+        rough = 0.22F;
+    }
+
+    PathSurface out{.base = base,
                     .alpha = found->alpha,
                     .metallic = found->metallic,
-                    .roughness = found->roughness,
+                    .roughness = rough,
                     .normal = found->normal,
                     .emitted = {},
                     .unshaded = (flags & kMeshUnshaded) != 0,
-                    .skin_look = is_skin,
-                    .skin_roughness_2 = surface.look[1],
-                    .skin_lobe_mix = surface.look[2],
+                    .skin_look = two_lobe,
+                    .enamel_look = is_enamel,
+                    .eye_dielectric = eye_dielectric,
+                    .eye_ior = eye_ior,
+                    .skin_roughness_2 = rough2,
+                    .skin_lobe_mix = lobe_mix,
                     .cavity_factor = cavity_factor,
                     .scatter_distance_m = scatter_distance_m};
     if (!out.unshaded) {
@@ -2009,7 +2177,7 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
         apply_decals(scene, maps, pixel, surface.options[2],
                      flipped ? scale(geometry, -1.0F) : geometry, decaled);
     }
-    const Float3& base = decaled.base;
+    Float3 base = decaled.base;
     if ((flags & kMeshUnshaded) != 0) {
         if (subsurface != nullptr) {
             const Float4 none = finish({});
@@ -2019,7 +2187,7 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
     }
 
     const float metallic = decaled.metallic;
-    const float roughness = decaled.roughness;
+    float roughness = decaled.roughness;
     const Float3& normal = decaled.normal;
     emitted = decaled.emitted;
     float ao = decaled.ao;
@@ -2039,14 +2207,61 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
     }
     const float specular = pixel.game ? pixel.game->material[2] : surface.surface[2];
 
-    const Float3 view =
-        normalize(sub({scene.camera[0], scene.camera[1], scene.camera[2]}, pixel.world));
+    const Float3 cam_pos{scene.camera[0], scene.camera[1], scene.camera[2]};
+    const Float3 view = normalize(sub(cam_pos, pixel.world));
     const bool is_skin_look =
-        !terrain && !pixel.game && surface.look[0] > 0.5F && surface.look[0] < 1.5F;
+        !pixel.game && !terrain && surface.look[0] > 0.5F && surface.look[0] < 1.5F;
+    const bool is_eye_look =
+        !pixel.game && !terrain && surface.look[0] > 1.5F && surface.look[0] < 2.5F;
+    const bool is_enamel_look =
+        !pixel.game && !terrain && surface.look[0] > 2.5F && surface.look[0] < 3.5F;
     const float cavity =
         is_skin_look && (flags & kMeshCavityTexture) != 0 ? pixel.texels[7][0] : 1.0F;
     const float cavity_factor = is_skin_look ? (1.0F - (surface.look[3] * (1.0F - cavity))) : 1.0F;
-    const float dielectric = is_skin_look ? 0.028F : (0.16F * specular * specular);
+    float dielectric = is_skin_look ? 0.028F : (0.16F * specular * specular);
+    bool two_lobe = is_skin_look;
+    float rough2 = surface.look[1];
+    float lobe_mix = surface.look[2];
+    bool separate_diffuse_normal = false;
+    Float3 diffuse_normal = normal;
+
+    if (is_eye_look) {
+        const EyeRefractResult er =
+            eye_refract_uvs(surface, cam_pos, pixel.world, pixel.normal, pixel.tangent, pixel.uv);
+        const bool is_iris_surface = surface.look_detail[3] > 0.5F;
+        if (is_iris_surface) {
+            base = lerp3(base, {0.02F, 0.02F, 0.02F}, er.pupil_mask);
+            roughness = 0.22F;
+            dielectric = 0.028F;
+            two_lobe = true;
+            rough2 = 0.42F;
+            lobe_mix = 0.85F;
+        } else {
+            Float3 iris_rgb =
+                (flags & kMeshAlbedoTextureSrgb) != 0
+                    ? mul(srgb_to_linear(xyz(surface.albedo)), xyz(pixel.eye_iris_texel))
+                    : srgb_to_linear(mul(xyz(surface.albedo), xyz(pixel.eye_iris_texel)));
+            if ((flags & kMeshVertexColorAlbedo) != 0) {
+                iris_rgb = mul(iris_rgb, srgb_to_linear(xyz(pixel.color)));
+            }
+            iris_rgb = lerp3(iris_rgb, {0.02F, 0.02F, 0.02F}, er.pupil_mask);
+            base = lerp3(iris_rgb, base, er.limbus_t);
+            const float ior = std::max(surface.look[1], 1.0001F);
+            const float r0 = (ior - 1.0F) / (ior + 1.0F);
+            const float cornea_f0 = r0 * r0;
+            dielectric = cornea_f0 + ((0.028F - cornea_f0) * er.limbus_t);
+            roughness = 0.02F + ((0.18F - 0.02F) * er.limbus_t);
+            two_lobe = true;
+            rough2 = 0.02F + ((0.42F - 0.02F) * er.limbus_t);
+            lobe_mix = 0.85F * er.limbus_t;
+            separate_diffuse_normal = er.limbus_t < 1.0F;
+            diffuse_normal = normalize(lerp3(er.iris_normal, normal, er.limbus_t));
+        }
+    } else if (is_enamel_look) {
+        dielectric = 0.045F;
+        roughness = 0.22F;
+    }
+
     const Float3 f0 = lerp3({dielectric, dielectric, dielectric}, base, metallic);
 
     Layers layers{
@@ -2058,16 +2273,19 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
         .albedo = base,
         .geometry = geometry,
         .transmittance = maps.clusters != nullptr && surface.subsurface[3] != 0.0F,
-        .skin = surface.subsurface[0] < 0.0F,
+        .skin = !is_enamel_look && surface.subsurface[0] < 0.0F,
+        .enamel = is_enamel_look,
         .transmittance_color = {surface.transmittance[0], surface.transmittance[1],
                                 surface.transmittance[2],
                                 surface.transmittance[3] * std::abs(surface.subsurface[0])},
         .transmittance_depth = surface.subsurface[1],
         .transmittance_boost = surface.subsurface[2],
-        .skin_look = is_skin_look,
-        .skin_roughness_2 = surface.look[1],
-        .skin_lobe_mix = surface.look[2],
-        .cavity_factor = cavity_factor};
+        .skin_look = two_lobe,
+        .skin_roughness_2 = rough2,
+        .skin_lobe_mix = lobe_mix,
+        .cavity_factor = cavity_factor,
+        .separate_diffuse_normal = separate_diffuse_normal,
+        .diffuse_normal = diffuse_normal};
     if (layers.anisotropy != 0.0F) {
         const Float3 tangent = normalize(pixel.tangent);
         const Float3 binormal = normalize(pixel.binormal);
@@ -2351,9 +2569,10 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
         add(add(add(add(diffuse_light, specular_light), reflected), emitted), ambient_light);
     if (subsurface != nullptr) {
         float sss_alpha = surface.subsurface[0];
-        if (is_skin_look && surface.subsurface[0] != 0.0F && surface.look_detail[3] > 0.0F) {
+        if ((is_skin_look || is_enamel_look) && surface.subsurface[0] != 0.0F &&
+            surface.look_detail[3] > 0.0F) {
             const float scatter_scale =
-                (flags & kMeshScatterTexture) != 0 ? pixel.texels[6][0] : 1.0F;
+                is_skin_look && (flags & kMeshScatterTexture) != 0 ? pixel.texels[6][0] : 1.0F;
             const float d_mm = surface.look_detail[3] * 1000.0F * scatter_scale;
             sss_alpha = d_mm > 0.0F ? -(2.0F + d_mm) : 0.0F;
         }

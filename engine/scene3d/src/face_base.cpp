@@ -517,7 +517,7 @@ Result<std::shared_ptr<const FaceBase>> read_face_base(std::string_view folder_p
     if (!loaded) {
         return loaded.error();
     }
-    if (loaded.value().meshes.empty() || loaded.value().meshes[0].surfaces.size() != 11) {
+    if (loaded.value().meshes.empty() || loaded.value().meshes[0].surfaces.size() != 13) {
         return make_error(ErrorCode::InvalidArgument, "base.glb has invalid head surface layout");
     }
     if (loaded.value().parts.empty() || loaded.value().parts[0].mesh != 0) {

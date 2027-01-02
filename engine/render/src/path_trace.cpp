@@ -256,6 +256,8 @@ MeshPixel pixel_at(const PathScene& scene, const PathTriangle& triangle, float u
     for (std::size_t i = 0; i < 4; ++i) {
         pixel.color.at(i) = (a.color.at(i) * w) + (b.color.at(i) * u) + (c.color.at(i) * v);
     }
+    pixel.uv = {(a.uv[0] * w) + (b.uv[0] * u) + (c.uv[0] * v),
+                (a.uv[1] * w) + (b.uv[1] * u) + (c.uv[1] * v)};
     pixel.front = front;
     return pixel;
 }
@@ -269,10 +271,34 @@ std::array<float, 2> uv_at(const PathScene& scene, const PathTriangle& triangle,
             (a.uv[1] * w) + (b.uv[1] * u) + (c.uv[1] * v)};
 }
 
+bool is_eye_shell_surface(const MeshSurfaceUniforms& surface) {
+    return (surface.options[3] & kMeshTerrain) == 0 && surface.look[0] > 1.5F &&
+           surface.look[0] < 2.5F && surface.look_detail[3] < 0.5F;
+}
+
+bool is_eye_cornea_uv(const MeshSurfaceUniforms& surface, std::array<float, 2> uv) {
+    if (!is_eye_shell_surface(surface)) {
+        return false;
+    }
+    const float r_eye = std::max(surface.look_detail[2], 0.002F);
+    const float r_iris = std::max(surface.look[2], 0.0005F);
+    const float limbus = std::max(surface.look_detail[1], 0.00005F);
+    const float du = uv[0] - 0.5F;
+    const float dv = uv[1] - 0.5F;
+    const float rho = std::sqrt((du * du) + (dv * dv)) * (4.0F * r_eye);
+    return rho <= (r_iris + (0.5F * limbus));
+}
+
 void sample_texels(const PathScene& scene, const PathTextures& textures, std::size_t draw,
                    std::array<float, 2> uv, MeshPixel& pixel) {
     const MeshSurfaceUniforms& surface = scene.draws[draw].surface;
+    const bool eye_shell = is_eye_shell_surface(surface);
     for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
+        if (slot == 0 && eye_shell) {
+            pixel.texels.at(0) = textures.sample(
+                draw, 0, {std::clamp(uv[0], 0.0F, 1.0F) * 0.5F, std::clamp(uv[1], 0.0F, 1.0F)});
+            continue;
+        }
         pixel.texels.at(slot) = textures.sample(draw, slot, mesh_texture_uv(surface, slot, uv));
     }
 }
@@ -360,6 +386,11 @@ std::optional<Found> trace(const PathScene& scene, const PathTextures* textures,
                 continue;
             }
             if (!meets(scene, triangle, crossing->front, kind, caster_mask)) {
+                continue;
+            }
+            if (kind == RayKind::Shadow &&
+                is_eye_cornea_uv(scene.draws[triangle.draw].surface,
+                                 uv_at(scene, triangle, crossing->u, crossing->v))) {
                 continue;
             }
             if (textures != nullptr && scene.draws[triangle.draw].alpha_tested &&
@@ -702,14 +733,22 @@ std::optional<Met> meet(const PathScene& scene, const PathTextures& textures, co
     }
     met.face = face;
     const float specular = draw.surface.surface[2];
-    const float dielectric = surface->skin_look ? 0.028F : (0.16F * specular * specular);
+    float dielectric = 0.16F * specular * specular;
+    if (surface->eye_dielectric) {
+        const float r0 = (surface->eye_ior - 1.0F) / (surface->eye_ior + 1.0F);
+        dielectric = r0 * r0;
+    } else if (surface->skin_look) {
+        dielectric = 0.028F;
+    } else if (surface->enamel_look) {
+        dielectric = 0.045F;
+    }
     for (std::size_t i = 0; i < 3; ++i) {
         met.f0.at(i) = dielectric + ((surface->base.at(i) - dielectric) * surface->metallic);
     }
-    const bool sss_active = separate_sss && surface->skin_look &&
+    const bool sss_active = separate_sss && (surface->skin_look || surface->enamel_look) &&
                             surface->scatter_distance_m > 0.0F && surface->metallic < 1.0F;
     met.direct = direct_light(scene, textures, draw, *surface, met.point, met.face, met.v, met.f0,
-                              sss_active, random);
+                              sss_active || surface->eye_dielectric, random);
     met.surface = *surface;
     return met;
 }
@@ -740,13 +779,15 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
 
     Float3 light{};
     Float3 throughput{1.0F, 1.0F, 1.0F};
-    for (std::uint32_t bounce = 0;; ++bounce) {
+    std::uint32_t glass = 0;
+    for (std::uint32_t bounce = 0;;) {
         const std::uint32_t seed = lowbias32(random.seed ^ lowbias32(random.counter++));
         const std::optional<Found> found =
             trace(scene, &textures, origin, direction, limit, RayKind::Camera, 0, seed);
         if (!found) {
-            const Float3 seen = bounce == 0 ? background(scene, textures, x, y)
-                                            : environment(scene, textures, direction);
+            const Float3 seen = (bounce == 0 && glass == 0)
+                                    ? background(scene, textures, x, y)
+                                    : environment(scene, textures, direction);
             light = add(light, mul(throughput, seen));
             break;
         }
@@ -765,8 +806,26 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
         const Float3& face = met->face;
         const Float3& v = met->v;
         const Float3& f0 = met->f0;
-        const bool is_skin_sss =
-            surface->skin_look && surface->scatter_distance_m > 0.0F && surface->metallic < 1.0F;
+        if (surface->eye_dielectric) {
+            if (glass >= 4) {
+                break;
+            }
+            const float cos_i = std::clamp(dot(surface->normal, v), 0.0F, 1.0F);
+            const float m_f = 1.0F - cos_i;
+            const float fresnel = f0[0] + ((1.0F - f0[0]) * (m_f * m_f * m_f * m_f * m_f));
+            Float3 next{};
+            if (random.next() < fresnel ||
+                !refract_dielectric(direction, surface->normal, surface->eye_ior, next)) {
+                next = normalize(sub(scale(surface->normal, 2.0F * dot(surface->normal, v)), v));
+            }
+            origin = offset(point, face, next);
+            direction = next;
+            limit = std::numeric_limits<float>::max();
+            ++glass;
+            continue;
+        }
+        const bool is_skin_sss = (surface->skin_look || surface->enamel_look) &&
+                                 surface->scatter_distance_m > 0.0F && surface->metallic < 1.0F;
         std::optional<BssrdfExit> bssrdf_exit;
         if (is_skin_sss) {
             const PathDraw& draw = scene.draws[met->draw_index];
@@ -892,6 +951,39 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
                 throughput = mul(throughput, scale(reflected, 1.0F / pdf));
                 origin = offset(point, face, next);
             }
+        } else if (is_skin_sss) {
+            if (pick < specular_share) {
+                const Float3 h = sample_visible_normal(n, v, alpha, u1, u2);
+                next = sub(scale(h, 2.0F * dot(v, h)), v);
+                const float n_dot_l = dot(n, next);
+                if (n_dot_l <= 0.0F || dot(face, next) <= 0.0F) {
+                    break;
+                }
+                const Float3 h_eval = normalize(add(v, next));
+                const float pdf = specular_share *
+                                  ggx(std::clamp(dot(n, h_eval), 0.0F, 1.0F), alpha) *
+                                  smith(n_dot_v, alpha) / (4.0F * n_dot_v);
+                if (!(pdf > 0.0F)) {
+                    break;
+                }
+                const LightResponse response = light_response(
+                    n, next, v, {1.0F, 1.0F, 1.0F}, 1.0F, f0, roughness, surface->metallic, 1.0F);
+                throughput = mul(throughput, scale(response.specular, 1.0F / pdf));
+                origin = offset(point, face, next);
+            } else {
+                if (!bssrdf_exit) {
+                    break;
+                }
+                next = sample_cosine(bssrdf_exit->normal, u1, u2);
+                if (dot(bssrdf_exit->face, next) <= 0.0F) {
+                    break;
+                }
+                throughput =
+                    mul(throughput, scale(mul(bssrdf_exit->weight,
+                                              scale(bssrdf_exit->base, 1.0F - surface->metallic)),
+                                          1.0F / (1.0F - specular_share)));
+                origin = offset(bssrdf_exit->point, bssrdf_exit->face, next);
+            }
         } else {
             if (pick < specular_share) {
                 const Float3 h = sample_visible_normal(n, v, alpha, u1, u2);
@@ -932,6 +1024,7 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
         }
         direction = next;
         limit = std::numeric_limits<float>::max();
+        ++bounce;
     }
     return light;
 }

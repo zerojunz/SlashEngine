@@ -668,7 +668,7 @@ TEST_CASE("face join: build_face_base carries modes, weights, expressions, mouth
 
     const scene3d::FaceBase& base = b0.value();
     REQUIRE(base.rest.meshes.size() == 1);
-    CHECK(base.rest.meshes[0].surfaces.size() == 11);
+    CHECK(base.rest.meshes[0].surfaces.size() == 13);
     CHECK(base.identity.size() == 5);
     CHECK(base.expressions.size() == 56);
     CHECK(base.landmarks.size() == 76);
