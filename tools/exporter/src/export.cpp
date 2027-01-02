@@ -2233,6 +2233,56 @@ bool sign(const Preset& preset, const Signing& signing, const fs::path& package,
     return true;
 }
 
+std::optional<SymbolArchiveReport> archive_desktop_symbols(const fs::path& package,
+                                                           const fs::path& work,
+                                                           const std::string& platform,
+                                                           const std::string& binary, bool debug) {
+    fs::path native_binary;
+    if (platform == "macos") {
+        native_binary = package / (binary + ".app") / "Contents" / "MacOS" / binary;
+    } else if (platform == "windows") {
+        native_binary = package / (binary + ".exe");
+    } else if (platform == "linux") {
+        native_binary = package / binary;
+    }
+    std::error_code error;
+    if (native_binary.empty() || !fs::is_regular_file(native_binary, error) || error) {
+        return std::nullopt;
+    }
+    std::error_code clean_ec;
+    fs::remove_all(work / "symbols", clean_ec);
+    SymbolArchiveOptions sym_opts;
+    sym_opts.binary_path = native_binary;
+    sym_opts.symbols_root = work / "symbols";
+    sym_opts.target_platform = platform;
+    sym_opts.strip_binary = !debug;
+    sym_opts.run_external_tools = true;
+    const auto archived = archive_crash_symbols(sym_opts);
+    if (archived) {
+        return archived.value();
+    }
+    log::warn("could not archive crash symbols",
+              {{"binary", display(native_binary)}, {"error", archived.error().message}});
+    return std::nullopt;
+}
+
+void publish_archived_symbols(const fs::path& work, const fs::path& output,
+                              std::optional<SymbolArchiveReport>& archived_symbols) {
+    if (!archived_symbols.has_value()) {
+        return;
+    }
+    std::error_code sym_ec;
+    fs::remove_all(output / "symbols", sym_ec);
+    sym_ec.clear();
+    fs::copy(work / "symbols", output / "symbols",
+             fs::copy_options::recursive | fs::copy_options::copy_symlinks, sym_ec);
+    if (sym_ec) {
+        log::warn("could not copy archived crash symbols",
+                  {{"output", display(output / "symbols")}, {"error", sym_ec.message()}});
+        archived_symbols.reset();
+    }
+}
+
 }
 
 std::optional<std::string> find_engine(const std::string& engine) {
@@ -3068,32 +3118,7 @@ ExportResult export_game(const ExportOptions& options) {
             return fail(failure, log_path);
         }
         if (options.archive_symbols) {
-            fs::path native_binary;
-            if (platform == "macos") {
-                native_binary = package / (binary + ".app") / "Contents" / "MacOS" / binary;
-            } else if (platform == "windows") {
-                native_binary = package / (binary + ".exe");
-            } else if (platform == "linux") {
-                native_binary = package / binary;
-            }
-            if (!native_binary.empty() && fs::is_regular_file(native_binary, error) && !error) {
-                std::error_code clean_ec;
-                fs::remove_all(work / "symbols", clean_ec);
-                SymbolArchiveOptions sym_opts;
-                sym_opts.binary_path = native_binary;
-                sym_opts.symbols_root = work / "symbols";
-                sym_opts.target_platform = platform;
-                sym_opts.strip_binary = !debug;
-                sym_opts.run_external_tools = true;
-                if (const auto archived = archive_crash_symbols(sym_opts); archived) {
-                    archived_symbols = archived.value();
-                } else {
-                    log::warn(
-                        "could not archive crash symbols",
-                        {{"binary", display(native_binary)}, {"error", archived.error().message}});
-                }
-            }
-            error.clear();
+            archived_symbols = archive_desktop_symbols(package, work, platform, binary, debug);
         }
         if (platform == "macos" && !sdk_entitlements.as_object().empty()) {
             const fs::path merged = fs::absolute(work / "sdk-entitlements.plist", error);
@@ -3112,18 +3137,7 @@ ExportResult export_game(const ExportOptions& options) {
     if (!publish(package, output, work / "output.json", failure)) {
         return fail(failure, log_path);
     }
-    if (archived_symbols.has_value()) {
-        std::error_code sym_ec;
-        fs::remove_all(output / "symbols", sym_ec);
-        sym_ec.clear();
-        fs::copy(work / "symbols", output / "symbols",
-                 fs::copy_options::recursive | fs::copy_options::copy_symlinks, sym_ec);
-        if (sym_ec) {
-            log::warn("could not copy archived crash symbols",
-                      {{"output", display(output / "symbols")}, {"error", sym_ec.message()}});
-            archived_symbols.reset();
-        }
-    }
+    publish_archived_symbols(work, output, archived_symbols);
 
     fs::path executable;
     fs::path program;

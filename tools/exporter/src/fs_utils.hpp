@@ -4,6 +4,7 @@
 #include "slash/core/result.hpp"
 #include "slash/platform/file.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -63,13 +64,8 @@ inline bool is_valid_sha256_hex(std::string_view hex) noexcept {
     if (hex.size() != 64U) {
         return false;
     }
-    for (const char c : hex) {
-        const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-        if (!ok) {
-            return false;
-        }
-    }
-    return true;
+    return std::ranges::all_of(
+        hex, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
 }
 
 inline bool is_contained_without_symlinks(const std::filesystem::path& root,

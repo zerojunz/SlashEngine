@@ -232,7 +232,7 @@ Result<ExportTemplateManifest> validate_export_template(const fs::path& template
         return make_error(ErrorCode::InvalidArgument,
                           "invalid template manifest JSON: " + parsed_json.error().message);
     }
-    const auto manifest = parse_template_manifest(parsed_json.value());
+    auto manifest = parse_template_manifest(parsed_json.value());
     if (!manifest) {
         return manifest.error();
     }
