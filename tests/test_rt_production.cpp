@@ -2,7 +2,9 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -56,6 +58,12 @@ TEST_CASE("RtBlasRefitManager plans build, refit, rebuild on distortion, and sta
     CHECK(f3.compactions.empty());
     CHECK(mgr.remove_mesh(2U));
     CHECK(mgr.mesh_count() == 1U);
+
+    mgr.upsert_mesh(stat_mesh);
+    const BlasFramePlan f4 = mgr.plan_frame_updates(2.0F);
+    CHECK(f4.builds.empty());
+    CHECK(f4.refits.empty());
+    CHECK(f4.compactions.empty());
 }
 
 TEST_CASE("Ray-differential mip selection, GPU ReSTIR resampling, and SVGF denoising") {
@@ -87,6 +95,16 @@ TEST_CASE("Ray-differential mip selection, GPU ReSTIR resampling, and SVGF denoi
     CHECK(combined.sample_count == 4U);
     CHECK(combined.final_weight > 0.0F);
 
+    RestirReservoir saturated{};
+    saturated.sample.light_index = 9U;
+    saturated.sample.target_pdf = 1.0F;
+    saturated.sample_count = 20U;
+    saturated.final_weight = 1.0F;
+    const RestirReservoir sat_combined =
+        GpuRestirResampler::combine_reservoirs(saturated, saturated, 1.0F, 20U, rng);
+    CHECK(sat_combined.sample_count == 20U);
+    CHECK(sat_combined.final_weight == doctest::Approx(1.0).epsilon(1e-3));
+
     SvgfDenoiser denoiser;
     std::vector<SvgfHistoryPixel> history;
     std::vector<SvgfPixelInput> frame(16U);
@@ -108,6 +126,15 @@ TEST_CASE("Ray-differential mip selection, GPU ReSTIR resampling, and SVGF denoi
     const auto out2 = denoiser.denoise_frame(4U, 4U, frame, history);
     CHECK(history[0].history_length == doctest::Approx(2.0));
     CHECK(out2.size() == 16U);
+
+    frame[0].depth = std::numeric_limits<float>::quiet_NaN();
+    const auto out_nan = denoiser.denoise_frame(4U, 4U, frame, history);
+    REQUIRE(out_nan.size() == 16U);
+    for (const auto& p : out_nan) {
+        CHECK(std::isfinite(p[0]));
+        CHECK(std::isfinite(p[1]));
+        CHECK(std::isfinite(p[2]));
+    }
 }
 
 }
