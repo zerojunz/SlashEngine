@@ -164,15 +164,17 @@ TEST_SUITE("pak_vfs") {
         slash::asset::PakWriter writer;
         REQUIRE(writer.add_bytes("data/big.txt", compressible).ok());
         REQUIRE(writer
-                    .add_bytes("data/raw.txt", raw_text,
-                               {.compression = slash::asset::PakCompression::None})
+                    .add_bytes(
+                        "data/raw.txt", raw_text,
+                        {.compression = slash::asset::PakCompression::None, .guid = std::nullopt})
                     .ok());
         REQUIRE(writer.add_bytes("config/game.json", json_text).ok());
         CHECK(writer.entry_count() == 3U);
 
         const auto dup_guid =
             writer.add_bytes("data/collision.txt", "dup",
-                             {.guid = slash::asset::Guid::from_path("config/game.json")});
+                             {.compression = slash::asset::PakCompression::Zstd,
+                              .guid = slash::asset::Guid::from_path("config/game.json")});
         CHECK_FALSE(dup_guid.ok());
         CHECK(dup_guid.error().code == slash::ErrorCode::Conflict);
 
@@ -238,8 +240,9 @@ TEST_SUITE("pak_vfs") {
         std::string tampered_payload = pak_bytes.value();
         const std::size_t raw_off = static_cast<std::size_t>(raw_meta->data_offset);
         tampered_payload[raw_off] = static_cast<char>(tampered_payload[raw_off] ^ 0xFF);
-        const auto tampered_reader =
-            slash::asset::PakReader::open_bytes(tampered_payload, {.verify_hashes = true});
+        const auto tampered_reader = slash::asset::PakReader::open_bytes(
+            tampered_payload,
+            {.verify_hashes = true, .signing_key = {}, .require_signature = false});
         REQUIRE(tampered_reader.ok());
         CHECK_FALSE(tampered_reader.value()->read("data/raw.txt").ok());
         CHECK_FALSE(tampered_reader.value()->open_stream("data/raw.txt").ok());
@@ -306,13 +309,14 @@ TEST_SUITE("pak_vfs") {
         REQUIRE(unsigned_writer.add_bytes("a.txt", "hello").ok());
         const std::string unsigned_bytes = unsigned_writer.finish_to_bytes().value();
 
-        const auto unsigned_with_key =
-            slash::asset::PakReader::open_bytes(unsigned_bytes, {.signing_key = "key"});
+        const auto unsigned_with_key = slash::asset::PakReader::open_bytes(
+            unsigned_bytes,
+            {.verify_hashes = true, .signing_key = "key", .require_signature = false});
         CHECK_FALSE(unsigned_with_key.ok());
         CHECK(unsigned_with_key.error().code == slash::ErrorCode::PermissionDenied);
 
-        const auto unsigned_req =
-            slash::asset::PakReader::open_bytes(unsigned_bytes, {.require_signature = true});
+        const auto unsigned_req = slash::asset::PakReader::open_bytes(
+            unsigned_bytes, {.verify_hashes = true, .signing_key = {}, .require_signature = true});
         CHECK_FALSE(unsigned_req.ok());
         CHECK(unsigned_req.error().code == slash::ErrorCode::PermissionDenied);
 
