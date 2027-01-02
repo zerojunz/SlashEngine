@@ -446,6 +446,17 @@ struct Surface3D {
     Vec3 uv_offset;
     std::string filter = "linear_with_mipmaps";
     std::string billboard = "disabled";
+    std::string look = "standard";
+    std::string scatter_texture;
+    std::string cavity_texture;
+    std::string detail_normal_texture;
+    float skin_roughness_2 = 0.25F;
+    float skin_lobe_mix = 0.85F;
+    float scatter_distance_mm = 3.6F;
+    float cavity_strength = 0.6F;
+    float detail_normal_scale = 0.4F;
+    float detail_uv_scale = 40.0F;
+    float detail_fade_m = 0.5F;
     bool repeat = true;
     bool disable_fog = false;
     bool billboard_keep_scale = false;
@@ -456,17 +467,6 @@ struct Surface3D {
     bool subsurface_enabled = false;
     bool subsurface_skin_mode = false;
     bool subsurface_transmittance_enabled = false;
-    std::string look = "standard";
-    float skin_roughness_2 = 0.25F;
-    float skin_lobe_mix = 0.85F;
-    float scatter_distance_mm = 3.6F;
-    std::string scatter_texture;
-    std::string cavity_texture;
-    float cavity_strength = 0.6F;
-    std::string detail_normal_texture;
-    float detail_normal_scale = 0.4F;
-    float detail_uv_scale = 40.0F;
-    float detail_fade_m = 0.5F;
 
     friend bool operator==(const Surface3D&, const Surface3D&) = default;
 };
