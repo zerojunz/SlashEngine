@@ -310,12 +310,12 @@ TEST_CASE("CanvasScaling computes DPI, ultrawide/4K stretch modes, safe area, an
     world::ComponentRegistry registry;
     world::register_builtin_components(registry);
     world::World w(registry);
-    asset::Assets assets(asset::FileSource{
-        .read = [](std::string_view) -> Result<std::string> {
-            return make_error(ErrorCode::NotFound, "not found");
-        },
-        .stamp = [](std::string_view) -> std::optional<asset::FileStamp> { return std::nullopt; },
-    });
+    asset::FileSource src;
+    src.read = [](std::string_view) -> Result<std::string> {
+        return make_error(ErrorCode::NotFound, "not found");
+    };
+    src.stamp = [](std::string_view) -> std::optional<asset::FileStamp> { return std::nullopt; };
+    asset::Assets assets(std::move(src));
     install(w, assets, s);
     const Layout laid = layout(w, *fonts(w), {3840.0F, 2160.0F});
     CHECK(laid.viewport.x == doctest::Approx(1920.0F));
