@@ -303,10 +303,10 @@ Result<GeometryCollection> cook_geometry_collection(const TriangleMeshInput& mes
             const auto base_v = static_cast<std::uint32_t>(shard.positions.size());
             const std::uint32_t src_i[3] = {mesh.indices[3U * t], mesh.indices[3U * t + 1U],
                                             mesh.indices[3U * t + 2U]};
-            for (int k = 0; k < 3; ++k) {
-                const Vec3 p = mesh.positions[src_i[k]];
+            for (const std::uint32_t vi : src_i) {
+                const Vec3 p = mesh.positions[vi];
                 shard.positions.push_back(p);
-                shard.uvs.push_back(src_i[k] < mesh.uvs.size() ? mesh.uvs[src_i[k]] : Vec2{});
+                shard.uvs.push_back(vi < mesh.uvs.size() ? mesh.uvs[vi] : Vec2{});
                 shard.bounds_min.x = std::min(shard.bounds_min.x, p.x);
                 shard.bounds_min.y = std::min(shard.bounds_min.y, p.y);
                 shard.bounds_min.z = std::min(shard.bounds_min.z, p.z);
@@ -501,7 +501,7 @@ Result<TetrahedralCage> build_tetrahedral_cage_from_mesh(const TriangleMeshInput
     const int n = res + 1;
     const auto n_sz = static_cast<std::size_t>(n);
     const auto res_sz = static_cast<std::size_t>(res);
-    const double res_d = static_cast<double>(res);
+    const auto res_d = static_cast<double>(res);
     const double sx = std::max(span_x, 1.0e-3) / res_d;
     const double sy = std::max(span_y, 1.0e-3) / res_d;
     const double sz = std::max(span_z, 1.0e-3) / res_d;
