@@ -203,6 +203,7 @@ add_executable(slash_tests
     test_occlusion.cpp
     test_online.cpp
     test_openxr.cpp
+    test_pak_vfs.cpp
     test_prop.cpp
     test_prop_ai.cpp
     test_recipe.cpp

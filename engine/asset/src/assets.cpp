@@ -5,9 +5,413 @@
 
 #include <algorithm>
 #include <entt/entity/registry.hpp>
+#include <list>
+#include <map>
+#include <set>
+#include <unordered_map>
 #include <utility>
 
 namespace slash::asset {
+
+namespace {
+
+thread_local std::unordered_map<const void*, std::vector<std::string>> g_loading_stacks;
+
+struct LoadingGuard {
+    const void* owner = nullptr;
+    LoadingGuard(const void* state, std::string_view path) : owner(state) {
+        g_loading_stacks[owner].emplace_back(path);
+    }
+    ~LoadingGuard() {
+        auto it = g_loading_stacks.find(owner);
+        if (it != g_loading_stacks.end()) {
+            if (!it->second.empty()) {
+                it->second.pop_back();
+            }
+            if (it->second.empty()) {
+                g_loading_stacks.erase(it);
+            }
+        }
+    }
+};
+
+std::string loaded_key(std::string_view path, std::string_view type) {
+    std::string key(path);
+    key += '\n';
+    key += type;
+    return key;
+}
+
+}
+
+struct Assets::State {
+    struct Type {
+        std::string name;
+        entt::id_type id = 0;
+        std::vector<std::string> suffixes;
+        detail::Loader load;
+        detail::StreamLoader load_stream = nullptr;
+    };
+
+    struct Watched {
+        std::string type;
+        std::optional<FileStamp> stamp;
+        std::uint64_t version = 1;
+        bool changed = false;
+        std::set<std::string, std::less<>> readers;
+    };
+
+    struct LruNode {
+        std::string key;
+        std::shared_ptr<detail::Record> record;
+        std::size_t bytes = 0;
+    };
+
+    struct Made {
+        std::shared_ptr<detail::Record> record;
+        entt::id_type id = 0;
+    };
+
+    struct LoadedEntry {
+        std::weak_ptr<detail::Record> record;
+        bool retained_after_error = false;
+    };
+
+    explicit State(FileSource src) : source(std::move(src)) {}
+
+    void bump_revision() noexcept {
+        if (revision != nullptr) {
+            revision->fetch_add(1, std::memory_order_acq_rel);
+        }
+    }
+
+    [[nodiscard]] const Type* type_for(std::string_view path, entt::id_type id) const {
+        const Type* best = nullptr;
+        std::size_t best_length = 0;
+        bool best_asked = false;
+        for (const Type& type : types) {
+            for (const std::string& suffix : type.suffixes) {
+                if (!path.ends_with(suffix) || path.size() <= suffix.size()) {
+                    continue;
+                }
+                const bool asked = type.id == id;
+                if (suffix.size() > best_length ||
+                    (suffix.size() == best_length && asked && !best_asked)) {
+                    best = &type;
+                    best_length = suffix.size();
+                    best_asked = asked;
+                }
+            }
+        }
+        return best;
+    }
+
+    [[nodiscard]] const Type* type_named(std::string_view name) const {
+        const auto found = std::ranges::find(types, name, &Type::name);
+        return found == types.end() ? nullptr : &*found;
+    }
+
+    [[nodiscard]] std::string type_name(entt::id_type id) const {
+        for (const Type& type : types) {
+            if (type.id == id) {
+                return type.name;
+            }
+        }
+        return "made";
+    }
+
+    Result<detail::Loaded> run_loader(const Type& type, std::string_view text,
+                                      std::string_view path) const {
+        const LoadingGuard guard(this, path);
+        return type.load(text, path);
+    }
+
+    Result<detail::Loaded> run_stream_loader(const Type& type, std::string_view path) const {
+        const LoadingGuard guard(this, path);
+        auto loaded_res = type.load_stream(path, source.open);
+        if (loaded_res && loaded_res.value().retains_opener) {
+            loaded_res.value().bytes += source.source_bytes;
+        }
+        return loaded_res;
+    }
+
+    void touch_lru_locked(const std::string& key, const std::shared_ptr<detail::Record>& record) {
+        if (budget_bytes == 0 || record == nullptr) {
+            return;
+        }
+        if (const auto it = lru_index.find(key); it != lru_index.end()) {
+            cached_bytes -= it->second->bytes;
+            it->second->record = record;
+            it->second->bytes = record->bytes;
+            cached_bytes += record->bytes;
+            lru.splice(lru.begin(), lru, it->second);
+        } else {
+            lru.push_front(LruNode{key, record, record->bytes});
+            lru_index.emplace(key, lru.begin());
+            cached_bytes += record->bytes;
+        }
+        evict_lru_locked(budget_bytes);
+    }
+
+    void erase_lru_locked(const std::string& key) {
+        const auto it = lru_index.find(key);
+        if (it == lru_index.end()) {
+            return;
+        }
+        cached_bytes -= it->second->bytes;
+        lru.erase(it->second);
+        lru_index.erase(it);
+    }
+
+    std::size_t evict_lru_locked(std::size_t target_bytes) {
+        std::size_t removed = 0;
+        while (cached_bytes > target_bytes && !lru.empty()) {
+            auto last = std::prev(lru.end());
+            cached_bytes -= last->bytes;
+            lru_index.erase(last->key);
+            lru.erase(last);
+            ++removed;
+            ++evictions;
+        }
+        return removed;
+    }
+
+    Result<std::shared_ptr<detail::Record>> load_record(std::string_view path, entt::id_type id) {
+        if (path.starts_with(kMadePrefix)) {
+            std::scoped_lock lock(mutex);
+            const auto it = made.find(path);
+            if (it == made.end()) {
+                return make_error(ErrorCode::NotFound,
+                                  std::string(kNotMadeYet) + quoted(path) +
+                                      " yet: gameplay code makes it while the game runs");
+            }
+            if (it->second.id != id) {
+                return make_error(ErrorCode::InvalidArgument, quoted(path) + " is a " +
+                                                                  it->second.record->type +
+                                                                  " asset, not the type asked for");
+            }
+            return it->second.record;
+        }
+        const std::string_view file = file_of(path);
+        if (!is_project_path(file)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "asset paths are relative to the project folder and separated by "
+                              "'/', with no \".\" or \"..\" parts; got " +
+                                  quoted(path));
+        }
+        if (file.size() != path.size() && subresource_of(path).empty()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              quoted(path) + " names nothing after \"::\"");
+        }
+
+        Type type_copy;
+        std::string key;
+        {
+            std::scoped_lock lock(mutex);
+            const Type* type = type_for(file, id);
+            if (type == nullptr) {
+                std::string known;
+                for (const Type& candidate : types) {
+                    for (const std::string& suffix : candidate.suffixes) {
+                        known += (known.empty() ? "" : ", ") + suffix;
+                    }
+                }
+                return make_error(ErrorCode::InvalidArgument, "no asset type loads " +
+                                                                  quoted(path) +
+                                                                  "; known suffixes: " + known);
+            }
+            if (type->id != id) {
+                return make_error(ErrorCode::InvalidArgument, quoted(path) + " is a " + type->name +
+                                                                  " asset, not the type asked for");
+            }
+            key = loaded_key(path, type->name);
+            if (const auto it = loaded.find(key); it != loaded.end()) {
+                if (auto record = it->second.record.lock(); record != nullptr) {
+                    touch_lru_locked(key, record);
+                    return record;
+                }
+            }
+            type_copy = *type;
+        }
+
+        const std::optional<FileStamp> st =
+            source.stamp ? source.stamp(file) : std::optional<FileStamp>{};
+        {
+            std::scoped_lock lock(mutex);
+            if (const auto seen = seen_stamps.find(file); seen != seen_stamps.end()) {
+                if (seen->second != st) {
+                    seen->second = st;
+                    bump_revision();
+                }
+            } else {
+                seen_stamps.emplace(std::string(file), st);
+            }
+        }
+
+        std::optional<Result<detail::Loaded>> loaded_res;
+        if (type_copy.load_stream && source.open) {
+            loaded_res = run_stream_loader(type_copy, path);
+            if (!*loaded_res) {
+                if (loaded_res->error().code == ErrorCode::NotFound && !st) {
+                    return make_error(ErrorCode::NotFound,
+                                      "asset " + quoted(path) + " could not be read: no such file");
+                }
+                return make_error(loaded_res->error().code,
+                                  "asset " + quoted(path) +
+                                      " did not load: " + loaded_res->error().message);
+            }
+        } else {
+            auto text = source.read(file);
+            if (!text) {
+                return make_error(ErrorCode::NotFound,
+                                  "asset " + quoted(path) +
+                                      " could not be read: " + text.error().message);
+            }
+            loaded_res = run_loader(type_copy, text.value(), path);
+            if (!*loaded_res) {
+                return make_error(loaded_res->error().code,
+                                  "asset " + quoted(path) +
+                                      " did not load: " + loaded_res->error().message);
+            }
+        }
+
+        auto record = std::make_shared<detail::Record>(detail::Record{
+            .path = std::string(path),
+            .type = type_copy.name,
+            .value = std::move((*loaded_res).value().value),
+            .version = 1,
+            .stamp = st,
+            .bytes = (*loaded_res).value().bytes,
+        });
+
+        std::scoped_lock lock(mutex);
+        if (const auto it = loaded.find(key); it != loaded.end()) {
+            if (auto existing = it->second.record.lock(); existing != nullptr) {
+                touch_lru_locked(key, existing);
+                return existing;
+            }
+            if (it->second.retained_after_error) {
+                bump_revision();
+            }
+            it->second = LoadedEntry{.record = record};
+        } else {
+            loaded.emplace(key, LoadedEntry{.record = record});
+        }
+        touch_lru_locked(key, record);
+        return record;
+    }
+
+    static void drain_one_async(const std::shared_ptr<State>& self) {
+        std::shared_ptr<detail::AsyncRequest> picked;
+        {
+            std::scoped_lock lock(self->async_mutex);
+            auto best = self->pending_async.end();
+            for (auto it = self->pending_async.begin(); it != self->pending_async.end();) {
+                if ((*it)->cancelled.load(std::memory_order_acquire)) {
+                    auto cancelled_req = *it;
+                    it = self->pending_async.erase(it);
+                    std::scoped_lock req_lock(cancelled_req->mutex);
+                    if (!cancelled_req->done) {
+                        cancelled_req->result =
+                            make_error(ErrorCode::Conflict, "async asset load was cancelled");
+                        cancelled_req->done = true;
+                        cancelled_req->cv.notify_all();
+                    }
+                    continue;
+                }
+                if (best == self->pending_async.end() ||
+                    static_cast<int>((*it)->priority) > static_cast<int>((*best)->priority) ||
+                    ((*it)->priority == (*best)->priority && (*it)->sequence < (*best)->sequence)) {
+                    best = it;
+                }
+                ++it;
+            }
+            if (best != self->pending_async.end()) {
+                picked = *best;
+                self->pending_async.erase(best);
+            }
+        }
+
+        if (picked != nullptr) {
+            bool should_run = false;
+            {
+                std::scoped_lock req_lock(picked->mutex);
+                if (!picked->done) {
+                    if (picked->cancelled.load(std::memory_order_acquire)) {
+                        picked->result =
+                            make_error(ErrorCode::Conflict, "async asset load was cancelled");
+                        picked->done = true;
+                        picked->cv.notify_all();
+                    } else {
+                        picked->started = true;
+                        should_run = true;
+                    }
+                }
+            }
+            if (should_run) {
+                auto result = self->load_record(picked->path, picked->type_id);
+                std::scoped_lock req_lock(picked->mutex);
+                picked->result = std::move(result);
+                picked->done = true;
+                picked->cv.notify_all();
+            }
+        }
+
+        {
+            std::scoped_lock lock(self->async_mutex);
+            if (self->active_async_workers > 0) {
+                --self->active_async_workers;
+            }
+            if (self->active_async_workers == 0) {
+                self->async_idle_cv.notify_all();
+            }
+        }
+    }
+
+    void shutdown() {
+        std::vector<std::shared_ptr<detail::AsyncRequest>> leftover;
+        {
+            std::unique_lock lock(async_mutex);
+            shutting_down = true;
+            leftover.swap(pending_async);
+            for (const auto& req : leftover) {
+                req->cancelled.store(true, std::memory_order_release);
+                std::scoped_lock req_lock(req->mutex);
+                if (!req->done) {
+                    req->result = make_error(ErrorCode::Conflict, "async asset load was cancelled");
+                    req->done = true;
+                    req->cv.notify_all();
+                }
+            }
+            async_idle_cv.wait(lock, [&]() { return active_async_workers == 0; });
+        }
+    }
+
+    mutable std::recursive_mutex mutex;
+    FileSource source;
+    std::vector<Type> types;
+    std::map<std::string, LoadedEntry, std::less<>> loaded;
+    std::map<std::string, Watched, std::less<>> watched;
+    std::map<std::string, Made, std::less<>> made;
+    std::map<std::string, std::optional<FileStamp>, std::less<>> seen_stamps;
+    std::shared_ptr<std::atomic<std::uint64_t>> revision =
+        std::make_shared<std::atomic<std::uint64_t>>(1);
+
+    std::size_t budget_bytes = 0;
+    std::size_t cached_bytes = 0;
+    std::uint64_t evictions = 0;
+    std::list<LruNode> lru;
+    std::map<std::string, std::list<LruNode>::iterator, std::less<>> lru_index;
+
+    mutable std::mutex async_mutex;
+    std::condition_variable async_idle_cv;
+    jobs::Pool* pool = nullptr;
+    std::vector<std::shared_ptr<detail::AsyncRequest>> pending_async;
+    std::uint64_t async_sequence = 0;
+    std::size_t active_async_workers = 0;
+    bool shutting_down = false;
+};
+
 bool is_made_path(std::string_view path) noexcept {
     if (!path.starts_with(kMadePrefix) || path.size() == kMadePrefix.size()) {
         return false;
@@ -52,7 +456,7 @@ FileSource folder_source(std::string folder) {
     };
 }
 
-Assets::Assets(FileSource source) : source_(std::move(source)) {
+Assets::Assets(FileSource source) : state_(std::make_shared<State>(std::move(source))) {
     add_type<json::Value>(
         "json", {".json"},
         [](std::string_view text, std::string_view /*path*/) { return json::parse(text); },
@@ -65,228 +469,268 @@ Assets::Assets(FileSource source) : source_(std::move(source)) {
         [](const std::string& text) { return sizeof(std::string) + json::heap_bytes(text); });
 }
 
+Assets::~Assets() {
+    if (state_ != nullptr) {
+        state_->shutdown();
+    }
+}
+
+Assets::Assets(Assets&& other) noexcept : state_(std::move(other.state_)) {}
+
+Assets& Assets::operator=(Assets&& other) noexcept {
+    if (this != &other) {
+        if (state_ != nullptr) {
+            state_->shutdown();
+        }
+        state_ = std::move(other.state_);
+    }
+    return *this;
+}
+
+void Assets::set_job_pool(jobs::Pool* pool) noexcept {
+    if (state_ == nullptr) {
+        return;
+    }
+    std::scoped_lock lock(state_->async_mutex);
+    state_->pool = pool;
+}
+
+jobs::Pool* Assets::job_pool() const noexcept {
+    if (state_ == nullptr) {
+        return nullptr;
+    }
+    std::scoped_lock lock(state_->async_mutex);
+    return state_->pool;
+}
+
+void Assets::set_budget(std::size_t max_bytes) {
+    if (state_ == nullptr) {
+        return;
+    }
+    std::scoped_lock lock(state_->mutex);
+    state_->budget_bytes = max_bytes;
+    if (state_->budget_bytes == 0) {
+        state_->lru.clear();
+        state_->lru_index.clear();
+        state_->cached_bytes = 0;
+        return;
+    }
+    state_->evict_lru_locked(state_->budget_bytes);
+}
+
+std::size_t Assets::budget() const noexcept {
+    if (state_ == nullptr) {
+        return 0;
+    }
+    std::scoped_lock lock(state_->mutex);
+    return state_->budget_bytes;
+}
+
+std::size_t Assets::evict_lru() {
+    if (state_ == nullptr) {
+        return 0;
+    }
+    std::scoped_lock lock(state_->mutex);
+    return state_->evict_lru_locked(state_->budget_bytes);
+}
+
+std::size_t Assets::evict_lru(std::size_t target_bytes) {
+    if (state_ == nullptr) {
+        return 0;
+    }
+    std::scoped_lock lock(state_->mutex);
+    return state_->evict_lru_locked(target_bytes);
+}
+
+Assets::Stats Assets::stats() const {
+    Stats out;
+    if (state_ == nullptr) {
+        return out;
+    }
+    {
+        std::scoped_lock lock(state_->mutex);
+        out.budget_bytes = state_->budget_bytes;
+        out.cached_assets = state_->lru.size();
+        out.cached_bytes = state_->cached_bytes;
+        out.evictions = state_->evictions;
+        for (const auto& [key, entry] : state_->loaded) {
+            if (const auto record = entry.record.lock(); record != nullptr) {
+                ++out.live_assets;
+                out.live_bytes += record->bytes;
+            }
+        }
+        for (const auto& [path, made] : state_->made) {
+            ++out.live_assets;
+            out.live_bytes += made.record->bytes;
+        }
+    }
+    {
+        std::scoped_lock lock(state_->async_mutex);
+        out.pending_async = state_->pending_async.size();
+    }
+    return out;
+}
+
 void Assets::add_loader(std::string name, entt::id_type id, std::vector<std::string> suffixes,
                         detail::Loader load, detail::StreamLoader load_stream) {
-    Type type{std::move(name), id, std::move(suffixes), std::move(load), std::move(load_stream)};
-    const auto same = std::ranges::find(types_, type.name, &Type::name);
-    if (same != types_.end()) {
+    if (state_ == nullptr) {
+        return;
+    }
+    std::scoped_lock lock(state_->mutex);
+    State::Type type{std::move(name), id, std::move(suffixes), std::move(load),
+                     std::move(load_stream)};
+    const auto same = std::ranges::find(state_->types, type.name, &State::Type::name);
+    if (same != state_->types.end()) {
         *same = std::move(type);
     } else {
-        types_.push_back(std::move(type));
+        state_->types.push_back(std::move(type));
     }
-}
-
-const Assets::Type* Assets::type_for(std::string_view path, entt::id_type id) const {
-    const Type* best = nullptr;
-    std::size_t best_length = 0;
-    bool best_asked = false;
-    for (const Type& type : types_) {
-        for (const std::string& suffix : type.suffixes) {
-            if (!path.ends_with(suffix) || path.size() <= suffix.size()) {
-                continue;
-            }
-            const bool asked = type.id == id;
-            if (suffix.size() > best_length ||
-                (suffix.size() == best_length && asked && !best_asked)) {
-                best = &type;
-                best_length = suffix.size();
-                best_asked = asked;
-            }
-        }
-    }
-    return best;
-}
-
-const Assets::Type* Assets::type_named(std::string_view name) const {
-    const auto found = std::ranges::find(types_, name, &Type::name);
-    return found == types_.end() ? nullptr : &*found;
-}
-
-namespace {
-
-std::string loaded_key(std::string_view path, std::string_view type) {
-    std::string key(path);
-    key += '\n';
-    key += type;
-    return key;
-}
-
-}
-
-Result<detail::Loaded> Assets::run_loader(const Type& type, std::string_view text,
-                                          std::string_view path) {
-    loading_.emplace_back(path);
-    auto loaded = type.load(text, path);
-    loading_.pop_back();
-    return loaded;
-}
-
-Result<detail::Loaded> Assets::run_stream_loader(const Type& type, std::string_view path) {
-    loading_.emplace_back(path);
-    auto loaded = type.load_stream(path, source_.open);
-    if (loaded && loaded.value().retains_opener) {
-        loaded.value().bytes += source_.source_bytes;
-    }
-    loading_.pop_back();
-    return loaded;
-}
-
-std::string Assets::type_name(entt::id_type id) const {
-    for (const Type& type : types_) {
-        if (type.id == id) {
-            return type.name;
-        }
-    }
-    return "made";
 }
 
 Result<void> Assets::put_record(std::string_view path, entt::id_type id, detail::Value value,
                                 std::size_t bytes) {
+    if (state_ == nullptr) {
+        return make_error(ErrorCode::InvalidArgument, "moved-from Assets instance");
+    }
     if (!is_made_path(path)) {
         return make_error(ErrorCode::InvalidArgument,
                           "made assets are named \"made:\" and a name of letters, digits and "
                           "\"_-./\"; got " +
                               quoted(path));
     }
-    auto it = made_.find(path);
-    if (it != made_.end() && it->second.id == id) {
+    std::scoped_lock lock(state_->mutex);
+    auto it = state_->made.find(path);
+    if (it != state_->made.end() && it->second.id == id) {
         it->second.record->value = std::move(value);
         it->second.record->bytes = bytes;
         ++it->second.record->version;
-        bump_revision();
+        state_->bump_revision();
         return {};
     }
-    const std::uint64_t version = it != made_.end() ? it->second.record->version + 1 : 1;
+    const std::uint64_t version = it != state_->made.end() ? it->second.record->version + 1 : 1;
     auto record = std::make_shared<detail::Record>(detail::Record{
         .path = std::string(path),
-        .type = type_name(id),
+        .type = state_->type_name(id),
         .value = std::move(value),
         .version = version,
         .stamp = std::nullopt,
         .bytes = bytes,
     });
-    made_.insert_or_assign(std::string(path), Made{std::move(record), id});
-    bump_revision();
+    state_->made.insert_or_assign(std::string(path), State::Made{std::move(record), id});
+    state_->bump_revision();
     return {};
 }
 
 bool Assets::drop(std::string_view path) {
-    const auto it = made_.find(path);
-    if (it == made_.end()) {
+    if (state_ == nullptr) {
         return false;
     }
-    made_.erase(it);
-    bump_revision();
+    std::scoped_lock lock(state_->mutex);
+    const auto it = state_->made.find(path);
+    if (it == state_->made.end()) {
+        return false;
+    }
+    state_->made.erase(it);
+    state_->bump_revision();
     return true;
 }
 
 Result<std::shared_ptr<detail::Record>> Assets::load_record(std::string_view path,
                                                             entt::id_type id) {
-    if (path.starts_with(kMadePrefix)) {
-        const auto it = made_.find(path);
-        if (it == made_.end()) {
-            return make_error(ErrorCode::NotFound,
-                              std::string(kNotMadeYet) + quoted(path) +
-                                  " yet: gameplay code makes it while the game runs");
+    if (state_ == nullptr) {
+        return make_error(ErrorCode::InvalidArgument, "moved-from Assets instance");
+    }
+    return state_->load_record(path, id);
+}
+
+std::shared_ptr<detail::AsyncRequest> Assets::enqueue_async(std::string_view path, entt::id_type id,
+                                                            LoadPriority priority) {
+    auto request = std::make_shared<detail::AsyncRequest>();
+    request->path = std::string(path);
+    request->type_id = id;
+    request->priority = priority;
+    if (state_ == nullptr) {
+        request->result = make_error(ErrorCode::InvalidArgument, "moved-from Assets instance");
+        request->done = true;
+        return request;
+    }
+
+    {
+        std::scoped_lock lock(state_->mutex);
+        if (path.starts_with(kMadePrefix)) {
+            auto result = state_->load_record(path, id);
+            std::scoped_lock req_lock(request->mutex);
+            request->started = true;
+            request->result = std::move(result);
+            request->done = true;
+            return request;
         }
-        if (it->second.id != id) {
-            return make_error(ErrorCode::InvalidArgument, quoted(path) + " is a " +
-                                                              it->second.record->type +
-                                                              " asset, not the type asked for");
-        }
-        return it->second.record;
-    }
-    const std::string_view file = file_of(path);
-    if (!is_project_path(file)) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "asset paths are relative to the project folder and separated by '/', "
-                          "with no \".\" or \"..\" parts; got " +
-                              quoted(path));
-    }
-    if (file.size() != path.size() && subresource_of(path).empty()) {
-        return make_error(ErrorCode::InvalidArgument, quoted(path) + " names nothing after \"::\"");
-    }
-    const Type* type = type_for(file, id);
-    if (type == nullptr) {
-        std::string known;
-        for (const Type& candidate : types_) {
-            for (const std::string& suffix : candidate.suffixes) {
-                known += (known.empty() ? "" : ", ") + suffix;
+        const std::string_view file = file_of(path);
+        if (is_project_path(file)) {
+            if (const State::Type* type = state_->type_for(file, id);
+                type != nullptr && type->id == id) {
+                const std::string key = loaded_key(path, type->name);
+                if (const auto it = state_->loaded.find(key); it != state_->loaded.end()) {
+                    if (auto existing = it->second.record.lock(); existing != nullptr) {
+                        state_->touch_lru_locked(key, existing);
+                        std::scoped_lock req_lock(request->mutex);
+                        request->started = true;
+                        request->result = std::move(existing);
+                        request->done = true;
+                        return request;
+                    }
+                }
             }
         }
-        return make_error(ErrorCode::InvalidArgument,
-                          "no asset type loads " + quoted(path) + "; known suffixes: " + known);
     }
-    if (type->id != id) {
-        return make_error(ErrorCode::InvalidArgument,
-                          quoted(path) + " is a " + type->name + " asset, not the type asked for");
-    }
-    const std::string key = loaded_key(path, type->name);
-    if (const auto it = loaded_.find(key); it != loaded_.end()) {
-        if (auto record = it->second.record.lock(); record != nullptr) {
-            return record;
+
+    jobs::Pool* target_pool = nullptr;
+    {
+        std::scoped_lock lock(state_->async_mutex);
+        if (state_->shutting_down) {
+            std::scoped_lock req_lock(request->mutex);
+            request->result = make_error(ErrorCode::Conflict, "async asset load was cancelled");
+            request->done = true;
+            return request;
+        }
+        target_pool = state_->pool;
+        if (target_pool != nullptr && target_pool->thread_count() > 0) {
+            request->sequence = ++state_->async_sequence;
+            state_->pending_async.push_back(request);
+            ++state_->active_async_workers;
         }
     }
-    const std::optional<FileStamp> stamp = source_.stamp(file);
-    if (const auto seen = seen_stamps_.find(file); seen != seen_stamps_.end()) {
-        if (seen->second != stamp) {
-            seen->second = stamp;
-            bump_revision();
-        }
-    } else {
-        seen_stamps_.emplace(std::string(file), stamp);
+
+    if (target_pool == nullptr || target_pool->thread_count() == 0) {
+        auto result = state_->load_record(request->path, request->type_id);
+        std::scoped_lock req_lock(request->mutex);
+        request->started = true;
+        request->result = std::move(result);
+        request->done = true;
+        request->cv.notify_all();
+        return request;
     }
-    std::optional<Result<detail::Loaded>> loaded;
-    if (type->load_stream && source_.open) {
-        loaded = run_stream_loader(*type, path);
-        if (!*loaded) {
-            if (loaded->error().code == ErrorCode::NotFound && !stamp) {
-                return make_error(ErrorCode::NotFound,
-                                  "asset " + quoted(path) + " could not be read: no such file");
-            }
-            return make_error(loaded->error().code, "asset " + quoted(path) + " did not load: " +
-                                                        loaded->error().message);
-        }
-    } else {
-        auto text = source_.read(file);
-        if (!text) {
-            return make_error(ErrorCode::NotFound,
-                              "asset " + quoted(path) +
-                                  " could not be read: " + text.error().message);
-        }
-        loaded = run_loader(*type, text.value(), path);
-        if (!*loaded) {
-            return make_error(loaded->error().code, "asset " + quoted(path) + " did not load: " +
-                                                        loaded->error().message);
-        }
-    }
-    auto record = std::make_shared<detail::Record>(detail::Record{
-        .path = std::string(path),
-        .type = type->name,
-        .value = std::move((*loaded).value().value),
-        .version = 1,
-        .stamp = stamp,
-        .bytes = (*loaded).value().bytes,
-    });
-    if (const auto it = loaded_.find(key); it != loaded_.end()) {
-        if (it->second.retained_after_error) {
-            bump_revision();
-        }
-        it->second = LoadedEntry{.record = record};
-    } else {
-        loaded_.emplace(key, LoadedEntry{.record = record});
-    }
-    return record;
+
+    std::shared_ptr<State> state = state_;
+    target_pool->add_task([state = std::move(state)]() { State::drain_one_async(state); });
+    return request;
 }
 
 std::optional<FileStamp> Assets::stamp(std::string_view path) const {
-    if (!source_.stamp || !is_project_path(path)) {
+    if (state_ == nullptr || !state_->source.stamp || !is_project_path(path)) {
         return std::nullopt;
     }
-    return source_.stamp(path);
+    return state_->source.stamp(path);
+}
+
+bool Assets::can_open_stream() const noexcept {
+    return state_ != nullptr && static_cast<bool>(state_->source.open);
 }
 
 Result<std::unique_ptr<platform::ReadStream>> Assets::open_stream(std::string_view path) const {
+    if (state_ == nullptr) {
+        return make_error(ErrorCode::InvalidArgument, "moved-from Assets instance");
+    }
     const std::string_view file = file_of(path);
     if (!is_project_path(file)) {
         return make_error(ErrorCode::InvalidArgument,
@@ -294,167 +738,207 @@ Result<std::unique_ptr<platform::ReadStream>> Assets::open_stream(std::string_vi
                           "with no \".\" or \"..\" parts; got " +
                               quoted(path));
     }
-    if (!source_.open) {
+    if (!state_->source.open) {
         return make_error(ErrorCode::NotFound,
                           "this asset source does not support streaming " + quoted(path));
     }
-    return source_.open(file);
+    return state_->source.open(file);
 }
 
 Result<std::string> Assets::read(std::string_view path, std::string_view type) {
+    if (state_ == nullptr) {
+        return make_error(ErrorCode::InvalidArgument, "moved-from Assets instance");
+    }
     if (!is_project_path(path)) {
         return make_error(ErrorCode::InvalidArgument,
                           "file paths are relative to the project folder and separated by '/', "
                           "with no \".\" or \"..\" parts; got " +
                               quoted(path));
     }
-    const std::optional<FileStamp> stamp = source_.stamp(path);
-    if (const auto seen = seen_stamps_.find(path); seen != seen_stamps_.end()) {
-        if (seen->second != stamp) {
-            seen->second = stamp;
-            bump_revision();
+    const std::optional<FileStamp> st =
+        state_->source.stamp ? state_->source.stamp(path) : std::optional<FileStamp>{};
+    {
+        std::scoped_lock lock(state_->mutex);
+        if (const auto seen = state_->seen_stamps.find(path); seen != state_->seen_stamps.end()) {
+            if (seen->second != st) {
+                seen->second = st;
+                state_->bump_revision();
+            }
+        } else {
+            state_->seen_stamps.emplace(std::string(path), st);
         }
-    } else {
-        seen_stamps_.emplace(std::string(path), stamp);
     }
-    auto text = source_.read(path);
+    auto text = state_->source.read(path);
     if (!text) {
         return text;
     }
-    auto it = watched_.find(path);
-    if (it == watched_.end()) {
-        Watched watched;
+    std::scoped_lock lock(state_->mutex);
+    auto it = state_->watched.find(path);
+    if (it == state_->watched.end()) {
+        State::Watched watched;
         watched.type = std::string(type);
-        watched.stamp = stamp;
-        it = watched_.emplace(std::string(path), std::move(watched)).first;
+        watched.stamp = st;
+        it = state_->watched.emplace(std::string(path), std::move(watched)).first;
     }
-    if (!loading_.empty() && loading_.back() != path) {
-        it->second.readers.insert(loading_.back());
+    if (const auto stack = g_loading_stacks.find(state_.get());
+        stack != g_loading_stacks.end() && !stack->second.empty() && stack->second.back() != path) {
+        it->second.readers.insert(stack->second.back());
     }
     return text;
 }
 
 std::vector<Assets::Change> Assets::poll() {
+    if (state_ == nullptr) {
+        return {};
+    }
+    std::scoped_lock lock(state_->mutex);
     std::vector<Change> changes;
     bool bumped = false;
-    for (auto& [path, prev_stamp] : seen_stamps_) {
-        const std::optional<FileStamp> current = source_.stamp(path);
+    for (auto& [path, prev_stamp] : state_->seen_stamps) {
+        const std::optional<FileStamp> current = state_->source.stamp(path);
         if (current != prev_stamp) {
             prev_stamp = current;
             bumped = true;
         }
     }
-    for (auto& [path, watched] : watched_) {
-        const std::optional<FileStamp> stamp = source_.stamp(path);
-        if (stamp == watched.stamp && !watched.changed) {
+    for (auto& [path, watched] : state_->watched) {
+        const std::optional<FileStamp> st = state_->source.stamp(path);
+        if (st == watched.stamp && !watched.changed) {
             continue;
         }
-        watched.stamp = stamp;
+        watched.stamp = st;
         watched.changed = false;
         bumped = true;
         for (const std::string& reader : watched.readers) {
             mark_changed(reader);
         }
         changes.push_back({path, watched.type, ++watched.version,
-                           stamp ? std::string() : std::string("the file is missing")});
+                           st ? std::string() : std::string("the file is missing")});
     }
-    for (auto it = loaded_.begin(); it != loaded_.end();) {
-        LoadedEntry& entry = it->second;
+    for (auto it = state_->loaded.begin(); it != state_->loaded.end();) {
+        State::LoadedEntry& entry = it->second;
         const std::shared_ptr<detail::Record> record = entry.record.lock();
         if (record == nullptr) {
             if (entry.retained_after_error) {
                 bumped = true;
             }
-            it = loaded_.erase(it);
+            state_->erase_lru_locked(it->first);
+            it = state_->loaded.erase(it);
             continue;
         }
+        const std::string entry_key = it->first;
         ++it;
         const std::string_view file = file_of(record->path);
-        const std::optional<FileStamp> stamp = source_.stamp(file);
-        if (stamp == record->stamp && !record->changed) {
+        const std::optional<FileStamp> st = state_->source.stamp(file);
+        if (st == record->stamp && !record->changed) {
             continue;
         }
-        record->stamp = stamp;
+        record->stamp = st;
         record->changed = false;
         bumped = true;
         Change change{record->path, record->type, record->version, {}};
-        if (!stamp) {
+        if (!st) {
             change.error = "the file is missing";
             entry.retained_after_error = true;
-        } else if (const Type* type = type_named(record->type); type == nullptr) {
+        } else if (const State::Type* type = state_->type_named(record->type); type == nullptr) {
             change.error = "no asset type " + record->type + " loads it any more";
             entry.retained_after_error = true;
-        } else if (type->load_stream && source_.open) {
-            if (auto loaded = run_stream_loader(*type, record->path); !loaded) {
-                change.error = loaded.error().message;
+        } else if (type->load_stream && state_->source.open) {
+            if (auto loaded_res = state_->run_stream_loader(*type, record->path); !loaded_res) {
+                change.error = loaded_res.error().message;
                 entry.retained_after_error = true;
             } else {
-                record->value = std::move(loaded.value().value);
-                record->bytes = loaded.value().bytes;
+                record->value = std::move(loaded_res.value().value);
+                record->bytes = loaded_res.value().bytes;
                 change.version = ++record->version;
                 entry.retained_after_error = false;
+                state_->touch_lru_locked(entry_key, record);
             }
-        } else if (auto text = source_.read(file); !text) {
+        } else if (auto text = state_->source.read(file); !text) {
             change.error = text.error().message;
             entry.retained_after_error = true;
-        } else if (auto loaded = run_loader(*type, text.value(), record->path); !loaded) {
-            change.error = loaded.error().message;
+        } else if (auto loaded_res = state_->run_loader(*type, text.value(), record->path);
+                   !loaded_res) {
+            change.error = loaded_res.error().message;
             entry.retained_after_error = true;
         } else {
-            record->value = std::move(loaded.value().value);
-            record->bytes = loaded.value().bytes;
+            record->value = std::move(loaded_res.value().value);
+            record->bytes = loaded_res.value().bytes;
             change.version = ++record->version;
             entry.retained_after_error = false;
+            state_->touch_lru_locked(entry_key, record);
         }
         changes.push_back(std::move(change));
     }
     if (bumped) {
-        bump_revision();
+        state_->bump_revision();
     }
     std::ranges::sort(changes, {}, &Change::path);
     return changes;
 }
 
 void Assets::mark_changed(std::string_view path) {
+    if (state_ == nullptr) {
+        return;
+    }
+    std::scoped_lock lock(state_->mutex);
     bool hit = false;
-    for (const auto& [key, entry] : loaded_) {
+    for (const auto& [key, entry] : state_->loaded) {
         const std::shared_ptr<detail::Record> record = entry.record.lock();
         if (record != nullptr && (record->path == path || file_of(record->path) == path)) {
             record->changed = true;
             hit = true;
         }
     }
-    if (const auto it = watched_.find(path); it != watched_.end()) {
+    if (const auto it = state_->watched.find(path); it != state_->watched.end()) {
         it->second.changed = true;
         hit = true;
     }
-    if (seen_stamps_.contains(path)) {
+    if (state_->seen_stamps.contains(path)) {
         hit = true;
     }
     if (hit) {
-        bump_revision();
+        state_->bump_revision();
     }
 }
 
 std::vector<Assets::Info> Assets::list() const {
+    if (state_ == nullptr) {
+        return {};
+    }
+    std::scoped_lock lock(state_->mutex);
     std::vector<Info> infos;
-    for (const auto& [key, entry] : loaded_) {
+    for (const auto& [key, entry] : state_->loaded) {
         if (const std::shared_ptr<detail::Record> record = entry.record.lock(); record != nullptr) {
-            infos.push_back({record->path, record->type,
-                             static_cast<std::size_t>(record.use_count() - 1), record->version,
-                             record->bytes});
+            const std::size_t lru_refs = state_->lru_index.contains(key) ? 1U : 0U;
+            const std::size_t external_refs =
+                static_cast<std::size_t>(record.use_count()) > (1U + lru_refs)
+                    ? static_cast<std::size_t>(record.use_count()) - 1U - lru_refs
+                    : 0U;
+            infos.push_back(
+                {record->path, record->type, external_refs, record->version, record->bytes});
         }
     }
-    for (const auto& [path, watched] : watched_) {
+    for (const auto& [path, watched] : state_->watched) {
         infos.push_back({path, watched.type, 0, watched.version, 0});
     }
-    for (const auto& [path, made] : made_) {
+    for (const auto& [path, made] : state_->made) {
         infos.push_back({path, made.record->type,
                          static_cast<std::size_t>(made.record.use_count() - 1),
                          made.record->version, made.record->bytes});
     }
     std::ranges::sort(infos, {}, &Info::path);
     return infos;
+}
+
+std::uint64_t Assets::revision() const noexcept {
+    return (state_ != nullptr && state_->revision != nullptr)
+               ? state_->revision->load(std::memory_order_acquire)
+               : 0;
+}
+
+std::shared_ptr<const std::atomic<std::uint64_t>> Assets::revision_token() const noexcept {
+    return state_ != nullptr ? state_->revision : nullptr;
 }
 
 namespace {

@@ -1,19 +1,20 @@
 #pragma once
 
+#include "slash/core/jobs.hpp"
 #include "slash/core/result.hpp"
 #include "slash/platform/file.hpp"
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <entt/core/type_info.hpp>
 #include <entt/entity/fwd.hpp>
 #include <functional>
-#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -57,6 +58,13 @@ struct FileSource {
 
 [[nodiscard]] FileSource folder_source(std::string folder);
 
+enum class LoadPriority : std::uint8_t {
+    Low = 0,
+    Normal = 1,
+    High = 2,
+    Critical = 3,
+};
+
 namespace detail {
 
 using Value = std::shared_ptr<const void>;
@@ -77,6 +85,20 @@ struct Record {
     std::optional<FileStamp> stamp;
     std::size_t bytes = 0;
     bool changed = false;
+};
+
+struct AsyncRequest {
+    std::string path;
+    entt::id_type type_id = 0;
+    LoadPriority priority = LoadPriority::Normal;
+    std::uint64_t sequence = 0;
+
+    mutable std::mutex mutex;
+    mutable std::condition_variable cv;
+    bool done = false;
+    bool started = false;
+    std::atomic<bool> cancelled{false};
+    std::optional<Result<std::shared_ptr<Record>>> result;
 };
 
 }
@@ -100,14 +122,97 @@ public:
 
 private:
     friend class Assets;
+    template <typename U>
+    friend class AsyncHandle;
     explicit Handle(std::shared_ptr<detail::Record> record) : record_(std::move(record)) {}
 
     std::shared_ptr<detail::Record> record_;
 };
 
+template <typename T>
+class AsyncHandle {
+public:
+    AsyncHandle() = default;
+
+    [[nodiscard]] bool valid() const noexcept { return request_ != nullptr; }
+
+    [[nodiscard]] bool ready() const noexcept {
+        if (request_ == nullptr) {
+            return false;
+        }
+        std::scoped_lock lock(request_->mutex);
+        return request_->done;
+    }
+
+    [[nodiscard]] bool cancelled() const noexcept {
+        return request_ != nullptr && request_->cancelled.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] bool failed() const noexcept {
+        if (request_ == nullptr) {
+            return false;
+        }
+        std::scoped_lock lock(request_->mutex);
+        return request_->done && (!request_->result.has_value() || !request_->result->ok());
+    }
+
+    [[nodiscard]] LoadPriority priority() const noexcept {
+        return request_ != nullptr ? request_->priority : LoadPriority::Normal;
+    }
+
+    void cancel() noexcept {
+        if (request_ == nullptr) {
+            return;
+        }
+        request_->cancelled.store(true, std::memory_order_release);
+        std::scoped_lock lock(request_->mutex);
+        if (!request_->started && !request_->done) {
+            request_->result = make_error(ErrorCode::Conflict, "async asset load was cancelled");
+            request_->done = true;
+            request_->cv.notify_all();
+        }
+    }
+
+    void wait() const {
+        if (request_ == nullptr) {
+            return;
+        }
+        std::unique_lock lock(request_->mutex);
+        request_->cv.wait(lock, [&]() { return request_->done; });
+    }
+
+    [[nodiscard]] Result<Handle<T>> get() const {
+        if (request_ == nullptr) {
+            return make_error(ErrorCode::InvalidArgument, "empty async asset handle");
+        }
+        std::unique_lock lock(request_->mutex);
+        request_->cv.wait(lock, [&]() { return request_->done; });
+        if (!request_->result.has_value()) {
+            return make_error(ErrorCode::Unknown, "async asset load completed without a result");
+        }
+        if (!request_->result->ok()) {
+            return request_->result->error();
+        }
+        return Handle<T>(request_->result->value());
+    }
+
+private:
+    friend class Assets;
+    explicit AsyncHandle(std::shared_ptr<detail::AsyncRequest> request)
+        : request_(std::move(request)) {}
+
+    std::shared_ptr<detail::AsyncRequest> request_;
+};
+
 class Assets {
 public:
     explicit Assets(FileSource source);
+    ~Assets();
+
+    Assets(const Assets&) = delete;
+    Assets& operator=(const Assets&) = delete;
+    Assets(Assets&& other) noexcept;
+    Assets& operator=(Assets&& other) noexcept;
 
     template <typename T>
     void add_type(std::string name, std::vector<std::string> suffixes,
@@ -173,6 +278,31 @@ public:
         return Handle<T>(std::move(record).value());
     }
 
+    void set_job_pool(jobs::Pool* pool) noexcept;
+    [[nodiscard]] jobs::Pool* job_pool() const noexcept;
+
+    template <typename T>
+    [[nodiscard]] AsyncHandle<T> load_async(std::string_view path,
+                                            LoadPriority priority = LoadPriority::Normal) {
+        return AsyncHandle<T>(enqueue_async(path, entt::type_hash<T>::value(), priority));
+    }
+
+    void set_budget(std::size_t max_bytes);
+    [[nodiscard]] std::size_t budget() const noexcept;
+    std::size_t evict_lru();
+    std::size_t evict_lru(std::size_t target_bytes);
+
+    struct Stats {
+        std::size_t live_assets = 0;
+        std::size_t cached_assets = 0;
+        std::size_t live_bytes = 0;
+        std::size_t cached_bytes = 0;
+        std::size_t budget_bytes = 0;
+        std::uint64_t evictions = 0;
+        std::size_t pending_async = 0;
+    };
+    [[nodiscard]] Stats stats() const;
+
     template <typename T>
     Result<void> put(std::string_view path, T value, std::size_t bytes = sizeof(T)) {
         return put_record(path, entt::type_hash<T>::value(),
@@ -181,7 +311,7 @@ public:
     bool drop(std::string_view path);
 
     [[nodiscard]] std::optional<FileStamp> stamp(std::string_view path) const;
-    [[nodiscard]] bool can_open_stream() const noexcept { return static_cast<bool>(source_.open); }
+    [[nodiscard]] bool can_open_stream() const noexcept;
     [[nodiscard]] Result<std::unique_ptr<platform::ReadStream>>
     open_stream(std::string_view path) const;
     [[nodiscard]] Result<std::string> read(std::string_view path, std::string_view type);
@@ -203,68 +333,21 @@ public:
         std::size_t bytes = 0;
     };
     [[nodiscard]] std::vector<Info> list() const;
-    [[nodiscard]] std::uint64_t revision() const noexcept {
-        return revision_ != nullptr ? revision_->load(std::memory_order_acquire) : 0;
-    }
-    [[nodiscard]] std::shared_ptr<const std::atomic<std::uint64_t>>
-    revision_token() const noexcept {
-        return revision_;
-    }
+    [[nodiscard]] std::uint64_t revision() const noexcept;
+    [[nodiscard]] std::shared_ptr<const std::atomic<std::uint64_t>> revision_token() const noexcept;
 
 private:
-    struct Type {
-        std::string name;
-        entt::id_type id;
-        std::vector<std::string> suffixes;
-        detail::Loader load;
-        detail::StreamLoader load_stream = nullptr;
-    };
-    struct Watched {
-        std::string type;
-        std::optional<FileStamp> stamp;
-        std::uint64_t version = 1;
-        bool changed = false;
-        std::set<std::string, std::less<>> readers;
-    };
-
-    [[nodiscard]] Result<detail::Loaded> run_loader(const Type& type, std::string_view text,
-                                                    std::string_view path);
-    [[nodiscard]] Result<detail::Loaded> run_stream_loader(const Type& type, std::string_view path);
+    struct State;
 
     void add_loader(std::string name, entt::id_type id, std::vector<std::string> suffixes,
                     detail::Loader load, detail::StreamLoader load_stream = {});
-    [[nodiscard]] const Type* type_for(std::string_view path, entt::id_type id) const;
-    [[nodiscard]] const Type* type_named(std::string_view name) const;
     Result<std::shared_ptr<detail::Record>> load_record(std::string_view path, entt::id_type id);
+    std::shared_ptr<detail::AsyncRequest> enqueue_async(std::string_view path, entt::id_type id,
+                                                        LoadPriority priority);
     Result<void> put_record(std::string_view path, entt::id_type id, detail::Value value,
                             std::size_t bytes);
-    [[nodiscard]] std::string type_name(entt::id_type id) const;
 
-    struct Made {
-        std::shared_ptr<detail::Record> record;
-        entt::id_type id = 0;
-    };
-
-    struct LoadedEntry {
-        std::weak_ptr<detail::Record> record;
-        bool retained_after_error = false;
-    };
-
-    void bump_revision() noexcept {
-        if (revision_ != nullptr) {
-            revision_->fetch_add(1, std::memory_order_acq_rel);
-        }
-    }
-
-    FileSource source_;
-    std::vector<Type> types_;
-    std::map<std::string, LoadedEntry, std::less<>> loaded_;
-    std::map<std::string, Watched, std::less<>> watched_;
-    std::map<std::string, Made, std::less<>> made_;
-    std::map<std::string, std::optional<FileStamp>, std::less<>> seen_stamps_;
-    std::vector<std::string> loading_;
-    std::shared_ptr<std::atomic<std::uint64_t>> revision_ =
-        std::make_shared<std::atomic<std::uint64_t>>(1);
+    std::shared_ptr<State> state_;
 };
 
 void attach(entt::registry& registry, Assets& assets);

@@ -2,7 +2,7 @@
 
 Asset loading and hot reload.
 
-Status: current · Updated: 2026-11-20
+Status: current · Updated: 2027-01-02
 
 `engine/asset` loads files by project path into shared, reference-counted handles
 (`assets.load<json::Value>("data/tuning.json")`); `.json`, `.txt` and `.csv` load out of the box,
@@ -17,6 +17,32 @@ applies a changed `project.json`'s settings again; every command polls first, an
 and `serve` poll between ticks. `asset.list` shows what is loaded and the bytes each holds
 (`add_type`'s optional `bytes` function, else the file's size), and subscribers get
 `asset.reloaded` events.
+
+## Asset GUIDs, `.pak` archives and layered VFS
+
+- **GUIDs (`slash/asset/guid.hpp`):** `asset::Guid` represents a 128-bit UUID derived
+  deterministically from canonical project paths (`Guid::from_path`) using SHA-256 with UUID v5
+  version/variant bits. `GuidRegistry` maintains a bidirectional `Guid <-> path` table with JSON
+  serialization (`to_json` / `from_json`).
+- **`.pak` archives (`slash/asset/pak.hpp`):** `PakWriter` and `PakReader` read and write the
+  little-endian `SLPK` v1 binary archive format with per-entry and TOC Zstd compression
+  (`PakCompression::Zstd` with automatic raw fallback when compression does not shrink an entry),
+  per-entry and TOC SHA-256 verification, optional HMAC-SHA256 archive signing, thread-safe random
+  reads, GUID lookup (`read_by_guid`), and `open_stream`.
+- **Layered VFS (`slash/asset/vfs.hpp`):** `asset::Vfs` mounts loose folders and `.pak` archives
+  with integer priorities and optional path prefixes (higher priority wins; ties break by later
+  mount). `Vfs::mount_data_directory(data_dir)` mounts `data/*.pak` (base), loose `data/`
+  (development overrides), and `data/patches/*.pak` (highest-priority patches); `runtime::Game`
+  uses it automatically when opening a game's data folder.
+
+## Async loading, memory budget and LRU cache
+
+`Assets` is thread-safe for concurrent loads across worker threads. Call `set_job_pool(&pool)` and
+`load_async<T>(path, LoadPriority)` to queue background loads ordered by priority
+(`Critical > High > Normal > Low`) with cancellation (`AsyncHandle::cancel()`). When no pool is
+attached or `pool.thread_count() == 0`, `load_async` completes synchronously for deterministic runs.
+`set_budget(max_bytes)` retains loaded assets in an LRU cache up to `max_bytes`, automatically
+evicting the least-recently-used cached entries when over budget (`evict_lru`, `stats`).
 
 ## Aseprite files
 
