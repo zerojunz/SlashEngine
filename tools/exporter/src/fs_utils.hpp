@@ -64,7 +64,7 @@ inline bool is_valid_sha256_hex(std::string_view hex) noexcept {
         return false;
     }
     for (const char c : hex) {
-        const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
         if (!ok) {
             return false;
         }
@@ -87,7 +87,11 @@ inline bool is_contained_without_symlinks(const std::filesystem::path& root,
         current /= std::string(seg);
         std::error_code ec;
         const fs::file_status st = fs::symlink_status(current, ec);
-        if (!ec && fs::is_symlink(st)) {
+        if (ec) {
+            if (ec != std::errc::no_such_file_or_directory) {
+                return false;
+            }
+        } else if (fs::is_symlink(st)) {
             return false;
         }
         if (slash == std::string_view::npos) {

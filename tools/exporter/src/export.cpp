@@ -700,7 +700,6 @@ std::set<std::string, std::less<>> exact_textures(const fs::path& project_dir) {
         }
     };
     std::error_code error;
-    std::vector<std::string> passthrough_files;
     auto it = fs::recursive_directory_iterator(project_dir, error);
     for (; !error && it != fs::recursive_directory_iterator(); it.increment(error)) {
         const fs::directory_entry& entry = *it;
@@ -780,7 +779,6 @@ std::map<std::string, TextureFormOptions, std::less<>> texture_roles(const fs::p
         }
     };
     std::error_code error;
-    std::vector<std::string> passthrough_files;
     auto it = fs::recursive_directory_iterator(project_dir, error);
     for (; !error && it != fs::recursive_directory_iterator(); it.increment(error)) {
         const fs::directory_entry& entry = *it;
@@ -998,13 +996,19 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
                 std::string_view target, const Preset& preset, const std::string& library_dir,
                 Stripped& stripped, Failure& failure) {
     std::error_code error;
-    fs::remove_all(data, error);
+    const bool incremental = fs::is_regular_file(data / ".stage-manifest.json", error) && !error;
+    error.clear();
+    if (!incremental) {
+        fs::remove_all(data, error);
+        error.clear();
+    }
     fs::create_directories(data, error);
     if (error) {
         failure = {"stage", "could not create " + display(data) + ": " + error.message(), {}};
         return false;
     }
-    fs::copy_file(project_dir / runtime::kProjectFile, data / runtime::kProjectFile, error);
+    fs::copy_file(project_dir / runtime::kProjectFile, data / runtime::kProjectFile,
+                  fs::copy_options::overwrite_existing, error);
     if (error) {
         failure = {"stage", "could not copy project.json: " + error.message(), {}};
         return false;
@@ -2859,6 +2863,7 @@ ExportResult export_game(const ExportOptions& options) {
     const std::string binary = project.value().binary_name();
     const fs::path package = work / "package";
     json::Value signed_with;
+    std::optional<SymbolArchiveResult> archived_symbols;
     fs::remove_all(package, error);
     if (android) {
         const fs::path tree = work / "android";
@@ -3062,6 +3067,32 @@ ExportResult export_game(const ExportOptions& options) {
         if (!built) {
             return fail(failure, log_path);
         }
+        if (options.archive_symbols) {
+            fs::path native_binary;
+            if (platform == "macos") {
+                native_binary = package / (binary + ".app") / "Contents" / "MacOS" / binary;
+            } else if (platform == "windows") {
+                native_binary = package / (binary + ".exe");
+            } else if (platform == "linux") {
+                native_binary = package / binary;
+            }
+            if (!native_binary.empty() && fs::is_regular_file(native_binary, error) && !error) {
+                SymbolArchiveOptions sym_opts;
+                sym_opts.binary_path = native_binary;
+                sym_opts.symbols_root = work / "symbols";
+                sym_opts.target_platform = platform;
+                sym_opts.strip_binary = !debug;
+                sym_opts.run_external_tools = true;
+                if (const auto archived = archive_crash_symbols(sym_opts); archived) {
+                    archived_symbols = archived.value();
+                } else {
+                    log::warn("could not archive crash symbols",
+                              {{"binary", display(native_binary)},
+                               {"error", archived.error().message}});
+                }
+            }
+            error.clear();
+        }
         if (platform == "macos" && !sdk_entitlements.as_object().empty()) {
             const fs::path merged = fs::absolute(work / "sdk-entitlements.plist", error);
             if (!merge_entitlements(signing.entitlements, sdk_entitlements, false, merged,
@@ -3078,6 +3109,18 @@ ExportResult export_game(const ExportOptions& options) {
     }
     if (!publish(package, output, work / "output.json", failure)) {
         return fail(failure, log_path);
+    }
+    if (archived_symbols.has_value()) {
+        std::error_code sym_ec;
+        fs::remove_all(output / "symbols", sym_ec);
+        sym_ec.clear();
+        fs::copy(work / "symbols", output / "symbols",
+                 fs::copy_options::recursive | fs::copy_options::copy_symlinks, sym_ec);
+        if (sym_ec) {
+            log::warn("could not copy archived crash symbols",
+                      {{"output", display(output / "symbols")}, {"error", sym_ec.message()}});
+            archived_symbols.reset();
+        }
     }
 
     fs::path executable;
@@ -3131,26 +3174,21 @@ ExportResult export_game(const ExportOptions& options) {
     out["executable"] = display(executable);
     out["bytes"] = folder_bytes(output);
     out["log"] = display(log_path);
-    if (options.archive_symbols && fs::is_regular_file(program, error) && !error) {
-        SymbolArchiveOptions sym_opts;
-        sym_opts.binary_path = program;
-        sym_opts.symbols_root = output / "symbols";
-        sym_opts.target_platform = platform;
-        sym_opts.strip_binary = !debug;
-        sym_opts.run_external_tools = true;
-        if (const auto archived = archive_crash_symbols(sym_opts); archived) {
-            json::Value sym_json = json::Object{};
-            sym_json["kind"] = std::string(symbol_kind_name(archived.value().kind));
-            sym_json["path"] = display(archived.value().archived_symbol_path);
-            sym_json["manifest"] = display(archived.value().manifest_path);
-            sym_json["binary_sha256"] = archived.value().binary_sha256;
-            sym_json["symbol_sha256"] = archived.value().symbol_sha256;
-            sym_json["stripped"] = archived.value().stripped;
-            out["symbols"] = std::move(sym_json);
-        } else {
-            log::warn("could not archive crash symbols",
-                      {{"binary", display(program)}, {"error", archived.error().message}});
-        }
+    if (archived_symbols.has_value()) {
+        const fs::path rel_sym =
+            fs::relative(archived_symbols->archived_symbol_path, work / "symbols", error);
+        error.clear();
+        const fs::path rel_man =
+            fs::relative(archived_symbols->manifest_path, work / "symbols", error);
+        error.clear();
+        json::Value sym_json = json::Object{};
+        sym_json["kind"] = std::string(symbol_kind_name(archived_symbols->kind));
+        sym_json["path"] = display(output / "symbols" / rel_sym);
+        sym_json["manifest"] = display(output / "symbols" / rel_man);
+        sym_json["binary_sha256"] = archived_symbols->binary_sha256;
+        sym_json["symbol_sha256"] = archived_symbols->symbol_sha256;
+        sym_json["stripped"] = archived_symbols->stripped;
+        out["symbols"] = std::move(sym_json);
     }
     if (preset.dedicated_server) {
         json::Value& server = out["dedicated_server"];

@@ -142,6 +142,12 @@ Result<ExportTemplateManifest> parse_template_manifest(const json::Value& doc) {
         return make_error(ErrorCode::InvalidArgument,
                           "invalid include_dirs, compile_definitions, or link_flags array");
     }
+    for (const std::string& inc : out.include_dirs) {
+        if (!detail::is_safe_relative_path(inc)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "unsafe template include_dir path: " + inc);
+        }
+    }
     return out;
 }
 
@@ -167,6 +173,13 @@ package_export_template(const fs::path& template_dir, const std::string& engine_
     manifest.include_dirs = include_dirs;
     manifest.compile_definitions = compile_definitions;
     manifest.link_flags = link_flags;
+
+    for (const std::string& inc : manifest.include_dirs) {
+        if (!detail::is_contained_without_symlinks(template_dir, inc)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "unsafe or symlinked template include_dir path: " + inc);
+        }
+    }
 
     std::vector<std::string> sorted_paths = archive_relative_paths;
     std::ranges::sort(sorted_paths);
@@ -222,6 +235,12 @@ Result<ExportTemplateManifest> validate_export_template(const fs::path& template
     const auto manifest = parse_template_manifest(parsed_json.value());
     if (!manifest) {
         return manifest.error();
+    }
+    for (const std::string& inc : manifest.value().include_dirs) {
+        if (!detail::is_contained_without_symlinks(template_dir, inc)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "unsafe or symlinked template include_dir path: " + inc);
+        }
     }
     for (const TemplateArchiveEntry& entry : manifest.value().archives) {
         if (!detail::is_contained_without_symlinks(template_dir, entry.relative_path)) {
@@ -303,8 +322,7 @@ std::optional<InstalledTemplate> find_matching_export_template(const fs::path& c
         if (!engine_version.empty() && candidate.manifest.engine_version != engine_version) {
             continue;
         }
-        if (!abi_hash.empty() && !candidate.manifest.abi_hash.empty() &&
-            candidate.manifest.abi_hash != abi_hash) {
+        if (!abi_hash.empty() && candidate.manifest.abi_hash != abi_hash) {
             continue;
         }
         return std::move(candidate);
