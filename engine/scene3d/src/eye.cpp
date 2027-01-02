@@ -96,7 +96,7 @@ EyeParts build_eye(const EyeShape& shape) {
     const double z_join = std::sqrt(std::max((R * R) - (r_iris * r_iris), 0.0));
     const double z_c = z_join - std::sqrt(std::max((R_c * R_c) - (r_iris * r_iris), 0.0));
     const double z_apex = z_c + R_c;
-    const double theta_iris =
+    const auto theta_iris =
         static_cast<double>(slash::atan2(static_cast<float>(r_iris), static_cast<float>(z_join)));
     const double limbus_rad = limbus / R;
     const double th_lo = std::max(0.0, theta_iris - (0.5 * limbus_rad));
@@ -120,8 +120,8 @@ EyeParts build_eye(const EyeShape& shape) {
         const auto theta =
             static_cast<float>((kPi * static_cast<double>(i)) / static_cast<double>(rings));
         const Vec2f cs_th = slash::cos_sin(theta);
-        const double c_th = static_cast<double>(cs_th.x);
-        const double s_th = static_cast<double>(cs_th.y);
+        const auto c_th = static_cast<double>(cs_th.x);
+        const auto s_th = static_cast<double>(cs_th.y);
 
         double rad = R;
         const double w = 1.0 - smoothstep_d(th_lo, th_hi, static_cast<double>(theta));
@@ -273,9 +273,9 @@ EyeSphereFit fit_eye_sphere(std::span<const Vec3> points) {
     std::vector<double> atb(4U, 0.0);
 
     for (const Vec3& p : points) {
-        const double x = static_cast<double>(p.x);
-        const double y = static_cast<double>(p.y);
-        const double z = static_cast<double>(p.z);
+        const auto x = static_cast<double>(p.x);
+        const auto y = static_cast<double>(p.y);
+        const auto z = static_cast<double>(p.z);
         const std::array<double, 4> row{2.0 * x, 2.0 * y, 2.0 * z, 1.0};
         const double rhs = (x * x) + (y * y) + (z * z);
         for (std::size_t r = 0; r < 4U; ++r) {

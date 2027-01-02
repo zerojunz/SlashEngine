@@ -101,7 +101,15 @@ render::Image paint_eye(const CharacterFace& face, int size, std::uint32_t seed,
     out.height = h;
     out.pixels.assign(std::size_t{w} * h * 4U, 255U);
 
-    const std::uint32_t eff_seed = seed != 0U ? seed : (face.seed != 0U ? face.seed : 0xE7E5U);
+    const std::uint32_t eff_seed = [&]() noexcept -> std::uint32_t {
+        if (seed != 0U) {
+            return seed;
+        }
+        if (face.seed != 0U) {
+            return face.seed;
+        }
+        return 0xE7E5U;
+    }();
     const float veins_strength = clamp01(face.iris.veins);
     const float limbal_strength = clamp01(face.iris.limbal_ring);
 
@@ -109,7 +117,7 @@ render::Image paint_eye(const CharacterFace& face, int size, std::uint32_t seed,
     if (veins_strength > 0.0F) {
         constexpr int kVeins = 28;
         constexpr int kSteps = 32;
-        const float half_f = static_cast<float>(half);
+        const auto half_f = static_cast<float>(half);
         for (int v = 0; v < kVeins; ++v) {
             const auto vu = static_cast<std::uint32_t>(v);
             float ang = hash01(vu, 1U, eff_seed) * kTwoPi;
@@ -186,7 +194,7 @@ render::Image paint_eye(const CharacterFace& face, int size, std::uint32_t seed,
     const float eg = to_float(eye_lin.y);
     const float eb = to_float(eye_lin.z);
 
-    const float half_f = static_cast<float>(half);
+    const auto half_f = static_cast<float>(half);
     const auto paint_row = [&](std::size_t y) {
         const float fy = ((static_cast<float>(y) + 0.5F) / half_f) - 0.5F;
         for (std::uint32_t x = 0; x < half; ++x) {

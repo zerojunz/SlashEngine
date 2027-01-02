@@ -1277,6 +1277,58 @@ build_ict_part_surface(const IctData& ict, const std::vector<std::size_t>& tri_i
     return out;
 }
 
+std::pair<ModelSurface, ModelSurface>
+build_eye_pair_surfaces(const IctData& ict, const Similarity& ict_sim,
+                        const std::vector<std::size_t>& tris, Vec3d& center_io, double fallback_r,
+                        int shell_mat, int iris_mat, std::uint16_t joint) {
+    double radius_m = fallback_r;
+    if (!tris.empty()) {
+        std::vector<Vec3> pts;
+        pts.reserve(tris.size() * 3U);
+        for (const std::size_t ti : tris) {
+            for (const std::uint32_t v : ict.triangles[ti]) {
+                const Vec3d p = ict_sim.apply(to_d(ict.neutral[v]));
+                pts.push_back(from_d(p));
+            }
+        }
+        const EyeSphereFit fit = fit_eye_sphere(pts);
+        const auto fit_r = static_cast<double>(fit.radius);
+        if (std::isfinite(fit_r) && fit_r >= 0.008 && fit_r <= 0.020) {
+            center_io = to_d(fit.center);
+            radius_m = fit_r;
+        }
+    }
+    const double r_mm = radius_m * 1000.0;
+    const double scale = r_mm / 12.0;
+    EyeShape shape;
+    shape.radius_mm = r_mm;
+    shape.cornea_radius_mm = 7.8 * scale;
+    shape.iris_radius_mm = 6.0 * scale;
+    shape.iris_depth_mm = 2.5 * scale;
+    shape.limbus_mm = 0.5 * scale;
+    const EyeParts parts = build_eye(shape);
+    const auto pack_surf = [&](const std::vector<render::Vertex3D>& src_v,
+                               const std::vector<std::uint32_t>& src_i, int mat_idx) {
+        ModelSurface surf;
+        surf.material = mat_idx;
+        surf.vertices = src_v;
+        surf.indices = src_i;
+        surf.weights.reserve(surf.vertices.size());
+        VertexWeights vw{};
+        vw.joints[0] = joint;
+        vw.weights[0] = 1.0F;
+        for (render::Vertex3D& v : surf.vertices) {
+            v.position[0] += static_cast<float>(center_io.x);
+            v.position[1] += static_cast<float>(center_io.y);
+            v.position[2] += static_cast<float>(center_io.z);
+            surf.weights.push_back(vw);
+        }
+        return surf;
+    };
+    return {pack_surf(parts.shell, parts.shell_indices, shell_mat),
+            pack_surf(parts.iris, parts.iris_indices, iris_mat)};
+}
+
 void bake_mouth_interior_ao(ModelMesh& mesh) {
     std::vector<Vec3> mouth_occ_pts;
     std::vector<std::uint32_t> mouth_occ_idx;
@@ -2892,60 +2944,12 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
                             head_center.z + (head_height * 0.30)})) *
         0.5;
 
-    const auto build_eye_pair = [&](IctPartKind kind, Vec3d& center_io, double fallback_r,
-                                    int shell_mat, int iris_mat,
-                                    std::uint16_t joint) -> std::pair<ModelSurface, ModelSurface> {
-        double radius_m = fallback_r;
-        const auto& tris = part_tris[static_cast<std::size_t>(kind)];
-        if (!tris.empty()) {
-            std::vector<Vec3> pts;
-            pts.reserve(tris.size() * 3U);
-            for (const std::size_t ti : tris) {
-                for (const std::uint32_t v : ict.triangles[ti]) {
-                    const Vec3d p = ict_sim.apply(to_d(ict.neutral[v]));
-                    pts.push_back(from_d(p));
-                }
-            }
-            const EyeSphereFit fit = fit_eye_sphere(pts);
-            const auto fit_r = static_cast<double>(fit.radius);
-            if (std::isfinite(fit_r) && fit_r >= 0.008 && fit_r <= 0.020) {
-                center_io = to_d(fit.center);
-                radius_m = fit_r;
-            }
-        }
-        const double r_mm = radius_m * 1000.0;
-        const double scale = r_mm / 12.0;
-        EyeShape shape;
-        shape.radius_mm = r_mm;
-        shape.cornea_radius_mm = 7.8 * scale;
-        shape.iris_radius_mm = 6.0 * scale;
-        shape.iris_depth_mm = 2.5 * scale;
-        shape.limbus_mm = 0.5 * scale;
-        const EyeParts parts = build_eye(shape);
-        const auto pack_surf = [&](const std::vector<render::Vertex3D>& src_v,
-                                   const std::vector<std::uint32_t>& src_i, int mat_idx) {
-            ModelSurface surf;
-            surf.material = mat_idx;
-            surf.vertices = src_v;
-            surf.indices = src_i;
-            surf.weights.reserve(surf.vertices.size());
-            VertexWeights vw{};
-            vw.joints[0] = joint;
-            vw.weights[0] = 1.0F;
-            for (render::Vertex3D& v : surf.vertices) {
-                v.position[0] += static_cast<float>(center_io.x);
-                v.position[1] += static_cast<float>(center_io.y);
-                v.position[2] += static_cast<float>(center_io.z);
-                surf.weights.push_back(vw);
-            }
-            return surf;
-        };
-        return {pack_surf(parts.shell, parts.shell_indices, shell_mat),
-                pack_surf(parts.iris, parts.iris_indices, iris_mat)};
-    };
-
-    auto [eye_l_shell, eye_l_iris] = build_eye_pair(IctPartKind::EyeLeft, eye_l, er, 1, 11, 3);
-    auto [eye_r_shell, eye_r_iris] = build_eye_pair(IctPartKind::EyeRight, eye_r, er, 2, 12, 4);
+    auto [eye_l_shell, eye_l_iris] = build_eye_pair_surfaces(
+        ict, ict_sim, part_tris[static_cast<std::size_t>(IctPartKind::EyeLeft)], eye_l, er, 1, 11,
+        3);
+    auto [eye_r_shell, eye_r_iris] = build_eye_pair_surfaces(
+        ict, ict_sim, part_tris[static_cast<std::size_t>(IctPartKind::EyeRight)], eye_r, er, 2, 12,
+        4);
     mesh.surfaces.push_back(std::move(eye_l_shell));
     mesh.surfaces.push_back(std::move(eye_r_shell));
 

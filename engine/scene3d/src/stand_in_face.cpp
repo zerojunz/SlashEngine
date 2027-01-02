@@ -411,13 +411,13 @@ std::shared_ptr<const FaceBase> build_stand_in() {
         const double ry = 0.014;
         const double rz = 0.028;
         const double z_rim = 0.072;
-        const double my = static_cast<double>(mouth_y);
+        const auto my = static_cast<double>(mouth_y);
         for (int r = 0; r <= kRings; ++r) {
             const double frac = static_cast<double>(r) / static_cast<double>(kRings);
             const auto th = static_cast<float>(0.5 * kPi * frac);
             const Vec2f cs_th = cos_sin(th);
-            const double rad_xy = static_cast<double>(cs_th.x);
-            const double depth = static_cast<double>(cs_th.y);
+            const auto rad_xy = static_cast<double>(cs_th.x);
+            const auto depth = static_cast<double>(cs_th.y);
             const double z = z_rim - (rz * depth);
             const double t = 1.0 - depth;
             const auto ao = static_cast<std::uint8_t>(std::lround(18.0 + (222.0 * t * t)));
