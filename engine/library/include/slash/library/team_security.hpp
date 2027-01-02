@@ -2,7 +2,6 @@
 
 #include "slash/core/result.hpp"
 
-#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <optional>

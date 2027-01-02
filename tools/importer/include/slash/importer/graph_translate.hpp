@@ -1,7 +1,6 @@
 #pragma once
 
-#include "slash/core/result.hpp"
-
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
