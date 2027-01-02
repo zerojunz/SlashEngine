@@ -58,7 +58,8 @@ public:
         }
         ModelMaterial merged = model.materials[static_cast<std::size_t>(material)];
         for (int* image : {&merged.albedo_image, &merged.metallic_image, &merged.roughness_image,
-                           &merged.normal_image, &merged.emission_image}) {
+                           &merged.normal_image, &merged.emission_image, &merged.scatter_image,
+                           &merged.cavity_image}) {
             *image = add_image(model, *image);
         }
         for (std::size_t i = 0; i < into_.materials.size(); ++i) {
@@ -74,7 +75,8 @@ private:
     static bool same(const ModelMaterial& a, const ModelMaterial& b) {
         return a.name == b.name && a.standard == b.standard && a.albedo_image == b.albedo_image &&
                a.metallic_image == b.metallic_image && a.roughness_image == b.roughness_image &&
-               a.normal_image == b.normal_image && a.emission_image == b.emission_image;
+               a.normal_image == b.normal_image && a.emission_image == b.emission_image &&
+               a.scatter_image == b.scatter_image && a.cavity_image == b.cavity_image;
     }
 
     int add_image(const Model& model, int image) {

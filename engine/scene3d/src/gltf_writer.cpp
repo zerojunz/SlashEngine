@@ -404,6 +404,38 @@ struct Writer {
             out["alphaMode"] = "MASK";
             out["alphaCutoff"] = standard.alpha_scissor_threshold;
         }
+        const bool has_skin_extras =
+            in.scatter_image >= 0 || in.cavity_image >= 0 || standard.look == "skin";
+        if (has_skin_extras) {
+            json::Value skin = json::Object{};
+            if (standard.look == "skin") {
+                skin["look"] = standard.look;
+                skin["scatter_distance_mm"] = standard.scatter_distance_mm;
+                skin["skin_roughness_2"] = standard.skin_roughness_2;
+                skin["skin_lobe_mix"] = standard.skin_lobe_mix;
+                skin["subsurface_transmittance_enabled"] =
+                    standard.subsurface_transmittance_enabled;
+            }
+            if (in.scatter_image >= 0 || !standard.scatter_texture.empty()) {
+                auto scatter = texture(in.scatter_image, standard.scatter_texture, standard);
+                if (!scatter) {
+                    return scatter.error();
+                }
+                if (const std::optional<int> index = scatter.value()) {
+                    skin["scatterTexture"] = *index;
+                }
+            }
+            if (in.cavity_image >= 0 || !standard.cavity_texture.empty()) {
+                auto cavity = texture(in.cavity_image, standard.cavity_texture, standard);
+                if (!cavity) {
+                    return cavity.error();
+                }
+                if (const std::optional<int> index = cavity.value()) {
+                    skin["cavityTexture"] = *index;
+                }
+            }
+            out["extras"]["slash_skin"] = std::move(skin);
+        }
         return out;
     }
 

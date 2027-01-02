@@ -2413,8 +2413,16 @@ std::vector<json::ValidationError> validate_face_semantics(const json::Value& do
         }
         if (const json::Value* skin = doc.find("skin"); skin != nullptr && skin->is_object()) {
             if (const json::Value* res = skin->find("resolution"); res != nullptr) {
-                const auto val = static_cast<std::int64_t>(res->as_double());
-                if (val != 512 && val != 1024 && val != 2048 && val != 4096 && val != 8192) {
+                bool valid_res = false;
+                if (res->is_number()) {
+                    const double raw = res->as_double();
+                    if (std::isfinite(raw) && std::trunc(raw) == raw) {
+                        const auto val = static_cast<std::int64_t>(raw);
+                        valid_res =
+                            val == 512 || val == 1024 || val == 2048 || val == 4096 || val == 8192;
+                    }
+                }
+                if (!valid_res) {
                     errors.push_back(
                         {ptr("/skin/resolution"),
                          "resolution for head \"standard\" must be one of 512, 1024, 2048, 4096, "

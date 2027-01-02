@@ -200,7 +200,7 @@ scene3d::PaintedSkinCacheHook installed_painted_skin_cache(const fs::path& dir_o
         for (std::size_t i = 0; i < kNames.size(); ++i) {
             auto png = render::encode_png(*src[i]);
             if (!png) {
-                return png.error();
+                return std::optional<world::PaintedSkin>(std::move(painted).value());
             }
             const fs::path staged_file = stage_dir / std::string(kNames[i]);
             if (auto w = platform::write_file(staged_file.string(), png.value()); !w) {
@@ -209,6 +209,22 @@ scene3d::PaintedSkinCacheHook installed_painted_skin_cache(const fs::path& dir_o
         }
         if (auto r = platform::rename_file(stage_dir.string(), folder.string()); r) {
             cleanup.active = false;
+        } else {
+            std::error_code exist_ec;
+            if (fs::exists(folder, exist_ec) && !exist_ec && !try_load().has_value()) {
+                const fs::path displaced =
+                    skin_root / (".corrupt-" + std::string(key) + "-" + std::to_string(pid) + "-" +
+                                 std::to_string(tid) + "-" + std::to_string(stamp) + "-" +
+                                 std::to_string(seq.fetch_add(1U, std::memory_order_relaxed)));
+                if (auto moved_old = platform::rename_file(folder.string(), displaced.string());
+                    moved_old) {
+                    if (auto r2 = platform::rename_file(stage_dir.string(), folder.string()); r2) {
+                        cleanup.active = false;
+                    }
+                    std::error_code rm_ec;
+                    fs::remove_all(displaced, rm_ec);
+                }
+            }
         }
         return std::optional<world::PaintedSkin>(std::move(painted).value());
     };

@@ -345,10 +345,12 @@ FaceTone estimate_tone(Vec3 mean_linear_albedo) {
 
     for (int iter = 0; iter < 30; ++iter) {
         const auto r0 = eval(m, b);
-        const auto rm = eval(std::min(1.0, m + kEps), b);
-        const auto rb = eval(m, std::min(1.0, b + kEps));
-        const double dm_step = std::min(1.0, m + kEps) - m;
-        const double db_step = std::min(1.0, b + kEps) - b;
+        const double m_probe = (m + kEps <= 1.0) ? (m + kEps) : (m - kEps);
+        const double b_probe = (b + kEps <= 1.0) ? (b + kEps) : (b - kEps);
+        const auto rm = eval(m_probe, b);
+        const auto rb = eval(m, b_probe);
+        const double dm_step = m_probe - m;
+        const double db_step = b_probe - b;
         double j00 = 0.0;
         double j01 = 0.0;
         double j11 = 0.0;
@@ -356,8 +358,8 @@ FaceTone estimate_tone(Vec3 mean_linear_albedo) {
         double g1 = 0.0;
         for (std::size_t c = 0; c < 3U; ++c) {
             const double res = r0[c] - target[c];
-            const double dmel = dm_step > 0.0 ? ((rm[c] - r0[c]) / dm_step) : 0.0;
-            const double dbld = db_step > 0.0 ? ((rb[c] - r0[c]) / db_step) : 0.0;
+            const double dmel = std::abs(dm_step) > 0.0 ? ((rm[c] - r0[c]) / dm_step) : 0.0;
+            const double dbld = std::abs(db_step) > 0.0 ? ((rb[c] - r0[c]) / db_step) : 0.0;
             j00 += dmel * dmel;
             j01 += dmel * dbld;
             j11 += dbld * dbld;
@@ -645,14 +647,17 @@ PaintedSkin paint_skin(const SkinCanvas& canvas, const CharacterFace& face, jobs
             }
 
             PoreSpec pore = default_pore_spec(tx.region);
+            bool pore_overridden = false;
             if (tx.region < target_map.size() && target_map[tx.region]) {
                 if (target_map[tx.region]->pore_mm > 0.0F) {
                     pore.radius_mm = target_map[tx.region]->pore_mm;
+                    pore_overridden = true;
                 }
                 if (target_map[tx.region]->pore_spacing_mm > 0.0F) {
                     pore.spacing_mm = target_map[tx.region]->pore_spacing_mm;
                 }
-            } else {
+            }
+            if (!pore_overridden) {
                 pore.radius_mm *= age_pore_mult;
             }
 

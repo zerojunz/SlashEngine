@@ -8,6 +8,7 @@
 #include "slash/platform/file.hpp"
 #include "slash/render/image.hpp"
 #include "slash/scene3d/face_base.hpp"
+#include "slash/scene3d/model.hpp"
 #include "slash/scene3d/painted_face.hpp"
 #include "slash/scene3d/skin_statistics.hpp"
 #include "slash/scene3d/standard_head.hpp"
@@ -583,4 +584,132 @@ TEST_CASE("skin statistics recover planted pore sizes, flag outliers and transfe
     REQUIRE(nrm_nose != nullptr);
     CHECK(nrm_nose->pore_mm > 0.05);
     CHECK(nrm_nose->gloss > 0.4);
+}
+
+TEST_CASE("Painted skin regressions: validation, map errors, cache healing, glTF roundtrip and "
+          "boundaries") {
+    {
+        json::Value bad_str = json::Object{};
+        bad_str["format"] = 1;
+        bad_str["head"] = "standard";
+        bad_str["skin"] = json::Object{{"resolution", "512"}};
+        CHECK_FALSE(world::parse_face(bad_str, {}).ok());
+
+        json::Value bad_bool = json::Object{};
+        bad_bool["format"] = 1;
+        bad_bool["head"] = "standard";
+        bad_bool["skin"] = json::Object{{"resolution", true}};
+        CHECK_FALSE(world::parse_face(bad_bool, {}).ok());
+
+        json::Value bad_frac = json::Object{};
+        bad_frac["format"] = 1;
+        bad_frac["head"] = "standard";
+        bad_frac["skin"] = json::Object{{"resolution", 512.7}};
+        CHECK_FALSE(world::parse_face(bad_frac, {}).ok());
+    }
+
+    {
+        const world::SkinLayers edge_layers{.melanin = 1.0F, .eumelanin = 0.7F, .blood = 1.0F};
+        const Vec3 edge_rgb = world::skin_reflectance(edge_layers);
+        const world::FaceTone est = world::estimate_tone(edge_rgb);
+        const Vec3 recovered = world::skin_reflectance(world::skin_layers(est, 5U, 30.0F));
+        CHECK(std::abs(to_float(recovered.x) - to_float(edge_rgb.x)) < 0.04F);
+        CHECK(std::abs(to_float(recovered.y) - to_float(edge_rgb.y)) < 0.04F);
+        CHECK(std::abs(to_float(recovered.z) - to_float(edge_rgb.z)) < 0.04F);
+    }
+
+    const auto base = scene3d::stand_in_base();
+    {
+        world::CharacterFace broken;
+        broken.head = "standard";
+        broken.maps.albedo = "maps/does-not-exist.png";
+        const auto reader = [](std::string_view) -> Result<std::string> {
+            return make_error(ErrorCode::NotFound, "missing file");
+        };
+        CHECK_FALSE(scene3d::build_standard_head(*base, broken, reader).ok());
+        CHECK_FALSE(scene3d::build_standard_head(*base, broken, {}).ok());
+
+        const auto bad_bytes_reader = [](std::string_view) -> Result<std::string> {
+            return std::string("not a png");
+        };
+        CHECK_FALSE(scene3d::build_standard_head(*base, broken, bad_bytes_reader).ok());
+    }
+
+    {
+        world::CharacterFace face;
+        face.head = "standard";
+        face.skin.resolution = 512;
+        face.seed = 41;
+        auto built = scene3d::build_standard_head(*base, face, {});
+        REQUIRE_MESSAGE(built.ok(), built.error().message);
+        const auto& sm = built.value().model.materials[0];
+        REQUIRE(sm.scatter_image >= 0);
+        REQUIRE(sm.cavity_image >= 0);
+        auto glb = scene3d::write_glb(built.value().model, "head.glb", {});
+        REQUIRE_MESSAGE(glb.ok(), glb.error().message);
+        auto reloaded = scene3d::load_model(glb.value(), "head.glb", {});
+        REQUIRE_MESSAGE(reloaded.ok(), reloaded.error().message);
+        REQUIRE_FALSE(reloaded.value().materials.empty());
+        const auto& rm = reloaded.value().materials[0];
+        CHECK(rm.scatter_image >= 0);
+        CHECK(rm.cavity_image >= 0);
+        CHECK(rm.standard.look == "skin");
+        CHECK(rm.standard.scatter_distance_mm == doctest::Approx(sm.standard.scatter_distance_mm));
+    }
+
+    {
+        const std::filesystem::path cache_root = unique_temp_dir("slash_painted_skin_corrupt");
+        struct CleanDir {
+            std::filesystem::path dir;
+            ~CleanDir() {
+                std::error_code ec;
+                std::filesystem::remove_all(dir, ec);
+            }
+        } clean_dir{cache_root};
+        const auto cache_fn = exporter::installed_painted_skin_cache(cache_root);
+        const std::string key = "corrupt_heal_key";
+        const std::filesystem::path corrupt_dir = cache_root / "skin" / key;
+        REQUIRE(platform::create_directories(corrupt_dir.string()).ok());
+        REQUIRE(platform::write_file((corrupt_dir / "albedo.png").string(), "corrupt").ok());
+
+        world::CharacterFace f;
+        f.head = "standard";
+        f.skin.resolution = 512;
+        auto built = scene3d::build_standard_head(*base, f, {});
+        REQUIRE(built.ok());
+        const world::SkinCanvas canvas = scene3d::skin_canvas(*base, built.value(), 512);
+        int paint_calls = 0;
+        const auto paint_cb = [&]() -> Result<world::PaintedSkin> {
+            ++paint_calls;
+            return world::paint_skin(canvas, f);
+        };
+        auto first = cache_fn(key, paint_cb);
+        REQUIRE_MESSAGE(first.ok(), first.error().message);
+        REQUIRE(first.value().has_value());
+        CHECK(paint_calls == 1);
+
+        auto second = cache_fn(key, paint_cb);
+        REQUIRE_MESSAGE(second.ok(), second.error().message);
+        REQUIRE(second.value().has_value());
+        CHECK(paint_calls == 1);
+    }
+
+    {
+        world::CharacterFace young;
+        young.head = "standard";
+        young.age = 20.0F;
+        young.skin.resolution = 512;
+        young.seed = 17;
+        world::CharacterFace old = young;
+        old.age = 75.0F;
+        auto built = scene3d::build_standard_head(*base, young, {});
+        REQUIRE(built.ok());
+        const world::SkinCanvas canvas = scene3d::skin_canvas(*base, built.value(), 512);
+        std::vector<std::pair<std::uint8_t, world::SkinRegionTargets>> gloss_only = {
+            {static_cast<std::uint8_t>(scene3d::FaceRegion::Nose),
+             world::SkinRegionTargets{.roughness = 0.45F}}};
+        const world::PaintedSkin p_young = world::paint_skin(canvas, young, nullptr, gloss_only);
+        const world::PaintedSkin p_old = world::paint_skin(canvas, old, nullptr, gloss_only);
+        CHECK(p_young.cavity.pixels != p_old.cavity.pixels);
+    }
 }

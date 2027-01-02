@@ -901,28 +901,58 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
         skin_mat.standard.skin_lobe_mix = 0.85F;
         skin_mat.standard.scatter_distance_mm = 3.6F;
 
-        const auto load_map_image = [&](const std::string& path) -> int {
-            if (path.empty() || !read) {
+        const auto load_map_image = [&](const std::string& path,
+                                        std::string_view slot) -> Result<int> {
+            if (path.empty()) {
                 return -1;
+            }
+            if (!read) {
+                return make_error(ErrorCode::InvalidArgument, "face map \"" + std::string(slot) +
+                                                                  "\" (" + quoted(path) +
+                                                                  ") requires a file reader");
             }
             auto bytes = read(path);
             if (!bytes) {
-                return -1;
+                return make_error(bytes.error().code, "face map \"" + std::string(slot) + "\" (" +
+                                                          quoted(path) +
+                                                          "): " + bytes.error().message);
             }
             auto decoded = render::decode_image(bytes.value());
             if (!decoded) {
-                return -1;
+                return make_error(decoded.error().code, "face map \"" + std::string(slot) + "\" (" +
+                                                            quoted(path) +
+                                                            "): " + decoded.error().message);
             }
             const auto idx = static_cast<int>(out.model.images.size());
             out.model.images.push_back(ModelImage{.path = {}, .image = std::move(decoded).value()});
             return idx;
         };
 
-        const int fitted_albedo = load_map_image(face.maps.albedo);
-        const int fitted_normal = load_map_image(face.maps.normal);
-        const int fitted_rough = load_map_image(face.maps.roughness);
-        const int fitted_scatter = load_map_image(face.maps.scatter);
-        const int fitted_cavity = load_map_image(face.maps.cavity);
+        auto fitted_albedo_res = load_map_image(face.maps.albedo, "albedo");
+        if (!fitted_albedo_res) {
+            return fitted_albedo_res.error();
+        }
+        auto fitted_normal_res = load_map_image(face.maps.normal, "normal");
+        if (!fitted_normal_res) {
+            return fitted_normal_res.error();
+        }
+        auto fitted_rough_res = load_map_image(face.maps.roughness, "roughness");
+        if (!fitted_rough_res) {
+            return fitted_rough_res.error();
+        }
+        auto fitted_scatter_res = load_map_image(face.maps.scatter, "scatter");
+        if (!fitted_scatter_res) {
+            return fitted_scatter_res.error();
+        }
+        auto fitted_cavity_res = load_map_image(face.maps.cavity, "cavity");
+        if (!fitted_cavity_res) {
+            return fitted_cavity_res.error();
+        }
+        const int fitted_albedo = fitted_albedo_res.value();
+        const int fitted_normal = fitted_normal_res.value();
+        const int fitted_rough = fitted_rough_res.value();
+        const int fitted_scatter = fitted_scatter_res.value();
+        const int fitted_cavity = fitted_cavity_res.value();
 
         const bool need_painted = fitted_albedo < 0 || fitted_normal < 0 || fitted_rough < 0 ||
                                   fitted_scatter < 0 || fitted_cavity < 0;

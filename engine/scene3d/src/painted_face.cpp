@@ -331,8 +331,8 @@ Result<world::PaintedSkin> painted_face_maps(const FaceBase& base, const Standar
     }
     std::vector<std::pair<std::uint8_t, world::SkinRegionTargets>> targets;
     if (target_stats != nullptr) {
-        const Vec3 base_tone_rgb =
-            world::skin_reflectance(world::skin_layers(face.tone, 5U, face.age));
+        const Vec3 base_tone_rgb = world::skin_reflectance(
+            world::skin_layers(face.tone, static_cast<std::uint8_t>(FaceRegion::Cheeks), face.age));
         for (const auto& [rname, rs] : target_stats->regions) {
             const auto reg = face_region_from_name(rname);
             if (!reg) {

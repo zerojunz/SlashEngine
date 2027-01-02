@@ -1450,13 +1450,17 @@ void add_model(Model& into, const Model& from, int parent, const world::Affine3D
         material.roughness_image = image(material.roughness_image);
         material.normal_image = image(material.normal_image);
         material.emission_image = image(material.emission_image);
+        material.scatter_image = image(material.scatter_image);
+        material.cavity_image = image(material.cavity_image);
         const auto same = [&](const ModelMaterial& had) {
             return had.name == material.name && had.standard == material.standard &&
                    had.albedo_image == material.albedo_image &&
                    had.metallic_image == material.metallic_image &&
                    had.roughness_image == material.roughness_image &&
                    had.normal_image == material.normal_image &&
-                   had.emission_image == material.emission_image;
+                   had.emission_image == material.emission_image &&
+                   had.scatter_image == material.scatter_image &&
+                   had.cavity_image == material.cavity_image;
         };
         const auto found = std::ranges::find_if(into.materials, same);
         materials.push_back(static_cast<int>(found - into.materials.begin()));
