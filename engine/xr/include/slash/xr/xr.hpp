@@ -206,6 +206,36 @@ struct View {
 };
 [[nodiscard]] std::vector<View> views(const world::World& world);
 
+using Matrix4 = std::array<float, 16>;
+
+struct MultiviewEye {
+    world::Affine3D transform;
+    Fov fov;
+    Matrix4 view{};
+    Matrix4 projection{};
+};
+
+struct MultiviewState {
+    bool requested = false;
+    bool active = false;
+    bool depth_layer_supported = false;
+    bool desktop_vsync_decoupled = false;
+    std::string mode;
+    std::string render_mode;
+    std::vector<MultiviewEye> eyes;
+};
+
+struct XrPacingPolicy {
+    bool hmd_owns_pacing = false;
+    bool desktop_mirror_vsync = true;
+};
+
+[[nodiscard]] Matrix4 projection_matrix(const Fov& fov, float near_plane, float far_plane);
+[[nodiscard]] Matrix4 view_matrix(const world::Affine3D& transform);
+[[nodiscard]] MultiviewState multiview_state(const world::World& world, float near_plane = 0.05F,
+                                             float far_plane = 1000.0F);
+[[nodiscard]] XrPacingPolicy pacing_policy(const world::World& world);
+
 struct NodeBinding {
     std::string tracker;
     std::string pose;

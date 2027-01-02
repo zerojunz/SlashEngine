@@ -376,6 +376,7 @@ private:
     std::int64_t swapchain_format_ = 0;
     std::vector<Swapchain> swapchains_;
     bool frame_begun_ = false;
+    std::int64_t last_synced_display_time_ = 0;
 };
 
 Result<void> OpenXR::fail(std::string message) {
@@ -431,6 +432,7 @@ Result<void> OpenXR::create_instance(const Settings& settings, std::string_view 
         for (const std::string_view extension : graphics_->optional_extensions()) {
             wanted.emplace_back(extension);
         }
+        wanted.emplace_back(XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME);
     } else {
         wanted.emplace_back(kHeadless);
     }
@@ -475,6 +477,7 @@ Result<void> OpenXR::create_instance(const Settings& settings, std::string_view 
     }
     info_.api_version = version_text(version_);
     info_.extensions.assign(enabled_.begin(), enabled_.end());
+    info_.depth_layer_supported = enabled_.contains(XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME);
 
     auto instance_properties = made<XrInstanceProperties>(XR_TYPE_INSTANCE_PROPERTIES);
     if (XR_SUCCEEDED(xrGetInstanceProperties(instance_, &instance_properties))) {
@@ -524,6 +527,9 @@ Result<void> OpenXR::create_instance(const Settings& settings, std::string_view 
                "failed to enumerate view configuration views")) {
         return fail("OpenXR: the headset's views couldn't be read");
     }
+    info_.multiview = settings.shaders &&
+                      view_configuration_ == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO &&
+                      view_configuration_views_.size() >= 2U;
     views_.assign(count, made<XrView>(XR_TYPE_VIEW));
     transform_for_view_.assign(count, {});
     for (std::size_t view = 0; view < transform_for_view_.size(); ++view) {
@@ -1002,6 +1008,11 @@ void OpenXR::finish() {
     session_state_ = XR_SESSION_STATE_UNKNOWN;
     info_.session_state = SessionState::Unknown;
     info_.running = false;
+    info_.multiview = false;
+    info_.depth_layer_supported = false;
+    info_.last_predicted_display_time = 0;
+    info_.last_pose_display_time = 0;
+    last_synced_display_time_ = 0;
 }
 
 void OpenXR::emit(world::World& world, std::string kind) const {
@@ -1269,8 +1280,11 @@ void OpenXR::process(world::World& world) {
     poll_events(world);
     if (running_) {
         if (drawing()) {
-            if (frame_state_.predictedDisplayTime != 0 && !play_space_dirty_) {
+            if (frame_state_.predictedDisplayTime != 0 &&
+                last_synced_display_time_ != frame_state_.predictedDisplayTime &&
+                !play_space_dirty_) {
                 sync_actions(world);
+                last_synced_display_time_ = frame_state_.predictedDisplayTime;
             }
         } else if (wait_frame()) {
             sync_actions(world);
@@ -1351,7 +1365,7 @@ Result<OpenXRDevice> OpenXR::prepare_device(world::World& world, std::string_vie
     return OpenXRDevice{.driver = info_.graphics, .hooks = &hooks_};
 }
 
-Result<OpenXRFrame> OpenXR::begin_frame(world::World& /*world*/) {
+Result<OpenXRFrame> OpenXR::begin_frame(world::World& world) {
     OpenXRFrame frame;
     if (!drawing() || !running_ || frame_begun_) {
         return frame;
@@ -1359,7 +1373,15 @@ Result<OpenXRFrame> OpenXR::begin_frame(world::World& /*world*/) {
     if (!wait_frame()) {
         return frame;
     }
+    info_.last_predicted_display_time = frame_state_.predictedDisplayTime;
     locate_views();
+    sync_actions(world);
+    last_synced_display_time_ = frame_state_.predictedDisplayTime;
+    if (view_pose_valid_ && head_confidence_ != Confidence::None) {
+        set_pose(world, "head", "default", head_transform_, head_linear_velocity_,
+                 head_angular_velocity_, head_confidence_);
+        info_.last_pose_display_time = frame_state_.predictedDisplayTime;
+    }
     auto begin = made<XrFrameBeginInfo>(XR_TYPE_FRAME_BEGIN_INFO);
     if (const XrResult result = xrBeginFrame(session_, &begin); XR_FAILED(result)) {
         return fail("OpenXR: failed to begin frame [" + error_string(instance_, result) + "]")
@@ -1367,6 +1389,9 @@ Result<OpenXRFrame> OpenXR::begin_frame(world::World& /*world*/) {
     }
     frame_begun_ = true;
     frame.render = frame_state_.shouldRender == XR_TRUE;
+    frame.multiview = info_.multiview;
+    frame.depth_layer_supported = info_.depth_layer_supported;
+    frame.predicted_display_time = frame_state_.predictedDisplayTime;
     if (!frame.render) {
         return frame;
     }

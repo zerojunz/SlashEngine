@@ -65,6 +65,10 @@ struct OpenXRInfo {
     SessionState session_state = SessionState::Unknown;
     bool running = false;
     bool headless = false;
+    bool multiview = false;
+    bool depth_layer_supported = false;
+    std::int64_t last_predicted_display_time = 0;
+    std::int64_t last_pose_display_time = 0;
     std::string reference_space;
     std::vector<std::string> extensions;
     std::uint64_t frames = 0;
@@ -83,6 +87,9 @@ Result<void> use_openxr_interface(world::World& world, render::RenderDevice* dev
 
 struct OpenXRFrame {
     bool render = false;
+    bool multiview = false;
+    bool depth_layer_supported = false;
+    std::int64_t predicted_display_time = 0;
     std::vector<render::TextureId> targets;
 };
 Result<OpenXRFrame> begin_openxr_frame(world::World& world);

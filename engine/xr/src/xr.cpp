@@ -6,6 +6,7 @@
 
 #include "slash/asset/assets.hpp"
 #include "slash/core/log.hpp"
+#include "slash/render/mesh.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/world/components.hpp"
 #include "slash/xr/face.hpp"
@@ -14,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string>
 #include <utility>
@@ -477,10 +479,6 @@ using detail::server;
 using detail::server_of;
 
 void install(world::World& world, const Settings& settings) {
-    if (settings.shaders) {
-        log::warn("xr.shaders.enabled is not supported yet; each eye and the desktop mirror still "
-                  "render separately");
-    }
     auto& ctx = world.ecs().ctx();
     if (auto* existing = ctx.find<std::shared_ptr<Server>>()) {
         (*existing)->data.settings = settings;
@@ -912,10 +910,6 @@ void trigger_haptic_pulse(world::World& world, entt::entity node, std::string_vi
 
 std::vector<Problem> check_nodes(const world::World& world) {
     std::vector<Problem> problems;
-    if (const Server* s = server_of(world); s != nullptr && s->data.settings.shaders) {
-        problems.push_back({entt::null, "/xr/shaders/enabled",
-                            "xr.shaders.enabled (multiview) is not supported yet"});
-    }
     const auto& ecs = world.ecs();
     const world::Tree3D tree(world);
     const auto parent_is_origin = [&](entt::entity entity) {
@@ -1018,6 +1012,10 @@ json::Value state_json(const world::World& world, const std::vector<std::string>
                     runtime["graphics"] = openxr->graphics;
                 }
                 runtime["frames"] = openxr->frames;
+                runtime["multiview"] = openxr->multiview;
+                runtime["depth_layer_supported"] = openxr->depth_layer_supported;
+                runtime["last_predicted_display_time"] = openxr->last_predicted_display_time;
+                runtime["last_pose_display_time"] = openxr->last_pose_display_time;
                 entry["openxr"] = std::move(runtime);
             }
             entry["view_count"] = static_cast<std::int64_t>(interface->view_count());
@@ -1137,6 +1135,81 @@ json::Value state_json(const world::World& world, const std::vector<std::string>
     }
     if (!problems.empty()) {
         out["problems"] = std::move(problems);
+    }
+    const MultiviewState mv = multiview_state(world);
+    json::Value mv_json = json::Object{};
+    mv_json["requested"] = mv.requested;
+    mv_json["active"] = mv.active;
+    mv_json["mode"] = mv.mode;
+    mv_json["render_mode"] = mv.render_mode;
+    mv_json["view_count"] = static_cast<std::int64_t>(mv.eyes.size());
+    mv_json["depth_layer_supported"] = mv.depth_layer_supported;
+    mv_json["desktop_vsync_decoupled"] = mv.desktop_vsync_decoupled;
+    out["multiview"] = std::move(mv_json);
+    return out;
+}
+
+Matrix4 projection_matrix(const Fov& fov, float near_plane, float far_plane) {
+    const float n = (std::isfinite(near_plane) && near_plane > 1.0e-4F) ? near_plane : 0.05F;
+    const float f =
+        (std::isfinite(far_plane) && far_plane > n + 1.0e-3F) ? far_plane : (n + 1000.0F);
+    const float l = std::isfinite(fov.left) ? fov.left : -1.0F;
+    const float r = (std::isfinite(fov.right) && fov.right > l + 1.0e-4F) ? fov.right : (l + 2.0F);
+    const float d = std::isfinite(fov.down) ? fov.down : -1.0F;
+    const float u = (std::isfinite(fov.up) && fov.up > d + 1.0e-4F) ? fov.up : (d + 2.0F);
+    return render::frustum(l, r, d, u, n, f);
+}
+
+Matrix4 view_matrix(const world::Affine3D& transform) {
+    return world::orthonormalized(transform).inverse().matrix();
+}
+
+XrPacingPolicy pacing_policy(const world::World& world) {
+    const Interface* primary = primary_interface(world);
+    const bool active_hmd = primary != nullptr && primary->is_initialized();
+    return {.hmd_owns_pacing = active_hmd, .desktop_mirror_vsync = !active_hmd};
+}
+
+MultiviewState multiview_state(const world::World& world, float near_plane, float far_plane) {
+    MultiviewState out;
+    const Settings current = settings(world);
+    out.requested = current.shaders;
+    const XrPacingPolicy pacing = pacing_policy(world);
+    out.desktop_vsync_decoupled = pacing.hmd_owns_pacing && !pacing.desktop_mirror_vsync;
+
+    bool runtime_multiview_ok = true;
+    const Interface* primary = primary_interface(world);
+    if (primary != nullptr && primary->is_initialized()) {
+        const std::vector<View> eye_views = views(world);
+        out.eyes.reserve(eye_views.size());
+        for (const View& v : eye_views) {
+            out.eyes.push_back({.transform = v.transform,
+                                .fov = v.fov,
+                                .view = view_matrix(v.transform),
+                                .projection = projection_matrix(v.fov, near_plane, far_plane)});
+        }
+        if (const OpenXRInfo* oxr = openxr_info(*primary); oxr != nullptr) {
+            out.depth_layer_supported = oxr->depth_layer_supported;
+            runtime_multiview_ok = oxr->multiview;
+        }
+    }
+
+    if (out.eyes.empty()) {
+        out.active = false;
+        out.render_mode = "inactive";
+        out.mode = out.requested ? "inactive" : "disabled";
+    } else if (out.eyes.size() == 1U) {
+        out.active = false;
+        out.render_mode = "mono";
+        out.mode = out.requested ? "mono" : "disabled";
+    } else if (out.requested && runtime_multiview_ok) {
+        out.active = true;
+        out.render_mode = "multiview";
+        out.mode = "single_pass_multiview";
+    } else {
+        out.active = false;
+        out.render_mode = "stereo";
+        out.mode = out.requested ? "stereo" : "disabled";
     }
     return out;
 }
