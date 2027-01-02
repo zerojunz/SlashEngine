@@ -49,6 +49,7 @@ add_library(slash_render
     src/grains_solve.cpp
     src/ies.cpp
     src/gpu_device.cpp
+    src/gpu_profiler.cpp
     src/hlsl_compiler.cpp
     src/image.cpp
     src/latency.cpp

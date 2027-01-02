@@ -1,6 +1,7 @@
 #include "frame_graph.hpp"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <numeric>
 #include <utility>
@@ -132,7 +133,31 @@ Result<CompiledGraph> FrameGraph::compile() const {
     std::ranges::stable_sort(order,
                              [&](GraphResource a, GraphResource b) { return first[a] < first[b]; });
     compiled.slots.assign(resource_count, kNone);
+    compiled.heap_allocations.assign(resource_count, {});
     std::vector<std::uint32_t> free_after;
+    struct LiveHeapBlock {
+        std::uint32_t heap_index = 0U;
+        std::uint64_t offset = 0U;
+        std::uint64_t end = 0U;
+        std::uint32_t first_group = 0U;
+        std::uint32_t last_group = 0U;
+    };
+    std::vector<LiveHeapBlock> heap_blocks;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> active_ranges;
+    std::array<std::uint64_t, 3U> heap_peaks{};
+    constexpr std::uint64_t kHeapAlign = 65536ULL;
+    constexpr std::uint64_t kMaxU64 = std::numeric_limits<std::uint64_t>::max();
+    const auto heap_for_shape = [](const GraphShape& shape) noexcept -> std::uint32_t {
+        const auto usage_bits = static_cast<std::uint8_t>((shape.key >> 56U) & 0xFFU);
+        if (usage_bits == static_cast<std::uint8_t>(GraphTextureUsage::Storage)) {
+            return 1U;
+        }
+        if (usage_bits == static_cast<std::uint8_t>(GraphTextureUsage::Depth)) {
+            return 2U;
+        }
+        return 0U;
+    };
+
     for (const GraphResource resource : order) {
         const Resource& made = resources_[resource];
         if (!made.transient) {
@@ -141,6 +166,9 @@ Result<CompiledGraph> FrameGraph::compile() const {
         }
         if (first[resource] == kNone) {
             continue;
+        }
+        if (made.shape.bytes > kMaxU64 - compiled.transient_bytes) {
+            return make_error(ErrorCode::InvalidArgument, "frame graph transient_bytes overflow");
         }
         compiled.transient_bytes += made.shape.bytes;
         std::uint32_t slot = kNone;
@@ -151,6 +179,10 @@ Result<CompiledGraph> FrameGraph::compile() const {
             }
         }
         if (slot == kNone) {
+            if (made.shape.bytes > kMaxU64 - compiled.allocated_bytes) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "frame graph allocated_bytes overflow");
+            }
             slot = static_cast<std::uint32_t>(compiled.allocations.size());
             compiled.allocations.push_back(made.shape);
             free_after.push_back(0);
@@ -158,6 +190,58 @@ Result<CompiledGraph> FrameGraph::compile() const {
         }
         free_after[slot] = last[resource];
         compiled.slots[resource] = slot;
+
+        if (made.shape.bytes > 0U) {
+            if (made.shape.bytes > kMaxU64 - (kHeapAlign - 1U)) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "frame graph transient resource exceeds heap alignment limit");
+            }
+            const std::uint64_t aligned_sz =
+                ((made.shape.bytes + kHeapAlign - 1U) / kHeapAlign) * kHeapAlign;
+            const std::uint32_t heap_idx = heap_for_shape(made.shape);
+            active_ranges.clear();
+            for (const LiveHeapBlock& blk : heap_blocks) {
+                if (blk.heap_index == heap_idx && blk.first_group <= last[resource] &&
+                    first[resource] <= blk.last_group) {
+                    active_ranges.emplace_back(blk.offset, blk.end);
+                }
+            }
+            std::ranges::sort(active_ranges);
+            std::uint64_t chosen = 0U;
+            for (const auto& [r_start, r_end] : active_ranges) {
+                if (chosen <= kMaxU64 - aligned_sz && chosen + aligned_sz <= r_start) {
+                    break;
+                }
+                if (r_end > chosen) {
+                    chosen = r_end;
+                }
+            }
+            if (chosen > kMaxU64 - aligned_sz) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "frame graph aliased heap offset overflow");
+            }
+            const std::uint64_t block_end = chosen + aligned_sz;
+            heap_blocks.push_back(LiveHeapBlock{
+                .heap_index = heap_idx,
+                .offset = chosen,
+                .end = block_end,
+                .first_group = first[resource],
+                .last_group = last[resource],
+            });
+            compiled.heap_allocations[resource] = HeapAllocation{
+                .heap_index = heap_idx,
+                .offset_bytes = chosen,
+                .size_bytes = aligned_sz,
+            };
+            heap_peaks[heap_idx] = std::max(heap_peaks[heap_idx], block_end);
+        }
+    }
+    compiled.aliased_bytes = 0U;
+    for (const std::uint64_t peak : heap_peaks) {
+        if (peak > kMaxU64 - compiled.aliased_bytes) {
+            return make_error(ErrorCode::InvalidArgument, "frame graph aliased_bytes overflow");
+        }
+        compiled.aliased_bytes += peak;
     }
     return compiled;
 }
@@ -225,6 +309,7 @@ FrameGraphReport FrameGraph::report(const CompiledGraph& compiled) const {
     report.groups = compiled.groups;
     report.transient_bytes = compiled.transient_bytes;
     report.allocated_bytes = compiled.allocated_bytes;
+    report.aliased_bytes = compiled.aliased_bytes;
     return report;
 }
 
@@ -240,6 +325,7 @@ void FrameGraphReport::add(const FrameGraphReport& other) {
     groups += other.groups;
     transient_bytes += other.transient_bytes;
     allocated_bytes += other.allocated_bytes;
+    aliased_bytes += other.aliased_bytes;
 }
 
 }
