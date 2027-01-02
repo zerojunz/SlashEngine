@@ -156,11 +156,15 @@ bool VirtualListView::move_selection(NavDirection direction) {
     }
     const std::size_t page_rows =
         std::max<std::size_t>(1U, static_cast<std::size_t>(viewport_height_ / uniform_height_));
-    std::size_t cur = selected_.value_or(0U);
-    std::size_t next = cur;
+    const std::size_t cur = selected_.value_or(0U);
+    std::size_t next{};
     switch (direction) {
     case NavDirection::Up:
-        next = selected_ ? (cur > 0U ? cur - 1U : 0U) : 0U;
+        if (selected_ && cur > 0U) {
+            next = cur - 1U;
+        } else {
+            next = 0U;
+        }
         break;
     case NavDirection::Down:
         next = selected_ ? std::min(cur + 1U, item_count_ - 1U) : 0U;
@@ -232,7 +236,7 @@ const std::vector<VirtualListSlot>& VirtualListView::update() {
 
     std::size_t first = 0U;
     std::size_t last_exclusive = 0U;
-    const double view_top = static_cast<double>(scroll_y_);
+    const auto view_top = static_cast<double>(scroll_y_);
     const double view_bottom = view_top + static_cast<double>(viewport_height_);
     if (variable_heights_) {
         first = fenwick_lower_bound(view_top);
@@ -241,7 +245,7 @@ const std::vector<VirtualListSlot>& VirtualListView::update() {
             ++last_exclusive;
         }
     } else {
-        const double item_h = static_cast<double>(uniform_height_);
+        const auto item_h = static_cast<double>(uniform_height_);
         first = static_cast<std::size_t>(std::floor(view_top / item_h));
         last_exclusive = static_cast<std::size_t>(std::ceil(view_bottom / item_h));
     }
@@ -393,7 +397,7 @@ bool VirtualGridView::move_selection(NavDirection direction) {
     }
     const std::size_t cols = columns();
     const std::size_t cur = selected_.value_or(0U);
-    std::size_t next = cur;
+    std::size_t next{};
     switch (direction) {
     case NavDirection::Left:
         next = cur > 0U ? cur - 1U : 0U;
@@ -447,7 +451,7 @@ const std::vector<VirtualGridSlot>& VirtualGridView::update() {
     const std::size_t cols = columns();
     const double row_stride = static_cast<double>(cell_size_.y) + static_cast<double>(spacing_.y);
     const double col_stride = static_cast<double>(cell_size_.x) + static_cast<double>(spacing_.x);
-    const double view_top = static_cast<double>(scroll_y_);
+    const auto view_top = static_cast<double>(scroll_y_);
     const double view_bottom = view_top + static_cast<double>(viewport_size_.y);
     auto first_row = static_cast<std::size_t>(std::floor(view_top / row_stride));
     auto last_row_excl = static_cast<std::size_t>(std::ceil(view_bottom / row_stride));
@@ -541,16 +545,16 @@ void VirtualTreeView::erase_subtree(TreeNodeId id) {
         const TreeNodeId cur = stack.back();
         stack.pop_back();
         const auto idx = find_node_index(cur);
-        if (!idx) {
+        if (!idx.has_value()) {
             continue;
         }
-        for (const TreeNodeId child : nodes_[*idx].children) {
+        const std::size_t pos = *idx;
+        for (const TreeNodeId child : nodes_[pos].children) {
             stack.push_back(child);
         }
         if (selected_id_ == cur) {
             selected_id_ = kInvalidTreeNode;
         }
-        const std::size_t pos = *idx;
         const std::size_t last = nodes_.size() - 1U;
         if (pos != last) {
             nodes_[pos] = std::move(nodes_[last]);

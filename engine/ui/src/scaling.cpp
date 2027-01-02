@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 namespace slash::ui {
 namespace {
@@ -215,7 +216,7 @@ float evaluate_ui_ease(UiEase ease, float t) noexcept {
         if (x >= 1.0F) {
             return 1.0F;
         }
-        constexpr float kLn2 = 0.6931471805599453F;
+        constexpr float kLn2 = std::numbers::ln2_v<float>;
         return 1.0F - slash::exp(-10.0F * kLn2 * x);
     }
     }
