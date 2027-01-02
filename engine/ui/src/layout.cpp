@@ -165,7 +165,7 @@ public:
 
 private:
     template <typename T, typename Overrides, typename Default>
-    T find(std::map<std::string, T, std::less<>> ThemeItems::* member, const std::string& name,
+    T find(std::map<std::string, T, std::less<>> ThemeItems::*member, const std::string& name,
            const Overrides& overrides, Default theme_default, T fallback, std::string* from) const {
         if (const auto found = overrides.find(name); found != overrides.end()) {
             if (from != nullptr) {
