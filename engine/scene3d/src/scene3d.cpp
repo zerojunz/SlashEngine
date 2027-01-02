@@ -33,6 +33,7 @@
 #include "slash/scene3d/ragdoll.hpp"
 #include "slash/scene3d/soft_body.hpp"
 #include "slash/scene3d/splats.hpp"
+#include "slash/scene3d/standard_head.hpp"
 #include "slash/scene3d/streaming.hpp"
 #include "slash/scene3d/terrain.hpp"
 #include "slash/scene3d/virtual_geometry.hpp"
@@ -1377,9 +1378,20 @@ render::Material3D material(const world::Surface3D& standard, const TextureSourc
     }
     if (standard.look == "skin") {
         out.look = render::SurfaceLook::Skin;
+    } else if (standard.look == "eye") {
+        out.look = render::SurfaceLook::Eye;
+    } else if (standard.look == "enamel") {
+        out.look = render::SurfaceLook::Enamel;
     } else {
         out.look = render::SurfaceLook::Standard;
     }
+    out.eye.ior = standard.eye_ior;
+    out.eye.iris_radius_mm = standard.eye_iris_radius_mm;
+    out.eye.iris_depth_mm = standard.eye_iris_depth_mm;
+    out.eye.pupil = standard.eye_pupil;
+    out.eye.limbus_mm = standard.eye_limbus_mm;
+    out.eye.radius_mm = standard.eye_radius_mm;
+    out.eye.iris_surface = standard.eye_ior <= 1.0F;
     out.skin.roughness_2 = standard.skin_roughness_2;
     out.skin.lobe_mix = standard.skin_lobe_mix;
     out.skin.scatter_distance_mm = standard.scatter_distance_mm;
@@ -3085,6 +3097,7 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
                     made_material = out;
                 }
                 draw.material = *made_material;
+                apply_eye_shape_weights(model.materials[index].name, shape_weights, draw.material);
             }
             render::MeshId lit = render::MeshId::None;
             if (instance.lighting_mode != "static" || deformed || part.skin >= 0) {
@@ -3481,6 +3494,7 @@ void Renderer::add_multimesh(const world::World& world, entt::entity entity,
                     made_material = out;
                 }
                 draw.material = *made_material;
+                apply_eye_shape_weights(model.materials[index].name, shape_weights, draw.material);
             }
             draw.layers = multimesh.layers;
             draw.shadows = casting;

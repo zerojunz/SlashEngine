@@ -29,8 +29,8 @@ TEST_CASE("face base: the stand-in has the standard layout") {
     CHECK(base->key == "stand-in");
     REQUIRE(base->rest.meshes.size() == 1);
     CHECK(base->rest.meshes[0].name == "head");
-    CHECK(base->rest.meshes[0].surfaces.size() == 11);
-    CHECK(base->rest.materials.size() == 11);
+    CHECK(base->rest.meshes[0].surfaces.size() == 13);
+    CHECK(base->rest.materials.size() == 13);
     CHECK(base->identity.size() == 8);
     CHECK(base->expressions.size() == 56);
     CHECK(world::standard_landmark_names().size() == 76);

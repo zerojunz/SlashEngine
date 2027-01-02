@@ -1671,7 +1671,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
                 - [x] Learning and review: `face.learn`, `face.review`
                 - [x] Skin: two lobes, Burley scattering, cavity and pore detail in both renderers
                 - [x] Painted skin: melanin and haemoglobin, pores and lines at scale, age, marks
-                - [ ] Eyes and mouth: refraction, the cornea's glass, painted irises, enamel and wet mouth
+                - [x] Eyes and mouth: refraction, the cornea's glass, painted irises, enamel and wet mouth
                 - [ ] Brows, lashes and two-lobe hair gloss
                 - [ ] The proof: `face.compare`, the example and the proof script
         - [ ] Milestone 2: the face in motion

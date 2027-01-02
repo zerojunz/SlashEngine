@@ -892,7 +892,8 @@ std::vector<json::ValidationError> validate_scene(const ComponentRegistry& compo
     const json::Value& scene = current_names(given, copy);
     std::vector<json::ValidationError> errors = json::validate(scene, scene_schema(components));
     if (!errors.empty()) {
-        static constexpr std::array<std::string_view, 2> kLooks = {"standard", "skin"};
+        static constexpr std::array<std::string_view, 4> kLooks = {"standard", "skin", "eye",
+                                                                   "enamel"};
         for (json::ValidationError& err : errors) {
             if (err.path.ends_with("/components/Surface3D/look") &&
                 err.message.find("did you mean") == std::string::npos) {

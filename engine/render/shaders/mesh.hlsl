@@ -791,6 +791,7 @@ struct Layers {
     float3 binormal;
     bool transmittance;
     bool skin;
+    bool enamel;
     float4 transmittance_color;
     float transmittance_depth;
     float transmittance_boost;
@@ -798,6 +799,8 @@ struct Layers {
     float skin_roughness_2;
     float skin_lobe_mix;
     float cavity_factor;
+    bool separate_diffuse_normal;
+    float3 diffuse_normal;
 };
 
 void light_compute(float3 n, float3 l, float3 v, float3 light_color, float attenuation, float3 f0,
@@ -818,6 +821,8 @@ void light_compute(float3 n, float3 l, float3 v, float3 light_color, float atten
                       float3(0.113, 0.007, 0.007) * exp(dd / 0.567) +
                       float3(0.358, 0.004, 0.0) * exp(dd / 1.99) +
                       float3(0.078, 0.0, 0.0) * exp(dd / 7.41);
+        } else if (layers.enamel) {
+            through = exp(dd * 0.25) * layers.transmittance_color.rgb;
         } else {
             through = exp(dd) * layers.transmittance_color.rgb;
         }
@@ -841,10 +846,16 @@ void light_compute(float3 n, float3 l, float3 v, float3 light_color, float atten
         specular_light += clearcoat_brdf_nl * light_color * attenuation * specular_amount;
     }
     if (metallic < 1.0) {
+        float dn_dot_l = layers.separate_diffuse_normal
+                             ? max(min(dot(layers.diffuse_normal, l), 1.0), 0.0)
+                             : c_n_dot_l;
+        float dn_dot_v = layers.separate_diffuse_normal
+                             ? max(dot(layers.diffuse_normal, v), 1e-4)
+                             : c_n_dot_v;
         float fd90_minus_1 = 2.0 * c_l_dot_h * c_l_dot_h * roughness - 0.5;
-        float fd_v = 1.0 + fd90_minus_1 * schlick_fresnel(c_n_dot_v);
-        float fd_l = 1.0 + fd90_minus_1 * schlick_fresnel(c_n_dot_l);
-        float diffuse_brdf_nl = (1.0 / kPi) * fd_v * fd_l * c_n_dot_l;
+        float fd_v = 1.0 + fd90_minus_1 * schlick_fresnel(dn_dot_v);
+        float fd_l = 1.0 + fd90_minus_1 * schlick_fresnel(dn_dot_l);
+        float diffuse_brdf_nl = (1.0 / kPi) * fd_v * fd_l * dn_dot_l;
         diffuse_light += light_color * diffuse_brdf_nl * attenuation;
     }
     if (layers.skin_look) {
@@ -1806,8 +1817,102 @@ float3 capture_light(float3 n) {
            0.429043 * capture[8].rgb * (n.x * n.x - n.y * n.y);
 }
 
-Layers material_layers(VertexOutput input, float3 albedo, float3 geometry, bool is_skin_look,
-                       float cavity_factor) {
+struct EyeRefract {
+    float2 sclera_uv;
+    float2 iris_uv;
+    float3 iris_normal;
+    float limbus_t;
+    float pupil_mask;
+};
+
+float3 safe_normalize3(float3 v, float3 fallback) {
+    float len2 = dot(v, v);
+    if (!(len2 > 1e-16)) {
+        return fallback;
+    }
+    return v * rsqrt(len2);
+}
+
+float3 orthogonal_fallback3(float3 n) {
+    float3 ref = abs(n.x) < 0.9 ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);
+    return safe_normalize3(ref - n * dot(ref, n), float3(1.0, 0.0, 0.0));
+}
+
+EyeRefract eye_refract_uvs(float3 cam_pos, float3 world, float3 normal, float3 tangent,
+                           float2 uv) {
+    EyeRefract out_er;
+    out_er.sclera_uv = float2(saturate(uv.x) * 0.5, saturate(uv.y));
+    float3 geom_n = safe_normalize3(normal, float3(0.0, 0.0, 1.0));
+    out_er.iris_normal = geom_n;
+    float pupil_r = clamp(look_detail.x, 0.05, 0.95);
+    if (look_detail.w > 0.5) {
+        float ix = (uv.x - 0.75) / 0.24;
+        float iy = (uv.y - 0.5) / 0.48;
+        float iris_r = sqrt(ix * ix + iy * iy);
+        out_er.iris_uv = uv;
+        out_er.limbus_t = 0.0;
+        out_er.pupil_mask = 1.0 - smoothstep(pupil_r - 0.02, pupil_r + 0.02, iris_r);
+        return out_er;
+    }
+    float r_eye = max(look_detail.z, 0.002);
+    float r_iris = max(look.z, 0.0005);
+    float iris_depth = max(look.w, 0.0002);
+    float limbus = max(look_detail.y, 0.00005);
+    float2 xy = (uv - 0.5) * (4.0 * r_eye);
+    float rho = length(xy);
+    out_er.limbus_t = smoothstep(r_iris - 0.5 * limbus, r_iris + 0.5 * limbus, rho);
+
+    float3 view_v = safe_normalize3(cam_pos - world, geom_n);
+    float eta = 1.0 / max(look.y, 1.0001);
+    float cos_i = saturate(dot(view_v, geom_n));
+    float sin2_t = eta * eta * max(0.0, 1.0 - cos_i * cos_i);
+    float cos_t = sqrt(max(0.0, 1.0 - sin2_t));
+    float3 r_in = (-eta * view_v) + ((eta * cos_i - cos_t) * geom_n);
+
+    float r_c = (7.8 / 6.0) * r_iris;
+    float rho_clamped = min(rho, r_c * 0.99);
+    float cos_a = sqrt(max(0.01, 1.0 - (rho_clamped * rho_clamped) / (r_c * r_c)));
+    float3 t_eye = safe_normalize3(tangent - geom_n * dot(tangent, geom_n),
+                                   orthogonal_fallback3(geom_n));
+    float3 b_eye = safe_normalize3(cross(geom_n, t_eye), orthogonal_fallback3(t_eye));
+    float3 z_eye = safe_normalize3(geom_n * cos_a - t_eye * (xy.x / r_c) - b_eye * (xy.y / r_c),
+                                   geom_n);
+    float3 x_eye = safe_normalize3(t_eye - z_eye * dot(t_eye, z_eye),
+                                   orthogonal_fallback3(z_eye));
+    float3 y_eye = safe_normalize3(cross(z_eye, x_eye), b_eye);
+    out_er.iris_normal = z_eye;
+
+    float z_join = sqrt(max(r_eye * r_eye - r_iris * r_iris, 0.0));
+    float z_c = z_join - sqrt(max(r_c * r_c - r_iris * r_iris, 0.0));
+    float z_apex = z_c + r_c;
+    float r_iris_out = max(0.0005, r_iris - 0.00025);
+    float margin = 0.0003;
+    float r_s_safe = max(r_eye - margin, r_iris_out + 0.00005);
+    float r_c_safe = max(r_c - margin, r_iris_out + 0.00005);
+    float z_max_s = sqrt(max(r_s_safe * r_s_safe - r_iris_out * r_iris_out, 0.0));
+    float z_max_c = z_c + sqrt(max(r_c_safe * r_c_safe - r_iris_out * r_iris_out, 0.0));
+    float z_rim = min(min(z_apex - iris_depth - 0.0003, z_max_s), z_max_c);
+    float z_center = min(z_rim + 0.0003, z_apex - margin);
+    float z_surf = z_c + sqrt(max(0.0, r_c * r_c - rho_clamped * rho_clamped));
+    float frac_r = min(rho / r_iris_out, 1.0);
+    float z_iris_here = z_center + (z_rim - z_center) * frac_r;
+    float z_local = max(0.0002, z_surf - z_iris_here);
+
+    float step_t = z_local / max(-dot(r_in, z_eye), 0.2);
+    float iris_x = xy.x + dot(r_in, x_eye) * step_t;
+    float iris_y = xy.y + dot(r_in, y_eye) * step_t;
+    float nx = iris_x / r_iris;
+    float ny = iris_y / r_iris;
+    float iris_r = sqrt(nx * nx + ny * ny);
+    out_er.pupil_mask = 1.0 - smoothstep(pupil_r - 0.02, pupil_r + 0.02, iris_r);
+    out_er.iris_uv = float2(clamp(0.75 + 0.24 * nx, 0.505, 0.995),
+                            clamp(0.5 + 0.48 * ny, 0.005, 0.995));
+    return out_er;
+}
+
+Layers material_layers(VertexOutput input, float3 albedo, float3 geometry, bool two_lobe,
+                       bool is_enamel_look, float rough2, float lobe_mix, float cavity_factor,
+                       bool separate_diffuse_normal, float3 diffuse_normal) {
     Layers layers;
     layers.rim = lightmap.z;
     layers.rim_tint = lightmap.w;
@@ -1823,15 +1928,18 @@ Layers material_layers(VertexOutput input, float3 albedo, float3 geometry, bool 
 #else
     layers.transmittance = false;
 #endif
-    layers.skin = sss_params.x < 0.0;
+    layers.skin = !is_enamel_look && sss_params.x < 0.0;
+    layers.enamel = is_enamel_look;
     layers.transmittance_color =
         float4(sss_transmittance.rgb, sss_transmittance.a * abs(sss_params.x));
     layers.transmittance_depth = sss_params.y;
     layers.transmittance_boost = sss_params.z;
-    layers.skin_look = is_skin_look;
-    layers.skin_roughness_2 = look.y;
-    layers.skin_lobe_mix = look.z;
+    layers.skin_look = two_lobe;
+    layers.skin_roughness_2 = rough2;
+    layers.skin_lobe_mix = lobe_mix;
     layers.cavity_factor = cavity_factor;
+    layers.separate_diffuse_normal = separate_diffuse_normal;
+    layers.diffuse_normal = diffuse_normal;
     if (layers.anisotropy != 0.0) {
         float3 tangent = normalize(input.tangent);
         float3 binormal = normalize(input.binormal);
@@ -1871,21 +1979,19 @@ float3 apply_env(float3 refl, float r_val, float occlusion, float n_dot_v, float
 
 float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry, float metallic,
                  float roughness, float3 emitted, float ao, float ao_direct, float4 ssr,
-                 RayShadows rays, bool is_skin_look, float cavity_factor) {
+                 RayShadows rays, bool two_lobe, bool is_enamel_look, float dielectric,
+                 float rough2, float lobe_mix, float cavity_factor, bool separate_diffuse_normal,
+                 float3 diffuse_normal) {
     bool lightmapped = (options.x & kLightmap) != 0u;
     bool captured = (options.x & kLightmapCapture) != 0u;
-#ifdef GAME_SHADER
-    float specular = game_specular;
-#else
-    float specular = surface.z;
-#endif
 #ifdef GAME_LIGHT
     game_albedo = base;
 #endif
     float3 view = normalize(camera.xyz - input.world);
-    float dielectric = is_skin_look ? 0.028 : (0.16 * specular * specular);
     float3 f0 = lerp((float3)dielectric, base, metallic);
-    Layers layers = material_layers(input, base, geometry, is_skin_look, cavity_factor);
+    Layers layers = material_layers(input, base, geometry, two_lobe, is_enamel_look, rough2,
+                                    lobe_mix, cavity_factor, separate_diffuse_normal,
+                                    diffuse_normal);
 
     float3 diffuse_light = (float3)0.0;
     float3 specular_light = (float3)0.0;
@@ -2147,10 +2253,26 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     }
 #else
     bool terrain = (options.w & kTerrain) != 0u;
+    bool is_eye_shell = !terrain && look.x > 1.5 && look.x < 2.5 && look_detail.w < 0.5;
+    EyeRefract eye_refract;
+    eye_refract.sclera_uv = input.uv;
+    eye_refract.iris_uv = input.uv;
+    eye_refract.iris_normal = normalize(input.normal);
+    eye_refract.limbus_t = 0.0;
+    eye_refract.pupil_mask = 0.0;
+    float4 eye_iris_texel = float4(1.0, 1.0, 1.0, 1.0);
+    if (is_eye_shell) {
+        eye_refract = eye_refract_uvs(camera.xyz, input.world, input.normal, input.tangent,
+                                      input.uv);
+    }
 #ifdef SLASH_GLSL
     bool virtual_ground = false;
 #define FIRST_UV (input.uv * terrain_uv.x)
     float4 texel = albedo_texture.Sample(albedo_sampler, input.uv);
+    if (is_eye_shell) {
+        texel = albedo_texture.SampleLevel(albedo_sampler, eye_refract.sclera_uv, 0.0);
+        eye_iris_texel = albedo_texture.SampleLevel(albedo_sampler, eye_refract.iris_uv, 0.0);
+    }
     float4 metallic_texel = metallic_texture.Sample(metallic_sampler, input.uv);
     float4 roughness_texel = roughness_texture.Sample(roughness_sampler, input.uv);
     float4 emission_texel =
@@ -2214,7 +2336,12 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         }
     } else {
         if ((flags & kAlbedoTexture) != 0u) {
-            texel = albedo_texture.Sample(albedo_sampler, input.uv);
+            if (is_eye_shell) {
+                texel = albedo_texture.SampleLevel(albedo_sampler, eye_refract.sclera_uv, 0.0);
+                eye_iris_texel = albedo_texture.SampleLevel(albedo_sampler, eye_refract.iris_uv, 0.0);
+            } else {
+                texel = albedo_texture.Sample(albedo_sampler, input.uv);
+            }
         }
         if ((flags & kMetallicTexture) != 0u) {
             metallic_texel = metallic_texture.Sample(metallic_sampler, input.uv);
@@ -2429,16 +2556,68 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
 #endif
     float ao_direct = lerp(1.0, ao, ao_light_affect);
 #ifdef GAME_SHADER
-    bool skin_look_on = false;
+    bool two_lobe = false;
+    bool is_enamel_look = false;
+    float dielectric = 0.16 * game_specular * game_specular;
+    float rough2 = look.y;
+    float lobe_mix = look.z;
     float cavity_factor = 1.0;
+    bool separate_diffuse_normal = false;
+    float3 diffuse_normal = normal;
     float sss_alpha = sss_params.x;
 #else
-    bool skin_look_on = is_skin_look;
-    float cavity = (skin_look_on && (flags & kCavityTexture) != 0u) ? normal_0.r : 1.0;
-    float cavity_factor = skin_look_on ? (1.0 - look.w * (1.0 - cavity)) : 1.0;
+    bool is_eye_look = !terrain && look.x > 1.5 && look.x < 2.5;
+    bool is_enamel_look = !terrain && look.x > 2.5 && look.x < 3.5;
+    bool two_lobe = is_skin_look;
+    float rough2 = look.y;
+    float lobe_mix = look.z;
+    float cavity = (is_skin_look && (flags & kCavityTexture) != 0u) ? normal_0.r : 1.0;
+    float cavity_factor = is_skin_look ? (1.0 - look.w * (1.0 - cavity)) : 1.0;
+    float dielectric = is_skin_look ? 0.028 : (0.16 * surface.z * surface.z);
+    bool separate_diffuse_normal = false;
+    float3 diffuse_normal = normal;
+#ifndef VIS_BUFFER
+    if (is_eye_look) {
+        if (look_detail.w > 0.5) {
+            EyeRefract er_iris = eye_refract_uvs(camera.xyz, input.world, input.normal,
+                                                 input.tangent, input.uv);
+            base = lerp(base, float3(0.02, 0.02, 0.02), er_iris.pupil_mask);
+            roughness = 0.95;
+            two_lobe = false;
+        } else {
+            float3 iris_rgb = (flags & kAlbedoTextureSrgb) != 0u
+                                  ? srgb_to_linear(albedo.rgb) * eye_iris_texel.rgb
+                                  : srgb_to_linear(albedo.rgb * eye_iris_texel.rgb);
+            if ((flags & kVertexColorAlbedo) != 0u) {
+                iris_rgb *= srgb_to_linear(input.color.rgb);
+            }
+            iris_rgb = lerp(iris_rgb, float3(0.02, 0.02, 0.02), eye_refract.pupil_mask);
+            base = lerp(iris_rgb, base, eye_refract.limbus_t);
+            float ior = max(look.y, 1.0001);
+            float r0 = (ior - 1.0) / (ior + 1.0);
+            float cornea_f0 = r0 * r0;
+            dielectric = lerp(cornea_f0, 0.028, eye_refract.limbus_t);
+            roughness = lerp(0.02, 0.18, eye_refract.limbus_t);
+            two_lobe = true;
+            rough2 = lerp(0.02, 0.42, eye_refract.limbus_t);
+            lobe_mix = 0.85 * eye_refract.limbus_t;
+            separate_diffuse_normal = eye_refract.limbus_t < 1.0;
+            diffuse_normal =
+                safe_normalize3(lerp(eye_refract.iris_normal, normal, eye_refract.limbus_t), normal);
+        }
+    } else if (is_enamel_look) {
+        dielectric = 0.045;
+        roughness = 0.22;
+    }
+#else
+    if (is_enamel_look) {
+        dielectric = 0.045;
+        roughness = 0.22;
+    }
+#endif
     float sss_alpha = sss_params.x;
-    if (skin_look_on && sss_params.x != 0.0 && look_detail.w > 0.0) {
-        float scatter_scale = (flags & kScatterTexture) != 0u ? ground_3.r : 1.0;
+    if ((is_skin_look || is_enamel_look) && sss_params.x != 0.0 && look_detail.w > 0.0) {
+        float scatter_scale = (is_skin_look && (flags & kScatterTexture) != 0u) ? ground_3.r : 1.0;
         float d_mm = look_detail.w * 1000.0 * scatter_scale;
         sss_alpha = d_mm > 0.0 ? -(2.0 + d_mm) : 0.0;
     }
@@ -2446,7 +2625,8 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float3 lit = base;
     if ((flags & kUnshaded) == 0u) {
         lit = lit_color(input, base, normal, geometry, metallic, roughness, emitted, ao,
-                        ao_direct, ssr, rays, skin_look_on, cavity_factor);
+                        ao_direct, ssr, rays, two_lobe, is_enamel_look, dielectric, rough2,
+                        lobe_mix, cavity_factor, separate_diffuse_normal, diffuse_normal);
     }
 #ifdef GAME_LIGHT
     if ((flags & kHasAlpha) != 0u && (flags & kAlphaScissor) == 0u) {

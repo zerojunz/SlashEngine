@@ -5455,6 +5455,7 @@ private:
                                       .tangent = interp3(k0.tangent, k1.tangent, k2.tangent),
                                       .binormal = interp3(k0.binormal, k1.binormal, k2.binormal),
                                       .color = interp4(k0.color, k1.color, k2.color),
+                                      .uv = uv,
                                       .front = bary.front};
         for (std::size_t slot = 0; slot < detail::kMeshTextures; ++slot) {
             if (!detail::mesh_texture_needed(pv.shader.surface, slot)) {
@@ -9287,10 +9288,29 @@ private:
                                 .tangent = take3(6),
                                 .binormal = take3(9),
                                 .color = {varying[14], varying[15], varying[16], varying[17]},
+                                .uv = {varying[12], varying[13]},
                                 .front = front};
         if (shader.game == nullptr) {
+            const bool is_eye_shell =
+                (shader.surface.options[3] & detail::kMeshTerrain) == 0 &&
+                shader.surface.look[0] > 1.5F && shader.surface.look[0] < 2.5F &&
+                shader.surface.look_detail[3] < 0.5F && shader.scene != nullptr;
+            detail::EyeRefractResult eye_refract{};
+            if (is_eye_shell) {
+                eye_refract = detail::eye_refract_uvs(
+                    shader.surface,
+                    {shader.scene->camera[0], shader.scene->camera[1], shader.scene->camera[2]},
+                    pixel.world, pixel.normal, pixel.tangent, pixel.uv);
+            }
             for (std::size_t slot = 0; slot < detail::kMeshTextures; ++slot) {
                 if (!detail::mesh_texture_needed(shader.surface, slot)) {
+                    continue;
+                }
+                if (slot == 0 && is_eye_shell) {
+                    pixel.texels.at(0) = shader.slots.at(0).sample(
+                        eye_refract.sclera_uv[0], eye_refract.sclera_uv[1], 0.0F, 0.0F, 0.0F, 0.0F);
+                    pixel.eye_iris_texel = shader.slots.at(0).sample(
+                        eye_refract.iris_uv[0], eye_refract.iris_uv[1], 0.0F, 0.0F, 0.0F, 0.0F);
                     continue;
                 }
                 const std::array<float, 2> uv =

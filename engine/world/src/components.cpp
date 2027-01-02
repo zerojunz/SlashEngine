@@ -4630,9 +4630,9 @@ void register_3d_components(ComponentRegistry& registry) {
                   {.doc = "Lets light through where it faces the light too, from 0 to 1.",
                    .min = 0,
                    .max = 1})
-        .describe("look", {.doc = "Material shading look: \"standard\" or \"skin\" (two-lobe "
-                                  "gloss, cavity, pore detail normal and Burley scattering).",
-                           .choices = {"standard", "skin"}})
+        .describe("look", {.doc = "Material shading look: \"standard\", \"skin\", \"eye\" or "
+                                  "\"enamel\".",
+                           .choices = {"standard", "skin", "eye", "enamel"}})
         .describe("skin_roughness_2",
                   {.doc = "Broad specular lobe roughness for look \"skin\", from 0 to 1.",
                    .min = 0,
@@ -4664,7 +4664,28 @@ void register_3d_components(ComponentRegistry& registry) {
                   {.doc = "Distance in metres where detail normal begins fading to 0 by twice "
                           "this distance.",
                    .min = 0.001,
-                   .max = 100});
+                   .max = 100})
+        .describe("eye_ior", {.doc = "Cornea refractive index for look \"eye\" (default 1.376).",
+                              .min = 1.0,
+                              .max = 2.5})
+        .describe("eye_iris_radius_mm",
+                  {.doc = "Iris radius in millimetres for look \"eye\".", .min = 0.5, .max = 30})
+        .describe("eye_iris_depth_mm",
+                  {.doc = "Iris depth behind cornea apex in millimetres for look \"eye\".",
+                   .min = 0.2,
+                   .max = 20})
+        .describe("eye_pupil",
+                  {.doc = "Pupil radius as a fraction of iris radius for look \"eye\".",
+                   .min = 0.05,
+                   .max = 0.95})
+        .describe("eye_limbus_mm",
+                  {.doc = "Limbus transition width in millimetres for look \"eye\".",
+                   .min = 0.05,
+                   .max = 5})
+        .describe("eye_radius_mm",
+                  {.doc = "Eyeball radius in millimetres for look \"eye\" (default 12).",
+                   .min = 2.0,
+                   .max = 30.0});
 
     registry.add<Camera3D>()
         .set_doc("What the 3D world is seen through, looking down the entity's -z. The current one "

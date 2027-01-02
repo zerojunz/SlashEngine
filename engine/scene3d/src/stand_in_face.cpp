@@ -1,4 +1,5 @@
 #include "slash/core/math.hpp"
+#include "slash/scene3d/eye.hpp"
 #include "slash/scene3d/face_base.hpp"
 #include "slash/scene3d/face_sliders.hpp"
 #include "slash/world/face.hpp"
@@ -21,9 +22,9 @@
 namespace slash::scene3d {
 namespace {
 
-constexpr std::array<std::string_view, 11> kSurfaceNames = {
-    "skin",   "eye_left", "eye_right", "teeth_upper",   "teeth_lower", "gums",
-    "tongue", "mouth",    "tear_film", "eye_occlusion", "lash_strip",
+constexpr std::array<std::string_view, 13> kSurfaceNames = {
+    "skin",  "eye_left",  "eye_right",     "teeth_upper", "teeth_lower", "gums",       "tongue",
+    "mouth", "tear_film", "eye_occlusion", "lash_strip",  "iris_left",   "iris_right",
 };
 
 constexpr std::array<std::string_view, 4> kExtraExpressions = {
@@ -319,6 +320,9 @@ std::shared_ptr<const FaceBase> build_stand_in() {
         } else if (surface_name == "eye_left" || surface_name == "eye_right") {
             mat.standard.albedo_color = {0.92F, 0.9F, 0.86F, 1.0F};
             mat.standard.roughness = 0.15F;
+        } else if (surface_name == "iris_left" || surface_name == "iris_right") {
+            mat.standard.albedo_color = {0.3F, 0.22F, 0.12F, 1.0F};
+            mat.standard.roughness = 0.18F;
         } else if (surface_name == "teeth_upper" || surface_name == "teeth_lower") {
             mat.standard.albedo_color = {0.92F, 0.9F, 0.84F, 1.0F};
             mat.standard.roughness = 0.25F;
@@ -348,8 +352,37 @@ std::shared_ptr<const FaceBase> build_stand_in() {
 
     const real_t er = sculpt.eyes.radius > static_cast<real_t>(0) ? sculpt.eyes.radius
                                                                   : static_cast<real_t>(0.012);
-    mesh.surfaces.push_back(make_ellipsoid(sculpt.eyes.left, {er, er, er}, 1, 6, 8));
-    mesh.surfaces.push_back(make_ellipsoid(sculpt.eyes.right, {er, er, er}, 2, 6, 8));
+    const double er_mm = static_cast<double>(er) * 1000.0;
+    const double eye_scale = er_mm / 12.0;
+    EyeShape eye_shape;
+    eye_shape.radius_mm = er_mm;
+    eye_shape.cornea_radius_mm = 7.8 * eye_scale;
+    eye_shape.iris_radius_mm = 6.0 * eye_scale;
+    eye_shape.iris_depth_mm = 2.5 * eye_scale;
+    eye_shape.limbus_mm = 0.5 * eye_scale;
+    const EyeParts eye_parts = build_eye(eye_shape);
+    const Vec3 eye_shift{static_cast<real_t>(0.0), static_cast<real_t>(0.0),
+                         static_cast<real_t>(-0.14 * static_cast<double>(er))};
+    const Vec3 eye_l_center = sculpt.eyes.left + eye_shift;
+    const Vec3 eye_r_center = sculpt.eyes.right + eye_shift;
+    const auto place_eye_surf = [](const std::vector<render::Vertex3D>& src_verts,
+                                   const std::vector<std::uint32_t>& src_idx, Vec3 center,
+                                   int material) {
+        ModelSurface surf;
+        surf.material = material;
+        surf.vertices = src_verts;
+        for (render::Vertex3D& v : surf.vertices) {
+            v.position[0] += to_float(center.x);
+            v.position[1] += to_float(center.y);
+            v.position[2] += to_float(center.z);
+        }
+        surf.indices = src_idx;
+        return surf;
+    };
+    mesh.surfaces.push_back(
+        place_eye_surf(eye_parts.shell, eye_parts.shell_indices, eye_l_center, 1));
+    mesh.surfaces.push_back(
+        place_eye_surf(eye_parts.shell, eye_parts.shell_indices, eye_r_center, 2));
 
     const real_t mouth_y = sculpt.mouth;
     mesh.surfaces.push_back(make_ellipsoid(
@@ -368,10 +401,71 @@ std::shared_ptr<const FaceBase> build_stand_in() {
         {static_cast<real_t>(0), mouth_y - static_cast<real_t>(0.006), static_cast<real_t>(0.056)},
         {static_cast<real_t>(0.016), static_cast<real_t>(0.006), static_cast<real_t>(0.020)}, 6, 4,
         6));
-    mesh.surfaces.push_back(make_ellipsoid(
-        {static_cast<real_t>(0), mouth_y, static_cast<real_t>(0.054)},
-        {static_cast<real_t>(0.026), static_cast<real_t>(0.014), static_cast<real_t>(0.022)}, 7, 4,
-        6));
+    ModelSurface mouth_surf;
+    mouth_surf.material = 7;
+    {
+        constexpr int kRings = 8;
+        constexpr int kSegs = 16;
+        constexpr double kPi = std::numbers::pi;
+        const double rx = 0.026;
+        const double ry = 0.014;
+        const double rz = 0.028;
+        const double z_rim = 0.072;
+        const auto my = static_cast<double>(mouth_y);
+        for (int r = 0; r <= kRings; ++r) {
+            const double frac = static_cast<double>(r) / static_cast<double>(kRings);
+            const auto th = static_cast<float>(0.5 * kPi * frac);
+            const Vec2f cs_th = cos_sin(th);
+            const auto rad_xy = static_cast<double>(cs_th.x);
+            const auto depth = static_cast<double>(cs_th.y);
+            const double z = z_rim - (rz * depth);
+            const double t = 1.0 - depth;
+            const auto ao = static_cast<std::uint8_t>(std::lround(18.0 + (222.0 * t * t)));
+            for (int s = 0; s < kSegs; ++s) {
+                const auto phi = static_cast<float>((2.0 * kPi * static_cast<double>(s)) /
+                                                    static_cast<double>(kSegs));
+                const Vec2f cs_p = cos_sin(phi);
+                const double x = rx * rad_xy * static_cast<double>(cs_p.x);
+                const double y = my + (ry * rad_xy * static_cast<double>(cs_p.y));
+                render::Vertex3D v{};
+                v.position = {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)};
+                v.normal = {static_cast<float>(-static_cast<double>(cs_p.x) * depth),
+                            static_cast<float>(-static_cast<double>(cs_p.y) * depth),
+                            static_cast<float>(std::max(0.25, rad_xy))};
+                const float nlen =
+                    std::sqrt((v.normal[0] * v.normal[0]) + (v.normal[1] * v.normal[1]) +
+                              (v.normal[2] * v.normal[2]));
+                if (nlen > 1e-6F) {
+                    v.normal[0] /= nlen;
+                    v.normal[1] /= nlen;
+                    v.normal[2] /= nlen;
+                }
+                v.tangent = {1.0F, 0.0F, 0.0F, 1.0F};
+                v.uv = {static_cast<float>(s) / static_cast<float>(kSegs),
+                        static_cast<float>(frac)};
+                v.rgba = {ao, ao, ao, 255U};
+                mouth_surf.vertices.push_back(v);
+            }
+        }
+        for (int r = 0; r < kRings; ++r) {
+            const auto row0 = static_cast<std::uint32_t>(r * kSegs);
+            const auto row1 = static_cast<std::uint32_t>((r + 1) * kSegs);
+            for (int s = 0; s < kSegs; ++s) {
+                const auto sn = static_cast<std::uint32_t>((s + 1) % kSegs);
+                const std::uint32_t a = row0 + static_cast<std::uint32_t>(s);
+                const std::uint32_t b = row0 + sn;
+                const std::uint32_t c = row1 + static_cast<std::uint32_t>(s);
+                const std::uint32_t d = row1 + sn;
+                mouth_surf.indices.push_back(a);
+                mouth_surf.indices.push_back(c);
+                mouth_surf.indices.push_back(d);
+                mouth_surf.indices.push_back(a);
+                mouth_surf.indices.push_back(d);
+                mouth_surf.indices.push_back(b);
+            }
+        }
+    }
+    mesh.surfaces.push_back(std::move(mouth_surf));
     mesh.surfaces.push_back(make_ellipsoid(
         sculpt.eyes.left + Vec3{static_cast<real_t>(0), static_cast<real_t>(-er * 0.4),
                                 static_cast<real_t>(er * 0.85)},
@@ -390,6 +484,10 @@ std::shared_ptr<const FaceBase> build_stand_in() {
         {er * static_cast<real_t>(0.8), er * static_cast<real_t>(0.08),
          er * static_cast<real_t>(0.12)},
         10, 3, 4));
+    mesh.surfaces.push_back(
+        place_eye_surf(eye_parts.iris, eye_parts.iris_indices, eye_l_center, 11));
+    mesh.surfaces.push_back(
+        place_eye_surf(eye_parts.iris, eye_parts.iris_indices, eye_r_center, 12));
 
     base->rest.meshes.push_back(std::move(mesh));
     ModelPart part;
@@ -404,9 +502,10 @@ std::shared_ptr<const FaceBase> build_stand_in() {
         base->regions.push_back(classify_skin_vertex(pos, sculpt));
     }
     for (std::size_t s = 1; s < base->rest.meshes[0].surfaces.size(); ++s) {
-        const FaceRegion region = (s == 1 || s == 2 || s == 8 || s == 9 || s == 10)
-                                      ? FaceRegion::Eyes
-                                      : FaceRegion::Interior;
+        const FaceRegion region =
+            (s == 1 || s == 2 || s == 8 || s == 9 || s == 10 || s == 11 || s == 12)
+                ? FaceRegion::Eyes
+                : FaceRegion::Interior;
         base->regions.insert(base->regions.end(), base->rest.meshes[0].surfaces[s].vertices.size(),
                              region);
     }
@@ -477,14 +576,36 @@ std::shared_ptr<const FaceBase> build_stand_in() {
         mode.sigma = 1.0F;
         if (is_live_stand_in(arkit_names[i]) && i < proc_exprs.size()) {
             const auto& deltas = proc_exprs[i];
+            const bool is_blink_l = arkit_names[i] == "eyeBlinkLeft";
+            const bool is_blink_r = arkit_names[i] == "eyeBlinkRight";
+            const double max_eye_r = static_cast<double>(er) * (13.20833 / 12.0) + 0.0003;
             for (std::size_t v = 0; v < deltas.size(); ++v) {
-                const double len_sq =
-                    (static_cast<double>(deltas[v].x) * static_cast<double>(deltas[v].x)) +
-                    (static_cast<double>(deltas[v].y) * static_cast<double>(deltas[v].y)) +
-                    (static_cast<double>(deltas[v].z) * static_cast<double>(deltas[v].z));
+                Vec3 d = deltas[v];
+                const double len_sq = (static_cast<double>(d.x) * static_cast<double>(d.x)) +
+                                      (static_cast<double>(d.y) * static_cast<double>(d.y)) +
+                                      (static_cast<double>(d.z) * static_cast<double>(d.z));
                 if (len_sq > 1e-14) {
+                    if (is_blink_l || is_blink_r) {
+                        const Vec3 ec = is_blink_l ? eye_l_center : eye_r_center;
+                        const double px = static_cast<double>(sculpt.positions[v].x + d.x) -
+                                          static_cast<double>(ec.x);
+                        const double py = static_cast<double>(sculpt.positions[v].y + d.y) -
+                                          static_cast<double>(ec.y);
+                        const double pz = static_cast<double>(sculpt.positions[v].z + d.z) -
+                                          static_cast<double>(ec.z);
+                        const double dist = std::sqrt((px * px) + (py * py) + (pz * pz));
+                        if (dist > 1e-6 && dist < max_eye_r) {
+                            const double push = max_eye_r / dist;
+                            d.x = static_cast<real_t>((px * push) + static_cast<double>(ec.x) -
+                                                      static_cast<double>(sculpt.positions[v].x));
+                            d.y = static_cast<real_t>((py * push) + static_cast<double>(ec.y) -
+                                                      static_cast<double>(sculpt.positions[v].y));
+                            d.z = static_cast<real_t>((pz * push) + static_cast<double>(ec.z) -
+                                                      static_cast<double>(sculpt.positions[v].z));
+                        }
+                    }
                     mode.vertices.push_back(static_cast<std::uint32_t>(v));
-                    mode.offsets.push_back(deltas[v]);
+                    mode.offsets.push_back(d);
                 }
             }
         }

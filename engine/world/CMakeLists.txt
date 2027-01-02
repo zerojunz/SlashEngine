@@ -18,6 +18,7 @@ add_library(slash_world
     src/flesh_solver.cpp
     src/damage.cpp
     src/face.cpp
+    src/painted_eye.cpp
     src/painted_skin.cpp
     src/shapes.cpp
     src/legend.cpp
@@ -47,7 +48,7 @@ target_link_libraries(slash_world PUBLIC slash::core slash::render EnTT::EnTT PR
 target_compile_definitions(slash_world PUBLIC ENTT_NOEXCEPTION)
 set_source_files_properties(src/camera2d.cpp src/canvas_layer.cpp src/path.cpp src/tree2d.cpp
     src/tree3d.cpp src/wind.cpp src/physics_field.cpp src/cloth2d.cpp src/hair.cpp src/character.cpp src/creature.cpp
-    src/vehicle.cpp src/flesh.cpp src/flesh2d.cpp src/flesh_solver.cpp src/face.cpp src/painted_skin.cpp src/shapes.cpp src/skeleton2d.cpp
+    src/vehicle.cpp src/flesh.cpp src/flesh2d.cpp src/flesh_solver.cpp src/face.cpp src/painted_eye.cpp src/painted_skin.cpp src/shapes.cpp src/skeleton2d.cpp
     src/damage.cpp src/vfx.cpp src/particle_sim.cpp src/fluid.cpp src/grains.cpp src/water.cpp
     PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>")

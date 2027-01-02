@@ -968,6 +968,18 @@ struct SkinLook {
 
 inline constexpr Vec3 kBurleyRatio{1.0F, 0.389F, 0.194F};
 
+struct EyeLook {
+    float ior = 1.376F;
+    float iris_radius_mm = 6.0F;
+    float iris_depth_mm = 2.5F;
+    float pupil = 0.35F;
+    float limbus_mm = 0.5F;
+    float radius_mm = 12.0F;
+    bool iris_surface = false;
+
+    bool operator==(const EyeLook&) const = default;
+};
+
 struct Material3D {
     std::array<float, 4> albedo{1.0F, 1.0F, 1.0F, 1.0F};
     // Each texture may be left out. NOLINTBEGIN(readability-redundant-member-init)
@@ -1018,6 +1030,7 @@ struct Material3D {
     std::array<MaterialTexture, kSpatialShaderTextures> shader_textures{};
     SurfaceLook look = SurfaceLook::Standard;
     SkinLook skin{}; // NOLINT(readability-redundant-member-init): may be left out
+    EyeLook eye{};   // NOLINT(readability-redundant-member-init): may be left out
 
     bool operator==(const Material3D&) const = default;
 };

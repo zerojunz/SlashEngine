@@ -2,10 +2,10 @@ stand_in: true
 package: ict-facekit-light da5f95a607f5e6b37755b38d3385d7f2853732e5 (MIT) installed=false
 package: momentum-human-rig v1.2.2 (Apache-2.0) installed=false
 base: stand-in (stand_in=true)
-surfaces (11): skin, eye_left, eye_right, teeth_upper, teeth_lower, gums, tongue, mouth, tear_film, eye_occlusion, lash_strip
+surfaces (13): skin, eye_left, eye_right, teeth_upper, teeth_lower, gums, tongue, mouth, tear_film, eye_occlusion, lash_strip, iris_left, iris_right
 modes: 8 identity, 56 expressions
 landmarks: 76
-cached: vertices=9535 modes=64 base.glb=1060316 base.shapes.json=27666
+cached: vertices=17076 modes=64 base.glb=1516520 base.shapes.json=42857
 inspect: {"drags":[{"landmark":"nose_base_2","remaining_mm":0.0005879335707163447,"target_mm":[0.0,0.0,2.0]}],"head":"standard","identity":{"mode_00":0.666347076562016,"mode_01":-0.24987492090485466,"mode_02":0.004979155544283902,"mode_03":0.004979155544283902,"mode_04":0.00036433228650038985,"mode_05":0.0003643328261752001},"measures":{"canthal_tilt_l":{"range":[9.519058468435356,12.074355781222762],"safe_range":[10.304507484509664,11.288906765148454],"unit":"deg","value":13.611232567626322},"canthal_tilt_r":{"range":[9.376789592453626,12.216624657204491],"safe_range":[10.348519654206527,11.24489459545159],"unit":"deg","value":13.839405282134353},"inner_corner_height_l":{"range":[-0.7926130256144903,0.7926130256144903],"safe_range":[-0.06968744283433065,0.06968744283433065],"unit":"mm","value":-1.096104271709919},"inner_corner_height_r":{"range":[-0.835039189634202,0.835039189634202],"safe_range":[-0.07099667914797628,0.07099667914797628],"unit":"mm","value":-1.2037679553031921},"nose_bridge_height":{"range":[-2.237490533753683,2.237490533753683],"safe_range":[-1.278834273114192,1.278834273114192],"unit":"mm","value":2.1845921874046326}},"out_of_space_mm":0.0,"warnings":[{"message":"canthal_tilt_l is 7.04 sigma from the mean (range +/-3 sigma)","pointer":"/regions/canthal_tilt_l","sigmas":7.044190086970731},{"message":"canthal_tilt_r is 6.34 sigma from the mean (range +/-3 sigma)","pointer":"/regions/canthal_tilt_r","sigmas":6.338396276397522}]}
 warning: /regions/chin_projection chin_projection is 5.00 sigma from the mean (range +/-3 sigma)
 character: placed=hero check_errors=0 head=0.200x0.215x0.242 neck=0.020
@@ -21,3 +21,4 @@ painted_skin melanin=0.5 age=25: albedo=12dca336a13b normal=2bfc8dd18b1f roughne
 painted_skin melanin=0.5 age=70: albedo=2e68a0a496d8 normal=3ed0486ee04f roughness=d7f450a556e5 cavity=dffcba9ba688 scatter=b789e3f7f3f0 nose_pore_mm=0.452
 painted_skin melanin=0.9 age=25: albedo=254b89096246 normal=2bfc8dd18b1f roughness=d7f450a556e5 cavity=92809a5adb6a scatter=b789e3f7f3f0 nose_pore_mm=0.329
 painted_skin melanin=0.9 age=70: albedo=f38ab4133b1c normal=3ed0486ee04f roughness=d7f450a556e5 cavity=dffcba9ba688 scatter=b789e3f7f3f0 nose_pore_mm=0.452
+eye_capture: straight_center=(31.5,31.5) off30_center=(18.6,31.5) pupil_px_0=391 pupil_px_1=1513

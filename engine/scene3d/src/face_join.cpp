@@ -3,6 +3,7 @@
 #include "slash/core/json.hpp"
 #include "slash/core/linear.hpp"
 #include "slash/core/math.hpp"
+#include "slash/scene3d/eye.hpp"
 #include "slash/scene3d/face_sliders.hpp"
 #include "slash/scene3d/surface_tree.hpp"
 #include "slash/world/face.hpp"
@@ -33,9 +34,9 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr std::array<std::string_view, 11> kSurfaceNames = {
-    "skin",   "eye_left", "eye_right", "teeth_upper",   "teeth_lower", "gums",
-    "tongue", "mouth",    "tear_film", "eye_occlusion", "lash_strip",
+constexpr std::array<std::string_view, 13> kSurfaceNames = {
+    "skin",  "eye_left",  "eye_right",     "teeth_upper", "teeth_lower", "gums",       "tongue",
+    "mouth", "tear_film", "eye_occlusion", "lash_strip",  "iris_left",   "iris_right",
 };
 
 constexpr std::array<std::string_view, 4> kExtraExpressions = {
@@ -1276,17 +1277,56 @@ build_ict_part_surface(const IctData& ict, const std::vector<std::size_t>& tri_i
     return out;
 }
 
-Vec3d surface_centroid(const ModelSurface& surf, Vec3d fallback) {
-    if (surf.vertices.empty()) {
-        return fallback;
+std::pair<ModelSurface, ModelSurface>
+build_eye_pair_surfaces(const IctData& ict, const Similarity& ict_sim,
+                        const std::vector<std::size_t>& tris, Vec3d& center_io, double fallback_r,
+                        int shell_mat, int iris_mat, std::uint16_t joint) {
+    double radius_m = fallback_r;
+    if (!tris.empty()) {
+        std::vector<Vec3> pts;
+        pts.reserve(tris.size() * 3U);
+        for (const std::size_t ti : tris) {
+            for (const std::uint32_t v : ict.triangles[ti]) {
+                const Vec3d p = ict_sim.apply(to_d(ict.neutral[v]));
+                pts.push_back(from_d(p));
+            }
+        }
+        const EyeSphereFit fit = fit_eye_sphere(pts);
+        const auto fit_r = static_cast<double>(fit.radius);
+        if (std::isfinite(fit_r) && fit_r >= 0.008 && fit_r <= 0.020) {
+            center_io = to_d(fit.center);
+            radius_m = fit_r;
+        }
     }
-    Vec3d sum{};
-    for (const auto& v : surf.vertices) {
-        sum.x += static_cast<double>(v.position[0]);
-        sum.y += static_cast<double>(v.position[1]);
-        sum.z += static_cast<double>(v.position[2]);
-    }
-    return sum * (1.0 / static_cast<double>(surf.vertices.size()));
+    const double r_mm = radius_m * 1000.0;
+    const double scale = r_mm / 12.0;
+    EyeShape shape;
+    shape.radius_mm = r_mm;
+    shape.cornea_radius_mm = 7.8 * scale;
+    shape.iris_radius_mm = 6.0 * scale;
+    shape.iris_depth_mm = 2.5 * scale;
+    shape.limbus_mm = 0.5 * scale;
+    const EyeParts parts = build_eye(shape);
+    const auto pack_surf = [&](const std::vector<render::Vertex3D>& src_v,
+                               const std::vector<std::uint32_t>& src_i, int mat_idx) {
+        ModelSurface surf;
+        surf.material = mat_idx;
+        surf.vertices = src_v;
+        surf.indices = src_i;
+        surf.weights.reserve(surf.vertices.size());
+        VertexWeights vw{};
+        vw.joints[0] = joint;
+        vw.weights[0] = 1.0F;
+        for (render::Vertex3D& v : surf.vertices) {
+            v.position[0] += static_cast<float>(center_io.x);
+            v.position[1] += static_cast<float>(center_io.y);
+            v.position[2] += static_cast<float>(center_io.z);
+            surf.weights.push_back(vw);
+        }
+        return surf;
+    };
+    return {pack_surf(parts.shell, parts.shell_indices, shell_mat),
+            pack_surf(parts.iris, parts.iris_indices, iris_mat)};
 }
 
 void bake_mouth_interior_ao(ModelMesh& mesh) {
@@ -1335,8 +1375,8 @@ void bake_mouth_interior_ao(ModelMesh& mesh) {
                     ++escaped;
                 }
             }
-            const double ao =
-                std::clamp(static_cast<double>(escaped) / static_cast<double>(kRays), 0.0, 1.0);
+            const double raw_ao = static_cast<double>(escaped) / static_cast<double>(kRays);
+            const double ao = std::isfinite(raw_ao) ? std::clamp(raw_ao, 0.0, 1.0) : 0.0;
             const auto c = static_cast<std::uint8_t>(std::llround(ao * 255.0));
             surf.vertices[vi].rgba = {c, c, c, 255};
         }
@@ -2728,6 +2768,9 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
         } else if (sname == "eye_left" || sname == "eye_right") {
             mat.standard.albedo_color = {0.92F, 0.9F, 0.86F, 1.0F};
             mat.standard.roughness = 0.15F;
+        } else if (sname == "iris_left" || sname == "iris_right") {
+            mat.standard.albedo_color = {0.3F, 0.22F, 0.12F, 1.0F};
+            mat.standard.roughness = 0.18F;
         } else if (sname == "teeth_upper" || sname == "teeth_lower") {
             mat.standard.albedo_color = {0.92F, 0.9F, 0.84F, 1.0F};
             mat.standard.roughness = 0.25F;
@@ -2875,7 +2918,7 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
         }
     }
 
-    std::array<std::vector<std::uint32_t>, 11> surf_to_ict;
+    std::array<std::vector<std::uint32_t>, 13> surf_to_ict;
 
     const auto lm_pos_joined = [&](std::size_t k, Vec3d fallback) -> Vec3d {
         const std::uint32_t raw = ict.multipie[k];
@@ -2901,27 +2944,14 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
                             head_center.z + (head_height * 0.30)})) *
         0.5;
 
-    if (!part_tris[static_cast<std::size_t>(IctPartKind::EyeLeft)].empty()) {
-        auto built = build_ict_part_surface(
-            ict, part_tris[static_cast<std::size_t>(IctPartKind::EyeLeft)], ict_sim, 1,
-            [](std::uint32_t, Vec3d) { return std::uint16_t{3}; });
-        eye_l = surface_centroid(built.surface, eye_l);
-        surf_to_ict[1] = std::move(built.ict_vertices);
-        mesh.surfaces.push_back(std::move(built.surface));
-    } else {
-        mesh.surfaces.push_back(make_ellipsoid_part(eye_l, {er, er, er}, 1, 6, 8, 3));
-    }
-
-    if (!part_tris[static_cast<std::size_t>(IctPartKind::EyeRight)].empty()) {
-        auto built = build_ict_part_surface(
-            ict, part_tris[static_cast<std::size_t>(IctPartKind::EyeRight)], ict_sim, 2,
-            [](std::uint32_t, Vec3d) { return std::uint16_t{4}; });
-        eye_r = surface_centroid(built.surface, eye_r);
-        surf_to_ict[2] = std::move(built.ict_vertices);
-        mesh.surfaces.push_back(std::move(built.surface));
-    } else {
-        mesh.surfaces.push_back(make_ellipsoid_part(eye_r, {er, er, er}, 2, 6, 8, 4));
-    }
+    auto [eye_l_shell, eye_l_iris] = build_eye_pair_surfaces(
+        ict, ict_sim, part_tris[static_cast<std::size_t>(IctPartKind::EyeLeft)], eye_l, er, 1, 11,
+        3);
+    auto [eye_r_shell, eye_r_iris] = build_eye_pair_surfaces(
+        ict, ict_sim, part_tris[static_cast<std::size_t>(IctPartKind::EyeRight)], eye_r, er, 2, 12,
+        4);
+    mesh.surfaces.push_back(std::move(eye_l_shell));
+    mesh.surfaces.push_back(std::move(eye_r_shell));
 
     if (!part_tris[static_cast<std::size_t>(IctPartKind::Teeth)].empty()) {
         const auto& all_teeth = part_tris[static_cast<std::size_t>(IctPartKind::Teeth)];
@@ -3166,6 +3196,9 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
                                            {er * 0.8, er * 0.08, er * 0.12}, 10, 3, 4, 1));
         mesh.surfaces.push_back(std::move(lash));
     }
+
+    mesh.surfaces.push_back(std::move(eye_l_iris));
+    mesh.surfaces.push_back(std::move(eye_r_iris));
 
     bake_mouth_interior_ao(mesh);
 
@@ -3532,7 +3565,7 @@ Result<FaceBase> build_face_base(const IctData& ict, const MhrData& mhr, jobs::P
         base.regions.push_back(classify_landmark_region(joined_pts_d[jv], anchors));
     }
     for (std::size_t s = 1; s < base.rest.meshes[0].surfaces.size(); ++s) {
-        const FaceRegion r = (s == 1 || s == 2 || s == 8 || s == 9 || s == 10)
+        const FaceRegion r = (s == 1 || s == 2 || s == 8 || s == 9 || s == 10 || s == 11 || s == 12)
                                  ? FaceRegion::Eyes
                                  : FaceRegion::Interior;
         base.regions.insert(base.regions.end(), base.rest.meshes[0].surfaces[s].vertices.size(), r);

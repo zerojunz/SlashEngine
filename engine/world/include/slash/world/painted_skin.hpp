@@ -70,4 +70,7 @@ mark_standard_landmark(std::string_view procedural_landmark);
 paint_skin(const SkinCanvas& canvas, const CharacterFace& face, jobs::Pool* pool = nullptr,
            std::span<const std::pair<std::uint8_t, SkinRegionTargets>> targets = {});
 
+[[nodiscard]] render::Image paint_eye(const CharacterFace& face, int size, std::uint32_t seed = 0,
+                                      jobs::Pool* pool = nullptr);
+
 }
