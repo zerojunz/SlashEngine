@@ -887,3 +887,64 @@ TEST_CASE(
         CHECK(max_collar_stitch_gap(model.value(), turned_globals) < 0.0001);
     }
 }
+
+TEST_CASE("standard head skin material enables skin look, transmittance, and lower lip roughness") {
+    const auto base = scene3d::stand_in_base();
+    world::CharacterFace face;
+    face.head = "standard";
+    const auto built = scene3d::build_standard_head(*base, face, {});
+    REQUIRE_MESSAGE(built.ok(), built.error().message);
+    const scene3d::Model& model = built.value().model;
+    REQUIRE(!model.meshes.empty());
+    REQUIRE(!model.meshes[0].surfaces.empty());
+    const scene3d::ModelSurface& skin = model.meshes[0].surfaces[0];
+    REQUIRE(skin.material >= 0);
+    REQUIRE(static_cast<std::size_t>(skin.material) < model.materials.size());
+    const scene3d::ModelMaterial& mat = model.materials[static_cast<std::size_t>(skin.material)];
+    CHECK(mat.standard.look == "skin");
+    CHECK(mat.standard.subsurface_enabled);
+    CHECK(mat.standard.subsurface_transmittance_enabled);
+    CHECK(mat.standard.skin_roughness_2 == doctest::Approx(0.62F));
+    REQUIRE(mat.roughness_image >= 0);
+    REQUIRE(static_cast<std::size_t>(mat.roughness_image) < model.images.size());
+    const slash::render::Image& rimg =
+        model.images[static_cast<std::size_t>(mat.roughness_image)].image;
+    REQUIRE(rimg.width > 0U);
+    REQUIRE(rimg.height > 0U);
+
+    double lip_sum = 0.0;
+    std::size_t lip_count = 0;
+    double cheek_sum = 0.0;
+    std::size_t cheek_count = 0;
+    for (std::size_t i = 0; i < skin.vertices.size() && i < base->regions.size(); ++i) {
+        const auto r = base->regions[i];
+        if (r != scene3d::FaceRegion::Mouth && r != scene3d::FaceRegion::Cheeks) {
+            continue;
+        }
+        const auto& uv = skin.vertices[i].uv;
+        const auto px = static_cast<std::uint32_t>(
+            std::clamp(static_cast<int>(std::floor(uv[0] * static_cast<float>(rimg.width))), 0,
+                       static_cast<int>(rimg.width - 1U)));
+        const auto py = static_cast<std::uint32_t>(
+            std::clamp(static_cast<int>(std::floor(uv[1] * static_cast<float>(rimg.height))), 0,
+                       static_cast<int>(rimg.height - 1U)));
+        const std::size_t off = ((static_cast<std::size_t>(py) * rimg.width) + px) * 4U;
+        const double val = static_cast<double>(rimg.pixels[off + 1U]) / 255.0;
+        if (r == scene3d::FaceRegion::Mouth) {
+            lip_sum += val;
+            ++lip_count;
+        } else {
+            cheek_sum += val;
+            ++cheek_count;
+        }
+    }
+    REQUIRE(lip_count > 0U);
+    REQUIRE(cheek_count > 0U);
+    const double lip_mean = lip_sum / static_cast<double>(lip_count);
+    const double cheek_mean = cheek_sum / static_cast<double>(cheek_count);
+    CAPTURE(lip_mean);
+    CAPTURE(cheek_mean);
+    CHECK(std::abs(lip_mean - 0.28) < 0.01);
+    CHECK(std::abs(cheek_mean - 0.42) < 0.01);
+    CHECK(lip_mean < cheek_mean);
+}

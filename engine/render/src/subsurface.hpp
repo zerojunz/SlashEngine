@@ -19,6 +19,12 @@ using Float4 = std::array<float, 4>;
 
 [[nodiscard]] std::uint32_t subsurface_samples(SubsurfaceQuality quality);
 
+[[nodiscard]] double burley_profile(double r, double d);
+
+[[nodiscard]] double burley_cdf(double r, double d);
+
+[[nodiscard]] std::array<float, 16> burley_radii(int samples);
+
 struct SubsurfaceUniforms {
     std::array<std::uint32_t, 4> size{};
     Float4 params{};

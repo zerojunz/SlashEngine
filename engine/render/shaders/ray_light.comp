@@ -38,6 +38,9 @@ struct Draw {
     uvec4 buffers;
     uvec4 textures;
     uvec4 more;
+    vec4 look;
+    vec4 look_detail;
+    uvec4 skin_textures;
 };
 layout(set = 0, binding = 5, std430) readonly buffer Draws {
     Draw draws[];
@@ -104,6 +107,11 @@ const uint kSideCheck = 32u;
 const uint kHasAlpha = 64u;
 const uint kAlbedoTextureSrgb = 2048u;
 const uint kEmissionTextureSrgb = 4096u;
+const uint kScatterTexture = 65536u;
+const uint kCavityTexture = 131072u;
+const uint kDetailNormal = 262144u;
+const float kBurleyRMaxFactor = 19.860224;
+const vec3 kBurleyRatio = vec3(1.0, 0.389, 0.194);
 
 uint mix_bits(uint x) {
     x ^= x >> 16u;
@@ -295,8 +303,10 @@ float schlick_fresnel(float u) {
     return m2 * m2 * m;
 }
 
-vec3 light_compute(vec3 n, vec3 l, vec3 v, vec3 light_color, float attenuation, vec3 f0,
-                   float roughness, float metallic, float specular_amount, vec3 base) {
+vec3 light_compute_ex(vec3 n, vec3 l, vec3 v, vec3 light_color, float attenuation, vec3 f0,
+                      float roughness, float metallic, float specular_amount, vec3 base,
+                      bool skin_look, float skin_roughness_2, float skin_lobe_mix,
+                      float cavity_factor, bool specular_only) {
     float n_dot_l = min(dot(n, l), 1.0);
     float c_n_dot_l = max(n_dot_l, 0.0);
     float c_n_dot_v = max(dot(n, v), 1e-4);
@@ -305,13 +315,36 @@ vec3 light_compute(vec3 n, vec3 l, vec3 v, vec3 light_color, float attenuation, 
     float c_l_dot_h = clamp(dot(l, h), 0.0, 1.0);
     vec3 diffuse = vec3(0.0);
     vec3 specular = vec3(0.0);
-    if (metallic < 1.0) {
+    if (!specular_only && metallic < 1.0) {
         float fd90_minus_1 = (2.0 * c_l_dot_h * c_l_dot_h * roughness) - 0.5;
         float fd_v = 1.0 + (fd90_minus_1 * schlick_fresnel(c_n_dot_v));
         float fd_l = 1.0 + (fd90_minus_1 * schlick_fresnel(c_n_dot_l));
         diffuse = light_color * ((1.0 / kPi) * fd_v * fd_l * c_n_dot_l * attenuation);
     }
-    if (roughness > 0.0) {
+    if (skin_look) {
+        float f90 = clamp(50.0 * f0.y, 0.0, 1.0);
+        vec3 f = f0 + ((f90 - f0) * schlick_fresnel(c_l_dot_h));
+        float lobe1 = 0.0;
+        if (roughness > 0.0) {
+            float alpha1 = roughness * roughness;
+            float a1 = c_n_dot_h * alpha1;
+            float k1 = alpha1 / (1.0 - (c_n_dot_h * c_n_dot_h) + (a1 * a1));
+            float d1 = k1 * k1 * (1.0 / kPi);
+            float g1 = 0.5 / mix(2.0 * c_n_dot_l * c_n_dot_v, c_n_dot_l + c_n_dot_v, alpha1);
+            lobe1 = d1 * g1;
+        }
+        float lobe2 = 0.0;
+        if (skin_roughness_2 > 0.0) {
+            float alpha2 = skin_roughness_2 * skin_roughness_2;
+            float a2 = c_n_dot_h * alpha2;
+            float k2 = alpha2 / (1.0 - (c_n_dot_h * c_n_dot_h) + (a2 * a2));
+            float d2 = k2 * k2 * (1.0 / kPi);
+            float g2 = 0.5 / mix(2.0 * c_n_dot_l * c_n_dot_v, c_n_dot_l + c_n_dot_v, alpha2);
+            lobe2 = d2 * g2;
+        }
+        float dg = mix(lobe1, lobe2, skin_lobe_mix) * cavity_factor;
+        specular = f * (c_n_dot_l * dg) * light_color * (attenuation * specular_amount);
+    } else if (roughness > 0.0) {
         float alpha = roughness * roughness;
         float a = c_n_dot_h * alpha;
         float k = alpha / (1.0 - (c_n_dot_h * c_n_dot_h) + (a * a));
@@ -321,11 +354,22 @@ vec3 light_compute(vec3 n, vec3 l, vec3 v, vec3 light_color, float attenuation, 
         vec3 f = f0 + ((f90 - f0) * schlick_fresnel(c_l_dot_h));
         specular = f * (c_n_dot_l * d * g) * light_color * (attenuation * specular_amount);
     }
+    if (specular_only) {
+        return specular;
+    }
     return (diffuse * base * (1.0 - metallic)) + specular;
 }
 
+vec3 light_compute(vec3 n, vec3 l, vec3 v, vec3 light_color, float attenuation, vec3 f0,
+                   float roughness, float metallic, float specular_amount, vec3 base) {
+    return light_compute_ex(n, l, v, light_color, attenuation, f0, roughness, metallic,
+                            specular_amount, base, false, 0.25, 0.85, 1.0, false);
+}
+
 vec3 direct_light(uint layers, vec3 point, vec3 face, vec3 n, vec3 v, vec3 f0, float roughness,
-                  float metallic, vec3 base, inout uint counter) {
+                  float metallic, vec3 base, bool skin_look, float skin_roughness_2,
+                  float skin_lobe_mix, float cavity_factor, bool specular_only,
+                  inout uint counter) {
     vec3 sum = vec3(0.0);
     for (uint k = 0u; k < size.w; ++k) {
         Light light = lights[k];
@@ -375,19 +419,130 @@ vec3 direct_light(uint layers, vec3 point, vec3 face, vec3 n, vec3 v, vec3 f0, f
         if (visible <= 0.0) {
             continue;
         }
-        sum += light_compute(n, toward, v, light.color.rgb, attenuation * visible, f0, roughness,
-                             metallic, light.color.w, base);
+        sum += light_compute_ex(n, toward, v, light.color.rgb, attenuation * visible, f0, roughness,
+                                metallic, light.color.w, base, skin_look, skin_roughness_2,
+                                skin_lobe_mix, cavity_factor, specular_only);
     }
     return sum;
+}
+
+vec3 direct_diffuse_light(uint layers, vec3 point, vec3 face, vec3 n, inout uint counter) {
+    vec3 sum = vec3(0.0);
+    for (uint k = 0u; k < size.w; ++k) {
+        Light light = lights[k];
+        if ((light.masks.x & layers) == 0u) {
+            continue;
+        }
+        vec3 toward;
+        float distance;
+        float attenuation = 1.0;
+        if (light.direction.w == 0.0) {
+            toward = normalize(light.direction.xyz);
+            distance = kFar;
+        } else {
+            vec3 to_light = light.position.xyz - point;
+            distance = length(to_light);
+            if (!(distance > 0.0)) {
+                continue;
+            }
+            toward = to_light / distance;
+            float nd = distance * light.position.w;
+            nd *= nd;
+            nd *= nd;
+            nd = max(1.0 - nd, 0.0);
+            nd *= nd;
+            attenuation = nd * power(max(distance, 0.0001), -light.params.x);
+            if (light.direction.w == 2.0) {
+                float cone = light.params.y;
+                float scos = max(dot(-toward, light.direction.xyz), cone);
+                float rim = max(0.0001, (1.0 - scos) / (1.0 - cone));
+                attenuation *= 1.0 - power(rim, light.params.z);
+            }
+            if (!(attenuation > 0.0)) {
+                continue;
+            }
+            distance *= 1.0 - 1e-4;
+        }
+        float n_dot_l = dot(n, toward);
+        if (n_dot_l <= 0.0) {
+            continue;
+        }
+        float visible = 1.0;
+        if (light.masks.z != 0u && light.shadow.x > 0.0) {
+            ++counter;
+            if (blocked(offset(point, face, toward), toward, distance, light.masks.y)) {
+                visible = 1.0 - light.shadow.x;
+            }
+        }
+        if (visible <= 0.0) {
+            continue;
+        }
+        sum += light.color.rgb * ((attenuation * visible * n_dot_l) / kPi);
+    }
+    return sum;
+}
+
+float burley_profile_f(float r, float d) {
+    if (!(d > 0.0)) {
+        return 0.0;
+    }
+    float rs = max(r, 1e-6);
+    return (exp(-rs / d) + exp(-rs / (3.0 * d))) / (8.0 * kPi * d * rs);
+}
+
+vec3 shade_normal(Draw draw, Pixel pixel, bool front, bool skin_look, float view_distance) {
+    uint flags = draw.options.x;
+    vec3 normal = pixel.normal;
+    if ((flags & kSideCheck) != 0u && !front) {
+        normal = -normal;
+    }
+    float detail_scale = 0.0;
+    if (skin_look && (flags & kDetailNormal) != 0u && draw.look_detail.x > 0.0) {
+        float fade_d = max(draw.look_detail.z, 1e-4);
+        float fade = 1.0 - clamp((view_distance - fade_d) / fade_d, 0.0, 1.0);
+        detail_scale = draw.look_detail.x * fade;
+    }
+    if (detail_scale > 0.0) {
+        vec3 base_ts = vec3(0.0, 0.0, 1.0);
+        if ((flags & kNormalMap) != 0u) {
+            vec3 mapped = texel(draw.more.x, pixel.uv).rgb;
+            mapped.xy = (mapped.xy * 2.0) - 1.0;
+            mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
+            base_ts = normalize(mix(base_ts, mapped, draw.surface.w));
+        }
+        vec3 dn = texel(draw.skin_textures.z, pixel.uv * draw.look_detail.y).rgb;
+        dn.xy = (dn.xy * 2.0) - 1.0;
+        dn.z = sqrt(max(0.0, 1.0 - dot(dn.xy, dn.xy)));
+        vec3 detail_ts = normalize(vec3(dn.xy * detail_scale, max(dn.z, 1e-4)));
+        vec3 t_rnm = vec3(base_ts.xy, base_ts.z + 1.0);
+        vec3 u_rnm = vec3(-detail_ts.xy, detail_ts.z);
+        vec3 rnm = normalize((t_rnm * dot(t_rnm, u_rnm)) - (u_rnm * t_rnm.z));
+        vec3 geom_n = normalize(normal);
+        return normalize((pixel.tangent * rnm.x) + (pixel.binormal * rnm.y) + (geom_n * rnm.z));
+    }
+    if ((flags & kNormalMap) != 0u) {
+        vec3 mapped = texel(draw.more.x, pixel.uv).rgb;
+        mapped.xy = (mapped.xy * 2.0) - 1.0;
+        mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
+        vec3 bent = (pixel.tangent * mapped.x) + (pixel.binormal * mapped.y) + (normal * mapped.z);
+        return normalize(mix(normal, bent, draw.surface.w));
+    }
+    return normalize(normal);
 }
 
 struct Met {
     bool hit;
     bool unshaded;
+    bool skin_look;
+    uint draw_index;
     vec3 base;
     vec3 normal;
     float metallic;
     float roughness;
+    float skin_roughness_2;
+    float skin_lobe_mix;
+    float cavity_factor;
+    float scatter_distance_m;
     vec3 emitted;
     vec3 point;
     vec3 face;
@@ -395,14 +550,21 @@ struct Met {
     vec3 f0;
     vec3 direct;
 };
-Met meet(vec3 origin, vec3 direction, float limit, uint seed, inout uint counter) {
+Met meet(vec3 origin, vec3 direction, float limit, uint seed, bool separate_sss,
+         inout uint counter) {
     Met met;
     met.hit = false;
     met.unshaded = false;
+    met.skin_look = false;
+    met.draw_index = 0u;
     met.base = vec3(0.0);
     met.normal = vec3(0.0);
     met.metallic = 0.0;
     met.roughness = 0.0;
+    met.skin_roughness_2 = 0.25;
+    met.skin_lobe_mix = 0.85;
+    met.cavity_factor = 1.0;
+    met.scatter_distance_m = 0.0;
     met.emitted = vec3(0.0);
     met.point = vec3(0.0);
     met.face = vec3(0.0);
@@ -422,6 +584,7 @@ Met meet(vec3 origin, vec3 direction, float limit, uint seed, inout uint counter
     }
     met.hit = true;
     uint index = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(query, true));
+    met.draw_index = index;
     Draw draw = draws[index];
     Pixel pixel = pixel_at(draw, uint(rayQueryGetIntersectionPrimitiveIndexEXT(query, true)),
                            rayQueryGetIntersectionBarycentricsEXT(query, true),
@@ -447,19 +610,21 @@ Met meet(vec3 origin, vec3 direction, float limit, uint seed, inout uint counter
         draw.surface.x * dot(texel(draw.textures.y, pixel.uv), draw.metallic_channel);
     met.roughness =
         draw.surface.y * dot(texel(draw.textures.z, pixel.uv), draw.roughness_channel);
-    vec3 normal = pixel.normal;
-    if ((flags & kSideCheck) != 0u && !front) {
-        normal = -normal;
+    bool is_skin = draw.look.x > 0.5 && draw.look.x < 1.5;
+    met.skin_look = is_skin;
+    met.skin_roughness_2 = draw.look.y;
+    met.skin_lobe_mix = draw.look.z;
+    if (is_skin) {
+        float cavity = (flags & kCavityTexture) != 0u ? texel(draw.skin_textures.y, pixel.uv).r : 1.0;
+        met.cavity_factor = 1.0 - (draw.look.w * (1.0 - cavity));
+        float scatter_scale =
+            (flags & kScatterTexture) != 0u ? texel(draw.skin_textures.x, pixel.uv).r : 1.0;
+        if (draw.skin_textures.w != 0u && draw.look_detail.w > 0.0) {
+            met.scatter_distance_m = draw.look_detail.w * scatter_scale;
+        }
     }
-    if ((flags & kNormalMap) != 0u) {
-        vec3 mapped = texel(draw.more.x, pixel.uv).rgb;
-        mapped.xy = (mapped.xy * 2.0) - 1.0;
-        mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
-        vec3 bent = (pixel.tangent * mapped.x) + (pixel.binormal * mapped.y) + (normal * mapped.z);
-        normal = normalize(mix(normal, bent, draw.surface.w));
-    } else {
-        normal = normalize(normal);
-    }
+    float view_distance = length(pixel.world - origin);
+    vec3 normal = shade_normal(draw, pixel, front, is_skin, view_distance);
     vec3 emitted;
     if ((flags & kEmissionTextureSrgb) != 0u) {
         emitted = srgb_to_linear(draw.emission.rgb);
@@ -486,16 +651,19 @@ Met meet(vec3 origin, vec3 direction, float limit, uint seed, inout uint counter
     met.normal = normal;
     met.point = pixel.world;
     float specular = draw.surface.z;
-    float dielectric = 0.16 * specular * specular;
+    float dielectric = is_skin ? 0.028 : (0.16 * specular * specular);
     met.f0 = vec3(dielectric) + ((met.base - vec3(dielectric)) * met.metallic);
+    bool sss_active =
+        separate_sss && is_skin && met.scatter_distance_m > 0.0 && met.metallic < 1.0;
     met.direct = direct_light(draw.options.z, met.point, met.face, normal, met.v, met.f0,
-                              met.roughness, met.metallic, met.base, counter);
+                              met.roughness, met.metallic, met.base, is_skin, met.skin_roughness_2,
+                              met.skin_lobe_mix, met.cavity_factor, sss_active, counter);
     return met;
 }
 
 vec4 reflection(vec3 origin, vec3 direction, uint seed) {
     uint counter = 1u;
-    Met met = meet(origin, direction, kFar, seed, counter);
+    Met met = meet(origin, direction, kFar, seed, false, counter);
     if (!met.hit) {
         return vec4(0.0);
     }
@@ -654,6 +822,177 @@ bool finite(vec3 v) {
     return !any(isnan(v)) && !any(isinf(v));
 }
 
+struct BssrdfExit {
+    bool hit;
+    vec3 point;
+    vec3 normal;
+    vec3 face;
+    vec3 base;
+    vec3 weight;
+    float metallic;
+};
+
+BssrdfExit sample_skin_bssrdf(uint target_draw, float scatter_distance_m, vec3 p_in, vec3 n_frame,
+                              vec3 ray_origin, uint seed, inout uint counter) {
+    BssrdfExit exit_out;
+    exit_out.hit = false;
+    exit_out.point = vec3(0.0);
+    exit_out.normal = vec3(0.0);
+    exit_out.face = vec3(0.0);
+    exit_out.base = vec3(0.0);
+    exit_out.weight = vec3(0.0);
+    exit_out.metallic = 0.0;
+
+    vec3 d_rgb = scatter_distance_m * kBurleyRatio;
+    float u_ch = next_random(seed, counter);
+    float d_ch = u_ch < (1.0 / 3.0) ? d_rgb.x : (u_ch < (2.0 / 3.0) ? d_rgb.y : d_rgb.z);
+    float u_mix = next_random(seed, counter);
+    float u_r = max(next_random(seed, counter), 1e-7);
+    float u_phi = next_random(seed, counter);
+    float u_axis = next_random(seed, counter);
+    uint probe_seed = mix_bits(seed ^ mix_bits(counter));
+    ++counter;
+    if (!(d_ch > 0.0)) {
+        return exit_out;
+    }
+    float r_max = kBurleyRMaxFactor * d_ch;
+    float r = u_mix < 0.25 ? (-d_ch * log(u_r)) : (-3.0 * d_ch * log(u_r));
+    if (!(r < r_max)) {
+        return exit_out;
+    }
+    float half_len = sqrt(max(0.0, (r_max * r_max) - (r * r)));
+    if (!(half_len > 1e-6)) {
+        return exit_out;
+    }
+    vec3 t;
+    vec3 b;
+    basis(n_frame, t, b);
+    vec3 axis;
+    vec3 u_vec;
+    vec3 v_vec;
+    if (u_axis < 0.5) {
+        axis = n_frame;
+        u_vec = t;
+        v_vec = b;
+    } else if (u_axis < 0.75) {
+        axis = t;
+        u_vec = b;
+        v_vec = n_frame;
+    } else {
+        axis = b;
+        u_vec = n_frame;
+        v_vec = t;
+    }
+    float phi = 2.0 * kPi * u_phi;
+    vec3 p_disc = p_in + (u_vec * (r * cos(phi))) + (v_vec * (r * sin(phi)));
+    vec3 probe_origin = p_disc + (axis * half_len);
+    vec3 probe_dir = -axis;
+    float probe_len = 2.0 * half_len;
+
+    Draw draw = draws[target_draw];
+    uint flags = draw.options.x;
+    bool alpha_tested = (flags & (kAlphaScissor | kHasAlpha)) != 0u;
+    uint hit_count = 0u;
+    uint chosen_prim = 0u;
+    vec2 chosen_bary = vec2(0.0);
+    mat4x3 chosen_xform = mat4x3(1.0);
+    rayQueryEXT probe;
+    rayQueryInitializeEXT(probe, scene, gl_RayFlagsNoOpaqueEXT, kSeeMask, probe_origin, 0.0,
+                          probe_dir, probe_len);
+    while (rayQueryProceedEXT(probe)) {
+        uint cand_idx = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(probe, false));
+        if (cand_idx != target_draw) {
+            continue;
+        }
+        float cand_t = rayQueryGetIntersectionTEXT(probe, false);
+        if (!(cand_t > 0.0 && cand_t < probe_len)) {
+            continue;
+        }
+        uint cand_prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(probe, false));
+        vec2 cand_bary = rayQueryGetIntersectionBarycentricsEXT(probe, false);
+        mat4x3 cand_xform = rayQueryGetIntersectionObjectToWorldEXT(probe, false);
+        if (alpha_tested) {
+            Pixel cand_px = pixel_at(draw, cand_prim, cand_bary, cand_xform);
+            float cand_alpha = albedo_at(draw, cand_px).a;
+            if ((flags & kAlphaScissor) != 0u) {
+                if (cand_alpha < uintBitsToFloat(draw.options.y)) {
+                    continue;
+                }
+            } else if (cand_alpha < 1.0 &&
+                       unit_of(mix_bits(probe_seed ^ mix_bits(cand_prim))) >= cand_alpha) {
+                continue;
+            }
+        }
+        ++hit_count;
+        float u_res = unit_of(mix_bits(probe_seed ^ mix_bits(hit_count)));
+        if (hit_count == 1u || u_res * float(hit_count) < 1.0) {
+            chosen_prim = cand_prim;
+            chosen_bary = cand_bary;
+            chosen_xform = cand_xform;
+        }
+    }
+    if (hit_count == 0u) {
+        return exit_out;
+    }
+    Pixel pixel = pixel_at(draw, chosen_prim, chosen_bary, chosen_xform);
+    vec3 base_out;
+    if ((flags & kAlbedoTextureSrgb) != 0u) {
+        base_out = srgb_to_linear(draw.albedo.rgb) * texel(draw.textures.x, pixel.uv).rgb;
+        if ((flags & kVertexColorAlbedo) != 0u) {
+            base_out *= srgb_to_linear(pixel.color.rgb);
+        }
+    } else {
+        base_out = srgb_to_linear(albedo_at(draw, pixel).rgb);
+    }
+    float exit_view_dist = length(pixel.world - ray_origin);
+    vec3 n_out = shade_normal(draw, pixel, true, true, exit_view_dist);
+    float exit_metallic =
+        draw.surface.x * dot(texel(draw.textures.y, pixel.uv), draw.metallic_channel);
+    vec3 face_out = normalize(-pixel.face);
+    if (dot(face_out, n_out) < 0.0) {
+        face_out = -face_out;
+    }
+    vec3 delta = pixel.world - p_in;
+    float d2 = dot(delta, delta);
+    float d_3d = sqrt(d2);
+    vec3 axes[3] = vec3[3](n_frame, t, b);
+    float probs[3] = float[3](0.5, 0.25, 0.25);
+    float pdf_mis = 0.0;
+    for (int a = 0; a < 3; ++a) {
+        float proj_n = abs(dot(face_out, axes[a]));
+        if (!(proj_n > 0.0)) {
+            continue;
+        }
+        float z_a = dot(delta, axes[a]);
+        float r_a = sqrt(max(0.0, d2 - (z_a * z_a)));
+        float ch_pdf = 0.0;
+        if (d_3d < kBurleyRMaxFactor * d_rgb.x) {
+            ch_pdf += (1.0 / 3.0) * burley_profile_f(r_a, d_rgb.x);
+        }
+        if (d_3d < kBurleyRMaxFactor * d_rgb.y) {
+            ch_pdf += (1.0 / 3.0) * burley_profile_f(r_a, d_rgb.y);
+        }
+        if (d_3d < kBurleyRMaxFactor * d_rgb.z) {
+            ch_pdf += (1.0 / 3.0) * burley_profile_f(r_a, d_rgb.z);
+        }
+        pdf_mis += probs[a] * proj_n * ch_pdf;
+    }
+    if (!(pdf_mis > 1e-20)) {
+        return exit_out;
+    }
+    float hit_scale = float(hit_count) / pdf_mis;
+    exit_out.hit = true;
+    exit_out.point = pixel.world;
+    exit_out.normal = n_out;
+    exit_out.face = face_out;
+    exit_out.base = base_out;
+    exit_out.metallic = exit_metallic;
+    exit_out.weight = vec3(burley_profile_f(d_3d, d_rgb.x), burley_profile_f(d_3d, d_rgb.y),
+                           burley_profile_f(d_3d, d_rgb.z)) *
+                      hit_scale;
+    return exit_out;
+}
+
 vec4 trace_path(float x, float y, uint seed, inout uint counter) {
     vec2 ndc = vec2((x / float(size.x) * 2.0) - 1.0, 1.0 - (y / float(size.y) * 2.0));
     vec4 near_clip = to_world * vec4(ndc, 1.0, 1.0);
@@ -673,7 +1012,7 @@ vec4 trace_path(float x, float y, uint seed, inout uint counter) {
     for (uint bounce = 0u;; ++bounce) {
         uint trace_seed = mix_bits(seed ^ mix_bits(counter));
         ++counter;
-        Met met = meet(origin, direction, limit, trace_seed, counter);
+        Met met = meet(origin, direction, limit, trace_seed, true, counter);
         if (!met.hit) {
             if (bounce == 0u) {
                 return vec4(light, 1.0);
@@ -686,6 +1025,22 @@ vec4 trace_path(float x, float y, uint seed, inout uint counter) {
             break;
         }
         light += throughput * (met.emitted + met.direct);
+        bool is_skin_sss =
+            met.skin_look && met.scatter_distance_m > 0.0 && met.metallic < 1.0;
+        BssrdfExit bssrdf_exit;
+        bssrdf_exit.hit = false;
+        if (is_skin_sss) {
+            bssrdf_exit = sample_skin_bssrdf(met.draw_index, met.scatter_distance_m, met.point,
+                                             met.face, origin, seed, counter);
+            if (bssrdf_exit.hit) {
+                vec3 diff_light = direct_diffuse_light(draws[met.draw_index].options.z,
+                                                       bssrdf_exit.point, bssrdf_exit.face,
+                                                       bssrdf_exit.normal, counter);
+                light +=
+                    throughput * bssrdf_exit.weight * bssrdf_exit.base *
+                    (1.0 - bssrdf_exit.metallic) * diff_light;
+            }
+        }
         if (bounce >= paths.z) {
             break;
         }
@@ -701,44 +1056,129 @@ vec4 trace_path(float x, float y, uint seed, inout uint counter) {
             ((met.f0.x + ((1.0 - met.f0.x) * fresnel)) + (met.f0.y + ((1.0 - met.f0.y) * fresnel)) +
              (met.f0.z + ((1.0 - met.f0.z) * fresnel))) /
             3.0;
+        if (met.skin_look) {
+            specular_weight *= met.cavity_factor;
+        }
         float total = diffuse_weight + specular_weight;
         if (!(total > 0.0)) {
             break;
         }
         float specular_share = specular_weight / total;
-        if (diffuse_weight > 0.0) {
+        if (diffuse_weight > 0.0 && (!met.skin_look || specular_weight > 0.0)) {
             specular_share = clamp(specular_share, 0.1, 0.9);
         }
         float pick = next_random(seed, counter);
         float u1 = next_random(seed, counter);
         float u2 = next_random(seed, counter);
         vec3 bounced;
-        if (pick < specular_share) {
-            vec3 h = sample_visible_normal(n, met.v, alpha, u1, u2);
-            bounced = (h * (2.0 * dot(met.v, h))) - met.v;
+        if (met.skin_look) {
+            float r2 = max(met.skin_roughness_2, kMinBounceRoughness);
+            float a2 = r2 * r2;
+            float lobe_mix = clamp(met.skin_lobe_mix, 0.0, 1.0);
+            if (is_skin_sss) {
+                if (pick < specular_share) {
+                    float alpha_pick = next_random(seed, counter) < lobe_mix ? a2 : alpha;
+                    vec3 h = sample_visible_normal(n, met.v, alpha_pick, u1, u2);
+                    bounced = (h * (2.0 * dot(met.v, h))) - met.v;
+                    float n_dot_l = dot(n, bounced);
+                    if (n_dot_l <= 0.0 || dot(met.face, bounced) <= 0.0) {
+                        break;
+                    }
+                    vec3 h_eval = normalize(met.v + bounced);
+                    float n_dot_h = clamp(dot(n, h_eval), 0.0, 1.0);
+                    float pdf1 = ggx(n_dot_h, alpha) * smith(n_dot_v, alpha) / (4.0 * n_dot_v);
+                    float pdf2 = ggx(n_dot_h, a2) * smith(n_dot_v, a2) / (4.0 * n_dot_v);
+                    float pdf = specular_share * mix(pdf1, pdf2, lobe_mix);
+                    if (!(pdf > 0.0)) {
+                        break;
+                    }
+                    vec3 spec = light_compute_ex(n, bounced, met.v, vec3(1.0), 1.0, met.f0,
+                                                 roughness, met.metallic, 1.0, met.base, true, r2,
+                                                 lobe_mix, met.cavity_factor, true);
+                    throughput *= spec / pdf;
+                    origin = offset(met.point, met.face, bounced);
+                } else {
+                    if (!bssrdf_exit.hit) {
+                        break;
+                    }
+                    vec3 bt;
+                    vec3 bb;
+                    basis(bssrdf_exit.normal, bt, bb);
+                    float br = sqrt(u1);
+                    float bturn = 2.0 * kPi * u2;
+                    bounced = normalize((bt * (br * cos(bturn))) + (bb * (br * sin(bturn))) +
+                                        (bssrdf_exit.normal * sqrt(max(0.0, 1.0 - u1))));
+                    if (dot(bssrdf_exit.face, bounced) <= 0.0) {
+                        break;
+                    }
+                    throughput *=
+                        (bssrdf_exit.weight * bssrdf_exit.base * (1.0 - bssrdf_exit.metallic)) /
+                        (1.0 - specular_share);
+                    origin = offset(bssrdf_exit.point, bssrdf_exit.face, bounced);
+                }
+            } else {
+                if (pick < specular_share) {
+                    float alpha_pick = next_random(seed, counter) < lobe_mix ? a2 : alpha;
+                    vec3 h = sample_visible_normal(n, met.v, alpha_pick, u1, u2);
+                    bounced = (h * (2.0 * dot(met.v, h))) - met.v;
+                } else {
+                    vec3 t;
+                    vec3 b;
+                    basis(n, t, b);
+                    float r = sqrt(u1);
+                    float turn = 2.0 * kPi * u2;
+                    bounced = normalize((t * (r * cos(turn))) + (b * (r * sin(turn))) +
+                                        (n * sqrt(max(0.0, 1.0 - u1))));
+                }
+                float n_dot_l = dot(n, bounced);
+                if (n_dot_l <= 0.0 || dot(met.face, bounced) <= 0.0) {
+                    break;
+                }
+                vec3 h_eval = normalize(met.v + bounced);
+                float n_dot_h = clamp(dot(n, h_eval), 0.0, 1.0);
+                float pdf1 = ggx(n_dot_h, alpha) * smith(n_dot_v, alpha) / (4.0 * n_dot_v);
+                float pdf2 = ggx(n_dot_h, a2) * smith(n_dot_v, a2) / (4.0 * n_dot_v);
+                float specular_pdf = mix(pdf1, pdf2, lobe_mix);
+                float pdf =
+                    (specular_share * specular_pdf) + ((1.0 - specular_share) * n_dot_l / kPi);
+                if (!(pdf > 0.0)) {
+                    break;
+                }
+                vec3 reflected = light_compute_ex(n, bounced, met.v, vec3(1.0), 1.0, met.f0,
+                                                  roughness, met.metallic, 1.0, met.base, true, r2,
+                                                  lobe_mix, met.cavity_factor, false);
+                throughput *= reflected / pdf;
+                origin = offset(met.point, met.face, bounced);
+            }
         } else {
-            vec3 t;
-            vec3 b;
-            basis(n, t, b);
-            float r = sqrt(u1);
-            float turn = 2.0 * kPi * u2;
-            bounced = normalize((t * (r * cos(turn))) + (b * (r * sin(turn))) +
-                                (n * sqrt(max(0.0, 1.0 - u1))));
+            if (pick < specular_share) {
+                vec3 h = sample_visible_normal(n, met.v, alpha, u1, u2);
+                bounced = (h * (2.0 * dot(met.v, h))) - met.v;
+            } else {
+                vec3 t;
+                vec3 b;
+                basis(n, t, b);
+                float r = sqrt(u1);
+                float turn = 2.0 * kPi * u2;
+                bounced = normalize((t * (r * cos(turn))) + (b * (r * sin(turn))) +
+                                    (n * sqrt(max(0.0, 1.0 - u1))));
+            }
+            float n_dot_l = dot(n, bounced);
+            if (n_dot_l <= 0.0 || dot(met.face, bounced) <= 0.0) {
+                break;
+            }
+            vec3 h = normalize(met.v + bounced);
+            float specular_pdf =
+                ggx(clamp(dot(n, h), 0.0, 1.0), alpha) * smith(n_dot_v, alpha) / (4.0 * n_dot_v);
+            float pdf = (specular_share * specular_pdf) + ((1.0 - specular_share) * n_dot_l / kPi);
+            if (!(pdf > 0.0)) {
+                break;
+            }
+            vec3 reflected = light_compute(n, bounced, met.v, vec3(1.0), 1.0, met.f0, roughness,
+                                           met.metallic, 1.0, met.base);
+            throughput *= reflected / pdf;
+            origin = offset(met.point, met.face, bounced);
         }
-        float n_dot_l = dot(n, bounced);
-        if (n_dot_l <= 0.0 || dot(met.face, bounced) <= 0.0) {
-            break;
-        }
-        vec3 h = normalize(met.v + bounced);
-        float specular_pdf =
-            ggx(clamp(dot(n, h), 0.0, 1.0), alpha) * smith(n_dot_v, alpha) / (4.0 * n_dot_v);
-        float pdf = (specular_share * specular_pdf) + ((1.0 - specular_share) * n_dot_l / kPi);
-        if (!(pdf > 0.0)) {
-            break;
-        }
-        vec3 reflected = light_compute(n, bounced, met.v, vec3(1.0), 1.0, met.f0, roughness,
-                                       met.metallic, 1.0, met.base);
-        throughput *= reflected / pdf;
         if (bounce + 1u >= kRouletteBounce) {
             float keep = min(max(throughput.x, max(throughput.y, throughput.z)), 0.95);
             if (!(next_random(seed, counter) < keep)) {
@@ -749,7 +1189,6 @@ vec4 trace_path(float x, float y, uint seed, inout uint counter) {
         if (!finite(throughput)) {
             break;
         }
-        origin = offset(met.point, met.face, bounced);
         direction = bounced;
         limit = kFar;
     }

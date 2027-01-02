@@ -249,6 +249,29 @@ shadow map (`shadow_thickness`, `ShadowAtlas::depth`) by `Light3D::shadow_transm
 change to either goes in both. `tests/test_subsurface.cpp` holds every device to the software
 device; `examples/subsurface-scattering` lights a wax candle and an ear.
 
+The skin look (`Surface3D::look == "skin"`, `Material3D::look == SurfaceLook::Skin`) extends
+`MeshSurfaceUniforms` (`look` and `look_detail`, 848 bytes total, keeping bytes `0..815` identical
+for `Standard`) and binds `scatter_texture`, `cavity_texture` and `detail_normal_texture` to mesh
+texture slots 6, 7 and 8 (bypassing the visibility buffer when `scatter_texture` is used, since
+`VIS_BUFFER` occupies slot 6 with the reflection probe atlas). In `mesh.hlsl` (including the
+`mesh_plain` OpenGL variant) and `src/mesh.cpp`, skin blends the tiled detail normal map into the
+base normal via reoriented normal mapping faded linearly to 0 between `detail_fade_m` and
+`2 * detail_fade_m`, evaluates two
+GGX specular lobes (`roughness` tight and `skin_roughness_2` broad mixed by `skin_lobe_mix`) at
+IOR 1.4 (`f0 = 0.028`) for both direct lights and two-lobe radiance-cube ambient reflections, and
+scales specular by `1 - cavity_strength * (1 - cavity)`. With `subsurface_enabled`, `SUBSURFACE`
+encodes the per-pixel Burley scatter distance in millimetres as `-(2 + d_mm)` in the RGBA16F alpha
+channel, and `subsurface.hlsl` / `src/subsurface.cpp` apply Christensen–Burley normalized
+diffusion (`burley_profile`, `burley_cdf`, 16 bisected quantile radii `burley_radii`, RGB ratio
+`kBurleyRatio = {1.0, 0.389, 0.194}`) while leaving Jimenez materials unchanged. Both path tracers
+(`src/path_trace.cpp` and `shaders/ray_light.comp` passes 3 and 4 via `RayDrawRecord` and
+`RayTextureTable`) evaluate the same two-lobe specular, cavity, detail normal and Christensen–Burley
+3-axis × 3-channel MIS disc probe BSSRDF on the same draw. `render::perceptual_difference`
+(`include/slash/render/perceptual.hpp`, `src/perceptual.cpp`) computes per-region FLIP-inspired
+Oklab HyAB + Gaussian-derivative feature error for comparing real-time frames against path-traced
+references; `tests/test_skin_shading.cpp` and `tests/test_perceptual.cpp` hold every device and
+path tracer to the software reference.
+
 Mesh blending softens the seams where meshes cross, in the clustered renderer
 (`Material3D::mesh_blend`, a `MeshBlendShading` that `scene3d::Renderer::apply_mesh_blend` fills
 from an entity's `MeshBlend3D` and the frame's profiles; project.json's `rendering.mesh_blend`,

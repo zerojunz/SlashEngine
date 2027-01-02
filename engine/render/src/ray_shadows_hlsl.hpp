@@ -7,7 +7,8 @@
 
 namespace slash::render::shaders {
 
-inline constexpr char kRayShadowsHlsl[] = R"hlsl(struct Light
+inline constexpr const char* kRayShadowsHlsl[] = {
+    R"hlsl(struct Light
 {
     float4 place;
     float4 params;
@@ -240,7 +241,7 @@ void comp_main()
                     float3 target = light.place.xyz;
                     float3 to = target - origin;
                     float reach = length(to);
-                    if (!(re)hlsl"
+                    if (!(re)hlsl",
     R"hlsl(ach > 0.0f))
                     {
                         continue;
@@ -291,7 +292,7 @@ void main(SPIRV_Cross_Input stage_input)
     gl_GlobalInvocationID = stage_input.gl_GlobalInvocationID;
     comp_main();
 }
-)hlsl";
+)hlsl"};
 
 inline constexpr int kRayShadowsHlslSlots[][2] = {{1, -1}, {2, 0}, {3, 1}, {5, -1}, {6, -1}, {0, -1}, {4, -1}, {7, -1}};
 

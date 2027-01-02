@@ -2,6 +2,7 @@
 #include "devices.hpp"
 
 #include "slash/core/math.hpp"
+#include "slash/core/sha256.hpp"
 #include "slash/core/text.hpp"
 #include "slash/render/device.hpp"
 #include "slash/render/image.hpp"
@@ -1442,4 +1443,50 @@ TEST_CASE("gated mesh texture fetches match between GPU and software with sRGB i
             }
         }
     }
+}
+
+TEST_CASE("skin look binds texture slots 6-8, sets flags, and preserves standard 816-byte prefix") {
+    using namespace render::detail;
+
+    const MeshSurfaceUniforms standard_u = mesh_surface_uniforms(Material3D{}, 1U);
+    const std::string_view prefix(reinterpret_cast<const char*>(&standard_u), 816U);
+    CHECK(slash::sha256_hex(prefix) ==
+          "2a244d896b0a84c6619500bea87f61355f4231da36569373f35c7a4a71d5631c");
+
+    Material3D skin_mat;
+    skin_mat.look = render::SurfaceLook::Skin;
+    skin_mat.skin.roughness_2 = 0.62F;
+    skin_mat.skin.lobe_mix = 0.85F;
+    skin_mat.skin.cavity_strength = 0.6F;
+    skin_mat.skin.scatter_distance_mm = 3.6F;
+    skin_mat.skin.scatter_texture = {.texture = static_cast<TextureId>(10), .repeat = true};
+    skin_mat.skin.cavity_texture = {.texture = static_cast<TextureId>(11), .repeat = true};
+    skin_mat.skin.detail_normal_texture = {.texture = static_cast<TextureId>(12), .repeat = true};
+    skin_mat.skin.detail_normal_scale = 0.4F;
+    skin_mat.skin.detail_uv_scale = 40.0F;
+    skin_mat.skin.detail_fade_m = 0.5F;
+
+    const auto slots = mesh_texture_slots(skin_mat);
+    CHECK(slots[6].texture == static_cast<TextureId>(10));
+    CHECK(slots[7].texture == static_cast<TextureId>(11));
+    CHECK(slots[8].texture == static_cast<TextureId>(12));
+
+    const MeshSurfaceUniforms skin_u = mesh_surface_uniforms(skin_mat, 1U);
+    const std::uint32_t expected_flags =
+        kMeshScatterTexture | kMeshCavityTexture | kMeshDetailNormal;
+    CHECK((skin_u.options[0] & expected_flags) == expected_flags);
+    CHECK(skin_u.look[0] == doctest::Approx(1.0F));
+    CHECK(skin_u.look[1] == doctest::Approx(0.62F));
+    CHECK(skin_u.look[2] == doctest::Approx(0.85F));
+    CHECK(skin_u.look[3] == doctest::Approx(0.6F));
+    CHECK(skin_u.look_detail[0] == doctest::Approx(0.4F));
+    CHECK(skin_u.look_detail[1] == doctest::Approx(40.0F));
+    CHECK(skin_u.look_detail[2] == doctest::Approx(0.5F));
+    CHECK(skin_u.look_detail[3] == doctest::Approx(0.0036F));
+    CHECK(mesh_texture_needed(skin_u, 6));
+    CHECK(mesh_texture_needed(skin_u, 7));
+    CHECK(mesh_texture_needed(skin_u, 8));
+    const auto detail_uv = mesh_texture_uv(skin_u, 8, {0.25F, 0.5F});
+    CHECK(detail_uv[0] == doctest::Approx(10.0F));
+    CHECK(detail_uv[1] == doctest::Approx(20.0F));
 }

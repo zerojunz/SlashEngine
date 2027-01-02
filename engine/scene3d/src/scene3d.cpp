@@ -1369,8 +1369,30 @@ render::Material3D material(const world::Surface3D& standard, const TextureSourc
     if (standard.anisotropy_enabled) {
         out.anisotropy = standard.anisotropy;
     }
+    if (standard.look == "skin") {
+        out.look = render::SurfaceLook::Skin;
+    } else {
+        out.look = render::SurfaceLook::Standard;
+    }
+    out.skin.roughness_2 = standard.skin_roughness_2;
+    out.skin.lobe_mix = standard.skin_lobe_mix;
+    out.skin.scatter_distance_mm = standard.scatter_distance_mm;
+    out.skin.scatter_texture =
+        texture(standard.scatter_texture, "scatter_texture", false, render::MipMode::Linear);
+    out.skin.cavity_texture =
+        texture(standard.cavity_texture, "cavity_texture", false, render::MipMode::Linear);
+    out.skin.cavity_strength = standard.cavity_strength;
+    out.skin.detail_normal_texture = texture(
+        standard.detail_normal_texture, "detail_normal_texture", false, render::MipMode::Normal);
+    out.skin.detail_normal_scale = standard.detail_normal_scale;
+    out.skin.detail_uv_scale = standard.detail_uv_scale;
+    out.skin.detail_fade_m = standard.detail_fade_m;
     if (standard.subsurface_enabled) {
         out.subsurface = standard.subsurface_strength;
+        if (out.look == render::SurfaceLook::Skin && out.subsurface <= 0.0F &&
+            out.skin.scatter_distance_mm > 0.0F) {
+            out.subsurface = 1.0F;
+        }
         out.subsurface_skin = standard.subsurface_skin_mode;
         out.transmittance = standard.subsurface_transmittance_enabled;
         const Vec4& through = standard.subsurface_transmittance_color;
@@ -4706,6 +4728,11 @@ void Renderer::add_terrain(const world::World& world, entt::entity entity,
                            const world::Affine3D& place, const world::Affine3D& camera,
                            const world::Camera3D& lens) {
     const auto& terrain = world.ecs().get<const world::Terrain3D>(entity);
+    if (const auto* surf = world.ecs().try_get<world::Surface3D>(entity);
+        surf != nullptr && surf->look != "standard") {
+        problems_.push_back({entity, "/components/Surface3D/look",
+                             "terrain meshes only support look \"standard\""});
+    }
     const std::shared_ptr<const TerrainData> data = terrain_data(world, entity);
     problems_.insert(problems_.end(), data->problems.begin(), data->problems.end());
     if (data->empty()) {

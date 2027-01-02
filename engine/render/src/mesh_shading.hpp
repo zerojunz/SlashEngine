@@ -52,6 +52,9 @@ inline constexpr std::uint32_t kMeshEmissionTextureSrgb = 4096;
 inline constexpr std::uint32_t kMeshAlbedoTexture = 8192;
 inline constexpr std::uint32_t kMeshMetallicTexture = 16384;
 inline constexpr std::uint32_t kMeshRoughnessTexture = 32768;
+inline constexpr std::uint32_t kMeshScatterTexture = 65536;
+inline constexpr std::uint32_t kMeshCavityTexture = 131072;
+inline constexpr std::uint32_t kMeshDetailNormal = 262144;
 
 inline constexpr std::uint32_t kMeshTerrain = 1;
 inline constexpr std::uint32_t kMeshTerrainDepthBlending = 2;
@@ -94,6 +97,8 @@ struct MeshSurfaceUniforms {
     std::array<MeshVoxelGIUniforms, 2> voxel_gis{};
     Float4 subsurface{};
     Float4 transmittance{};
+    Float4 look{};
+    Float4 look_detail{};
 };
 
 [[nodiscard]] std::array<MaterialTexture, kMeshTextures>
@@ -124,6 +129,12 @@ mesh_texture_slots(const Material3D& material);
         return (flags & kMeshEmissionTexture) != 0;
     case 4:
         return (flags & kMeshNormalMap) != 0;
+    case 6:
+        return (flags & kMeshScatterTexture) != 0;
+    case 7:
+        return (flags & kMeshCavityTexture) != 0;
+    case 8:
+        return (flags & kMeshDetailNormal) != 0;
     default:
         return false;
     }
@@ -215,7 +226,7 @@ struct MeshShadowPassUniforms {
 static_assert(sizeof(MeshCameraUniforms) == 144);
 static_assert(sizeof(MeshInstanceUniforms) == 224);
 static_assert(sizeof(MeshVoxelGIUniforms) == 240);
-static_assert(sizeof(MeshSurfaceUniforms) == 816);
+static_assert(sizeof(MeshSurfaceUniforms) == 848);
 static_assert(sizeof(MeshSceneUniforms) == 384 + (80 * kMaxLights3D));
 static_assert(sizeof(MeshDirectionalShadowUniforms) == 320);
 static_assert(sizeof(MeshPositionalShadowUniforms) == 576);
@@ -556,9 +567,15 @@ struct PathSurface {
     Float3 normal{};
     Float3 emitted{};
     bool unshaded = false;
+    bool skin_look = false;
+    float skin_roughness_2 = 0.25F;
+    float skin_lobe_mix = 0.85F;
+    float cavity_factor = 1.0F;
+    float scatter_distance_m = 0.0F;
 };
 [[nodiscard]] std::optional<PathSurface> path_surface(const MeshSurfaceUniforms& surface,
-                                                      const MeshPixel& pixel);
+                                                      const MeshPixel& pixel,
+                                                      float view_distance = 0.0F);
 struct LightResponse {
     Float3 diffuse{};
     Float3 specular{};
@@ -566,7 +583,8 @@ struct LightResponse {
 [[nodiscard]] LightResponse light_response(const Float3& n, const Float3& l, const Float3& v,
                                            const Float3& light_color, float attenuation,
                                            const Float3& f0, float roughness, float metallic,
-                                           float specular_amount);
+                                           float specular_amount,
+                                           const PathSurface* skin = nullptr);
 struct LightReach {
     Float3 toward{};
     float distance = 0.0F;

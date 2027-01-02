@@ -256,6 +256,9 @@ static const uint kEmissionTextureSrgb = 4096u;
 static const uint kAlbedoTexture = 8192u;
 static const uint kMetallicTexture = 16384u;
 static const uint kRoughnessTexture = 32768u;
+static const uint kScatterTexture = 65536u;
+static const uint kCavityTexture = 131072u;
+static const uint kDetailNormal = 262144u;
 static const uint kTerrain = 1u;
 static const uint kTerrainDepthBlending = 2u;
 static const uint kTerrainVirtual = 4u;
@@ -319,6 +322,8 @@ cbuffer Surface : register(b0, space3) {
     VoxelLighting3D voxel_gis[2];
     float4 sss_params;
     float4 sss_transmittance;
+    float4 look;
+    float4 look_detail;
 };
 
 struct Light {
@@ -789,6 +794,10 @@ struct Layers {
     float4 transmittance_color;
     float transmittance_depth;
     float transmittance_boost;
+    bool skin_look;
+    float skin_roughness_2;
+    float skin_lobe_mix;
+    float cavity_factor;
 };
 
 void light_compute(float3 n, float3 l, float3 v, float3 light_color, float attenuation, float3 f0,
@@ -823,7 +832,7 @@ void light_compute(float3 n, float3 l, float3 v, float3 light_color, float atten
     float3 h = normalize(v + l);
     float c_n_dot_h = clamp(dot(n, h), 0.0, 1.0);
     float c_l_dot_h = clamp(dot(l, h), 0.0, 1.0);
-    if (layers.clearcoat > 0.0) {
+    if (!layers.skin_look && layers.clearcoat > 0.0) {
         float cc_n_dot_h = clamp(dot(layers.geometry, h), 0.0, 1.0);
         float dr = d_ggx(cc_n_dot_h, lerp(0.001, 0.1, layers.clearcoat_roughness));
         float gr = 0.25 / (c_l_dot_h * c_l_dot_h + 1e-4);
@@ -838,7 +847,26 @@ void light_compute(float3 n, float3 l, float3 v, float3 light_color, float atten
         float diffuse_brdf_nl = (1.0 / kPi) * fd_v * fd_l * c_n_dot_l;
         diffuse_light += light_color * diffuse_brdf_nl * attenuation;
     }
-    if (roughness > 0.0) {
+    if (layers.skin_look) {
+        float spec1 = 0.0;
+        if (roughness > 0.0) {
+            float a1 = roughness * roughness;
+            spec1 = d_ggx(c_n_dot_h, a1) * v_ggx(c_n_dot_l, c_n_dot_v, a1);
+        }
+        float spec2 = 0.0;
+        if (layers.skin_roughness_2 > 0.0) {
+            float a2 = layers.skin_roughness_2 * layers.skin_roughness_2;
+            spec2 = d_ggx(c_n_dot_h, a2) * v_ggx(c_n_dot_l, c_n_dot_v, a2);
+        }
+        float dg = lerp(spec1, spec2, layers.skin_lobe_mix) * layers.cavity_factor;
+        if (dg > 0.0) {
+            float c_l_dot_h5 = schlick_fresnel(c_l_dot_h);
+            float f90 = clamp(50.0 * f0.g, 0.0, 1.0);
+            float3 f = f0 + (f90 - f0) * c_l_dot_h5;
+            float3 specular_brdf_nl = c_n_dot_l * dg * f;
+            specular_light += specular_brdf_nl * light_color * attenuation * specular_amount;
+        }
+    } else if (roughness > 0.0) {
         float alpha_ggx = roughness * roughness;
         float d;
         float g;
@@ -1778,7 +1806,8 @@ float3 capture_light(float3 n) {
            0.429043 * capture[8].rgb * (n.x * n.x - n.y * n.y);
 }
 
-Layers material_layers(VertexOutput input, float3 albedo, float3 geometry) {
+Layers material_layers(VertexOutput input, float3 albedo, float3 geometry, bool is_skin_look,
+                       float cavity_factor) {
     Layers layers;
     layers.rim = lightmap.z;
     layers.rim_tint = lightmap.w;
@@ -1799,6 +1828,10 @@ Layers material_layers(VertexOutput input, float3 albedo, float3 geometry) {
         float4(sss_transmittance.rgb, sss_transmittance.a * abs(sss_params.x));
     layers.transmittance_depth = sss_params.y;
     layers.transmittance_boost = sss_params.z;
+    layers.skin_look = is_skin_look;
+    layers.skin_roughness_2 = look.y;
+    layers.skin_lobe_mix = look.z;
+    layers.cavity_factor = cavity_factor;
     if (layers.anisotropy != 0.0) {
         float3 tangent = normalize(input.tangent);
         float3 binormal = normalize(input.binormal);
@@ -1816,9 +1849,29 @@ Layers material_layers(VertexOutput input, float3 albedo, float3 geometry) {
 
 static float3 subsurface_light = (float3)0.0;
 
+float3 env_brdf(float r_val, float n_dot_v, float3 f0, float metallic) {
+    float4 r = r_val * float4(-1.0, -0.0275, -0.572, 0.022) +
+               float4(1.0, 0.0425, 1.04, -0.04);
+    float a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
+    float2 env = float2(-1.04, 1.04) * a004 + r.zw;
+    return env.x * f0 + env.y * clamp(50.0 * f0.g, metallic, 1.0);
+}
+
+float3 apply_env(float3 refl, float r_val, float occlusion, float n_dot_v, float3 f0,
+                 float metallic, float4 ssr) {
+    float3 brdf = env_brdf(r_val, n_dot_v, f0, metallic);
+    if (ssr.a < 0.0) {
+        return refl * occlusion * brdf;
+    }
+    refl *= occlusion;
+    float4 faded = ssr * smoothstep(0.0, 1.0, 1.0 - saturate((r_val - 0.6) / 0.1));
+    refl = refl * (1.0 - faded.a) + faded.rgb;
+    return refl * brdf;
+}
+
 float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry, float metallic,
                  float roughness, float3 emitted, float ao, float ao_direct, float4 ssr,
-                 RayShadows rays) {
+                 RayShadows rays, bool is_skin_look, float cavity_factor) {
     bool lightmapped = (options.x & kLightmap) != 0u;
     bool captured = (options.x & kLightmapCapture) != 0u;
 #ifdef GAME_SHADER
@@ -1830,8 +1883,9 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
     game_albedo = base;
 #endif
     float3 view = normalize(camera.xyz - input.world);
-    float3 f0 = lerp((float3)(0.16 * specular * specular), base, metallic);
-    Layers layers = material_layers(input, base, geometry);
+    float dielectric = is_skin_look ? 0.028 : (0.16 * specular * specular);
+    float3 f0 = lerp((float3)dielectric, base, metallic);
+    Layers layers = material_layers(input, base, geometry, is_skin_look, cavity_factor);
 
     float3 diffuse_light = (float3)0.0;
     float3 specular_light = (float3)0.0;
@@ -1880,6 +1934,8 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
                            : captured  ? capture_light(normal)
                                        : ambient.rgb;
     float3 reflected = (float3)0.0;
+    float3 reflected_skin2 = (float3)0.0;
+    bool has_radiance_skin2 = false;
     if (sky.y != 0.0) {
         float3 bent = normal;
         if (layers.anisotropy != 0.0) {
@@ -1897,6 +1953,18 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
         float3 texel = radiance_map.SampleLevel(radiance_sampler, turned,
                                                 sqrt(roughness) * kRadianceMaxLevel).rgb;
         reflected = srgb_to_linear(texel) * horizon * horizon * sky.z;
+        if (layers.skin_look) {
+            float r2 = layers.skin_roughness_2;
+            float3 ray2 = reflect(-view, normal);
+            ray2 = lerp(ray2, normal, r2 * r2);
+            float horizon2 = min(1.0 + dot(ray2, normal), 1.0);
+            float3 turned2 = float3(dot(sky_rows[0].xyz, ray2), dot(sky_rows[1].xyz, ray2),
+                                    dot(sky_rows[2].xyz, ray2));
+            float3 texel2 = radiance_map.SampleLevel(radiance_sampler, turned2,
+                                                     sqrt(r2) * kRadianceMaxLevel).rgb;
+            reflected_skin2 = srgb_to_linear(texel2) * horizon2 * horizon2 * sky.z;
+            has_radiance_skin2 = true;
+        }
     }
     if (sky.x != 0.0 && !lightmapped && !captured) {
         float3 turned = float3(dot(sky_rows[0].xyz, normal), dot(sky_rows[1].xyz, normal),
@@ -1904,7 +1972,7 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
         float3 texel = radiance_map.SampleLevel(radiance_sampler, turned, kRadianceMaxLevel).rgb;
         ambient_light = lerp(ambient_light, srgb_to_linear(texel) * sky.z, sky.w);
     }
-    if (sky.y != 0.0 && layers.clearcoat > 0.0) {
+    if (sky.y != 0.0 && !layers.skin_look && layers.clearcoat > 0.0) {
         float coat_n_dot_v = max(dot(geometry, view), 0.0001);
         float3 ray = reflect(-view, geometry);
         ray = lerp(ray, geometry, layers.clearcoat_roughness * layers.clearcoat_roughness);
@@ -1962,17 +2030,13 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
     float reflective = (1.0 - roughness) * metallic;
     occlusion = max(min(reflective * occlusion * 10.0, 1.0), occlusion);
     float n_dot_v = saturate(dot(normal, view));
-    float4 r = roughness * float4(-1.0, -0.0275, -0.572, 0.022) +
-               float4(1.0, 0.0425, 1.04, -0.04);
-    float a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
-    float2 env = float2(-1.04, 1.04) * a004 + r.zw;
-    if (ssr.a < 0.0) {
-        reflected *= occlusion * (env.x * f0 + env.y * clamp(50.0 * f0.g, metallic, 1.0));
+    if (layers.skin_look) {
+        float3 lobe1 = apply_env(reflected, roughness, occlusion, n_dot_v, f0, metallic, ssr);
+        float3 lobe2 = apply_env(has_radiance_skin2 ? reflected_skin2 : reflected,
+                                 layers.skin_roughness_2, occlusion, n_dot_v, f0, metallic, ssr);
+        reflected = lerp(lobe1, lobe2, layers.skin_lobe_mix) * layers.cavity_factor;
     } else {
-        reflected *= occlusion;
-        float4 faded = ssr * smoothstep(0.0, 1.0, 1.0 - saturate((roughness - 0.6) / 0.1));
-        reflected = reflected * (1.0 - faded.a) + faded.rgb;
-        reflected *= env.x * f0 + env.y * clamp(50.0 * f0.g, metallic, 1.0);
+        reflected = apply_env(reflected, roughness, occlusion, n_dot_v, f0, metallic, ssr);
     }
 
     ambient_light *= base * (1.0 - metallic);
@@ -2074,6 +2138,13 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     if ((flags & kNormalMap) != 0u) {
         mapped_texel = normal_texture.SampleGrad(normal_sampler, input.uv, uv_dx, uv_dy);
     }
+    if ((flags & kCavityTexture) != 0u) {
+        normal_0 = ground_normal_0.SampleGrad(ground_normal_sampler_0, input.uv, uv_dx, uv_dy);
+    }
+    if ((flags & kDetailNormal) != 0u) {
+        normal_1 = ground_normal_1.SampleGrad(ground_normal_sampler_1, input.uv * look_detail.y,
+                                              uv_dx * look_detail.y, uv_dy * look_detail.y);
+    }
 #else
     bool terrain = (options.w & kTerrain) != 0u;
 #ifdef SLASH_GLSL
@@ -2087,10 +2158,13 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float4 mapped_texel =
         normal_texture.Sample(normal_sampler, terrain ? input.uv * terrain_uv.y : input.uv);
     float4 ground_2 = ground_texture_2.Sample(ground_sampler_2, input.uv * terrain_uv.z);
-    float4 ground_3 = ground_texture_3.Sample(ground_sampler_3, input.uv * terrain_uv.w);
-    float4 normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, FIRST_UV);
+    float4 ground_3 = ground_texture_3.Sample(
+        ground_sampler_3, terrain ? input.uv * terrain_uv.w : input.uv);
+    float4 normal_0 = ground_normal_0.Sample(
+        ground_normal_sampler_0, terrain ? FIRST_UV : input.uv);
 #undef FIRST_UV
-    float4 normal_1 = ground_normal_1.Sample(ground_normal_sampler_1, input.uv * terrain_uv.y);
+    float4 normal_1 = ground_normal_1.Sample(
+        ground_normal_sampler_1, terrain ? input.uv * terrain_uv.y : input.uv * look_detail.y);
     float4 normal_2 = ground_normal_2.Sample(ground_normal_sampler_2, input.uv * terrain_uv.z);
     float4 normal_3 = ground_normal_3.Sample(ground_normal_sampler_3, input.uv * terrain_uv.w);
     uint flags = options.x;
@@ -2153,6 +2227,15 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         }
         if ((flags & kNormalMap) != 0u) {
             mapped_texel = normal_texture.Sample(normal_sampler, input.uv);
+        }
+        if ((flags & kScatterTexture) != 0u) {
+            ground_3 = ground_texture_3.Sample(ground_sampler_3, input.uv);
+        }
+        if ((flags & kCavityTexture) != 0u) {
+            normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, input.uv);
+        }
+        if ((flags & kDetailNormal) != 0u) {
+            normal_1 = ground_normal_1.Sample(ground_normal_sampler_1, input.uv * look_detail.y);
         }
     }
 #endif
@@ -2236,7 +2319,32 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     if ((flags & kSideCheck) != 0u && !front) {
         normal = -normal;
     }
-    if ((flags & kNormalMap) != 0u) {
+    bool is_skin_look = !terrain && look.x > 0.5 && look.x < 1.5;
+    float detail_scale = 0.0;
+    if (is_skin_look && (flags & kDetailNormal) != 0u && look_detail.x > 0.0) {
+        float view_distance = length(camera.xyz - input.world);
+        float fade_d = max(look_detail.z, 1e-4);
+        float fade = 1.0 - saturate((view_distance - fade_d) / fade_d);
+        detail_scale = look_detail.x * fade;
+    }
+    if (detail_scale > 0.0) {
+        float3 base_ts = float3(0.0, 0.0, 1.0);
+        if ((flags & kNormalMap) != 0u) {
+            float3 mapped = mapped_texel.rgb;
+            mapped.xy = mapped.xy * 2.0 - 1.0;
+            mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
+            base_ts = normalize(lerp(base_ts, mapped, surface.w));
+        }
+        float3 dn = normal_1.rgb;
+        dn.xy = dn.xy * 2.0 - 1.0;
+        dn.z = sqrt(max(0.0, 1.0 - dot(dn.xy, dn.xy)));
+        float3 detail_ts = normalize(float3(dn.xy * detail_scale, max(dn.z, 1e-4)));
+        float3 t = base_ts + float3(0.0, 0.0, 1.0);
+        float3 u = detail_ts * float3(-1.0, -1.0, 1.0);
+        float3 rnm = normalize(t * dot(t, u) - u * t.z);
+        float3 geom_n = normalize(normal);
+        normal = normalize(input.tangent * rnm.x + input.binormal * rnm.y + geom_n * rnm.z);
+    } else if ((flags & kNormalMap) != 0u) {
         float3 mapped = mapped_texel.rgb;
         mapped.xy = mapped.xy * 2.0 - 1.0;
         mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
@@ -2320,10 +2428,25 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     }
 #endif
     float ao_direct = lerp(1.0, ao, ao_light_affect);
+#ifdef GAME_SHADER
+    bool skin_look_on = false;
+    float cavity_factor = 1.0;
+    float sss_alpha = sss_params.x;
+#else
+    bool skin_look_on = is_skin_look;
+    float cavity = (skin_look_on && (flags & kCavityTexture) != 0u) ? normal_0.r : 1.0;
+    float cavity_factor = skin_look_on ? (1.0 - look.w * (1.0 - cavity)) : 1.0;
+    float sss_alpha = sss_params.x;
+    if (skin_look_on && sss_params.x != 0.0 && look_detail.w > 0.0) {
+        float scatter_scale = (flags & kScatterTexture) != 0u ? ground_3.r : 1.0;
+        float d_mm = look_detail.w * 1000.0 * scatter_scale;
+        sss_alpha = d_mm > 0.0 ? -(2.0 + d_mm) : 0.0;
+    }
+#endif
     float3 lit = base;
     if ((flags & kUnshaded) == 0u) {
         lit = lit_color(input, base, normal, geometry, metallic, roughness, emitted, ao,
-                        ao_direct, ssr, rays);
+                        ao_direct, ssr, rays, skin_look_on, cavity_factor);
     }
 #ifdef GAME_LIGHT
     if ((flags & kHasAlpha) != 0u && (flags & kAlphaScissor) == 0u) {
@@ -2332,11 +2455,11 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
 #endif
 #ifdef VIS_BUFFER
     bool scatter = vis_extra.y != 0u;
-    return finish(scatter ? subsurface_light : lit, scatter ? sss_params.x : alpha,
+    return finish(scatter ? subsurface_light : lit, scatter ? sss_alpha : alpha,
                   input.world, input.position.xy);
 #elif defined(SUBSURFACE)
     return float4(finish(subsurface_light, 1.0, input.world, input.position.xy).rgb,
-                  sss_params.x);
+                  sss_alpha);
 #else
     return finish(lit, alpha, input.world, input.position.xy);
 #endif

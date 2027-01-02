@@ -4,6 +4,9 @@
 #include "slash/core/json.hpp"
 #include "slash/exporter/commands.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/render/device.hpp"
+#include "slash/render/image.hpp"
+#include "slash/render/mesh.hpp"
 #include "slash/scene3d/character.hpp"
 #include "slash/scene3d/face_base.hpp"
 #include "slash/scene3d/face_join.hpp"
@@ -332,6 +335,163 @@ int main() {
     }
     std::printf("learned_face: mode_00=%.3f\n",
                 studio_inspect.value.find("identity")->find("mode_00")->as_double());
+
+    {
+        const auto parsed_hero =
+            slash::world::parse_face(slash::json::parse(hero_json).value(), {});
+        const auto hero_head =
+            slash::scene3d::build_standard_head(*base.value(), parsed_hero.value(), {});
+        if (!hero_head) {
+            std::fprintf(stderr, "build hero head failed: %s\n", hero_head.error().message.c_str());
+            std::filesystem::remove_all(project_dir, ec);
+            return 1;
+        }
+        const auto sw = slash::render::create_software_device();
+        constexpr std::uint32_t kCapSize = 64;
+        auto color_target =
+            sw->create_texture({.width = kCapSize, .height = kCapSize, .render_target = true});
+        auto region_target =
+            sw->create_texture({.width = kCapSize, .height = kCapSize, .render_target = true});
+        const auto& skin_surf = hero_head.value().model.meshes[0].surfaces[0];
+        auto skin_mesh = sw->create_mesh(skin_surf.vertices, skin_surf.indices);
+        const auto& skin_model_mat = hero_head.value().model.materials[0];
+        slash::render::TextureId rough_tex = slash::render::TextureId::None;
+        if (skin_model_mat.roughness_image >= 0) {
+            const auto& rimg =
+                hero_head.value()
+                    .model.images[static_cast<std::size_t>(skin_model_mat.roughness_image)]
+                    .image;
+            auto created_tex =
+                sw->create_texture({.width = rimg.width, .height = rimg.height}, rimg.pixels);
+            if (created_tex) {
+                rough_tex = created_tex.value();
+            }
+        }
+        slash::render::Material3D skin_mat;
+        skin_mat.look = slash::render::SurfaceLook::Skin;
+        skin_mat.albedo = {0.78F, 0.56F, 0.46F, 1.0F};
+        skin_mat.roughness = skin_model_mat.standard.roughness;
+        skin_mat.roughness_texture = {.texture = rough_tex};
+        skin_mat.roughness_channel = slash::render::TextureChannel::Green;
+        skin_mat.skin.roughness_2 = skin_model_mat.standard.skin_roughness_2;
+        skin_mat.skin.lobe_mix = skin_model_mat.standard.skin_lobe_mix;
+        skin_mat.skin.scatter_distance_mm = skin_model_mat.standard.scatter_distance_mm;
+        skin_mat.subsurface = 1.0F;
+        skin_mat.transmittance = true;
+
+        float min_y = 1e9F;
+        float max_y = -1e9F;
+        for (const auto& v : skin_surf.vertices) {
+            min_y = std::min(min_y, v.position[1]);
+            max_y = std::max(max_y, v.position[1]);
+        }
+        const float mid_y = 0.5F * (min_y + max_y);
+        slash::render::Scene3D cap_scene;
+        cap_scene.method = slash::render::RenderMethod::ForwardPlus;
+        cap_scene.subsurface.quality = slash::render::SubsurfaceQuality::High;
+        cap_scene.camera =
+            slash::render::look_at({0.0F, mid_y, 0.42F}, {0.0F, mid_y, 0.0F}, {0.0F, 1.0F, 0.0F});
+        cap_scene.projection = slash::render::perspective(35.0F, 1.0F, 0.02F, 5.0F);
+        cap_scene.ambient = {0.06F, 0.06F, 0.07F};
+        cap_scene.ambient_energy = 1.0F;
+        cap_scene.lights = {
+            {.type = slash::render::LightType::Directional,
+             .color = {1.0F, 0.96F, 0.92F},
+             .energy = 2.0F,
+             .direction = {0.6124F, -0.5F, -0.6124F}},
+            {.type = slash::render::LightType::Directional,
+             .color = {0.92F, 0.95F, 1.0F},
+             .energy = 1.0F,
+             .direction = {-0.8660F, -0.1F, -0.4899F}},
+            {.type = slash::render::LightType::Directional,
+             .color = {1.0F, 0.98F, 0.95F},
+             .energy = 1.2F,
+             .direction = {0.5F, -0.35F, 0.7921F}},
+        };
+        constexpr std::array<float, 16> kId{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        static_cast<void>(
+            sw->begin_frame({.target = color_target.value(), .clear = {}, .scene = cap_scene}));
+        static_cast<void>(sw->draw_mesh(skin_mesh.value(), kId, skin_mat));
+        static_cast<void>(sw->end_frame());
+        const slash::render::Image cap_img = sw->read_texture(color_target.value()).value();
+
+        struct RegInfo {
+            const char* name;
+            slash::scene3d::FaceRegion reg;
+            std::array<std::uint8_t, 3> rgb;
+        };
+        constexpr std::array<RegInfo, 7> kRegs{{
+            {"forehead", slash::scene3d::FaceRegion::Forehead, {255, 0, 0}},
+            {"eyes", slash::scene3d::FaceRegion::Eyes, {0, 255, 0}},
+            {"nose", slash::scene3d::FaceRegion::Nose, {0, 0, 255}},
+            {"cheeks", slash::scene3d::FaceRegion::Cheeks, {255, 255, 0}},
+            {"mouth", slash::scene3d::FaceRegion::Mouth, {255, 0, 255}},
+            {"chin", slash::scene3d::FaceRegion::Chin, {0, 255, 255}},
+            {"ears", slash::scene3d::FaceRegion::Ears, {255, 128, 0}},
+        }};
+        std::vector<slash::render::Vertex3D> reg_verts;
+        reg_verts.reserve(skin_surf.indices.size());
+        for (std::size_t t = 0; t + 2U < skin_surf.indices.size(); t += 3U) {
+            const std::size_t i0 = skin_surf.indices[t];
+            const std::size_t i1 = skin_surf.indices[t + 1U];
+            const std::size_t i2 = skin_surf.indices[t + 2U];
+            const auto reg = i0 < base.value()->regions.size() ? base.value()->regions[i0]
+                                                               : slash::scene3d::FaceRegion::Scalp;
+            std::array<std::uint8_t, 4> col{0, 0, 0, 255};
+            for (const RegInfo& ri : kRegs) {
+                if (ri.reg == reg) {
+                    col = {ri.rgb[0], ri.rgb[1], ri.rgb[2], 255};
+                    break;
+                }
+            }
+            for (const std::size_t idx : {i0, i1, i2}) {
+                slash::render::Vertex3D v = skin_surf.vertices[idx];
+                v.rgba = col;
+                reg_verts.push_back(v);
+            }
+        }
+        auto reg_mesh = sw->create_mesh(reg_verts, {});
+        slash::render::Material3D reg_mat;
+        reg_mat.unshaded = true;
+        reg_mat.vertex_color_use_as_albedo = true;
+        slash::render::Scene3D reg_scene = cap_scene;
+        reg_scene.lights.clear();
+        reg_scene.post.tonemapper = slash::render::Tonemapper::Linear;
+        static_cast<void>(
+            sw->begin_frame({.target = region_target.value(), .clear = {}, .scene = reg_scene}));
+        static_cast<void>(sw->draw_mesh(reg_mesh.value(), kId, reg_mat));
+        static_cast<void>(sw->end_frame());
+        const slash::render::Image reg_img = sw->read_texture(region_target.value()).value();
+
+        std::printf("skin_capture:");
+        for (const RegInfo& ri : kRegs) {
+            double lum_sum = 0.0;
+            std::size_t count = 0;
+            for (std::size_t p = 0; p < std::size_t{kCapSize} * kCapSize; ++p) {
+                const std::size_t off = p * 4U;
+                if (reg_img.pixels[off + 0U] == ri.rgb[0] &&
+                    reg_img.pixels[off + 1U] == ri.rgb[1] &&
+                    reg_img.pixels[off + 2U] == ri.rgb[2]) {
+                    const double r = static_cast<double>(cap_img.pixels[off + 0U]) / 255.0;
+                    const double g = static_cast<double>(cap_img.pixels[off + 1U]) / 255.0;
+                    const double b = static_cast<double>(cap_img.pixels[off + 2U]) / 255.0;
+                    lum_sum += (0.2126 * r) + (0.7152 * g) + (0.0722 * b);
+                    ++count;
+                }
+            }
+            const double mean = count > 0U ? (lum_sum / static_cast<double>(count)) : 0.0;
+            std::printf(" %s=%.4f", ri.name, mean);
+        }
+        std::printf("\n");
+
+        if (rough_tex != slash::render::TextureId::None) {
+            sw->destroy_texture(rough_tex);
+        }
+        sw->destroy_mesh(reg_mesh.value());
+        sw->destroy_mesh(skin_mesh.value());
+        sw->destroy_texture(region_target.value());
+        sw->destroy_texture(color_target.value());
+    }
 
     std::filesystem::remove_all(project_dir, ec);
     return 0;

@@ -139,11 +139,76 @@ void filter(inout float3 color, inout float3 divisor, int2 pixel, float step, bo
     }
 }
 
+static const float kBurleyRadii[16] = {
+    0.063835, 0.200143, 0.349582, 0.514500, 0.697870, 0.903511, 1.136420, 1.403281,
+    1.713275, 2.079442, 2.521155, 3.069029, 3.776038, 4.747760, 6.253750, 9.535895};
+static const float3 kBurleyW0 = float3(0.051930, 0.108913, 0.182156);
+static const float3 kBurleyWeights[16] = {
+    float3(0.051623, 0.094634, 0.135607), float3(0.052200, 0.082313, 0.097899),
+    float3(0.043865, 0.059856, 0.059663), float3(0.038733, 0.046235, 0.039322),
+    float3(0.035063, 0.036774, 0.026789), float3(0.032219, 0.029709, 0.018386),
+    float3(0.029895, 0.024159, 0.012458), float3(0.027917, 0.019616, 0.008181),
+    float3(0.026174, 0.015764, 0.005106), float3(0.024585, 0.012399, 0.002959),
+    float3(0.023085, 0.009405, 0.001544), float3(0.021615, 0.006731, 0.000693),
+    float3(0.020123, 0.004392, 0.000247), float3(0.018575, 0.002446, 0.000061),
+    float3(0.017176, 0.000988, 0.000007), float3(0.011188, 0.000123, 0.000000)};
+
+void filter_burley(inout float3 color, inout float3 divisor, int2 pixel, float step_px,
+                   float center_view_z) {
+    bool vertical = size.z != 0u;
+    int size_axis = vertical ? (int)size.y : (int)size.x;
+    int center_axis = vertical ? pixel.y : pixel.x;
+    float max_axis = (float)(size_axis - 1);
+    [loop] for (uint i = 0u; i < 16u; ++i) {
+        float coord = clamp((float)center_axis + kBurleyRadii[i] * step_px, 0.0, max_axis);
+        float base_f = floor(coord);
+        float f = coord - base_f;
+        if (f < 1e-4) {
+            f = 0.0;
+        } else if (f > 1.0 - 1e-4) {
+            base_f += 1.0;
+            f = 0.0;
+        }
+        int p0 = (int)base_f;
+        int2 t0 = vertical ? int2(pixel.x, p0) : int2(p0, pixel.y);
+        if (depth_rejected(center_view_z, linear_view_z(load_depth(t0)))) {
+            break;
+        }
+        float4 sampled = load_source(t0);
+        if (f > 0.0) {
+            int2 t1 = vertical ? int2(pixel.x, p0 + 1) : int2(p0 + 1, pixel.y);
+            if (depth_rejected(center_view_z, linear_view_z(load_depth(t1)))) {
+                break;
+            }
+            sampled = lerp(sampled, load_source(t1), f);
+        }
+        if (abs(sampled.a) < 0.001) {
+            break;
+        }
+        float3 w = kBurleyWeights[i];
+        color += sampled.rgb * w;
+        divisor += w;
+    }
+}
+
 float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     int2 pixel = int2(position.xy);
     float4 base = load_source(pixel);
+    bool burley = base.a < -1.5;
     float strength = abs(base.a);
-    if (strength > 0.0) {
+    if (burley) {
+        float d_m = max(0.0, (-base.a - 2.0) * 0.001);
+        if (d_m > 0.0) {
+            float view_z = linear_view_z(depth_buffer.Load(int3(pixel, 0)).r);
+            float depth_scale = size.w != 0u ? params.x : params.x / -view_z;
+            float step_px = d_m * 0.5 * depth_scale * (float)size.x;
+            float3 divisor = kBurleyW0;
+            float3 color = base.rgb * divisor;
+            filter_burley(color, divisor, pixel, step_px, view_z);
+            filter_burley(color, divisor, pixel, -step_px, view_z);
+            base.rgb = color / divisor;
+        }
+    } else if (strength > 0.0) {
         float view_z = linear_view_z(depth_buffer.Load(int3(pixel, 0)).r);
         float depth_scale = size.w != 0u ? params.x : params.x / -view_z;
         float scale = lerp(params.y, depth_scale, params.z);

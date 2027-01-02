@@ -220,6 +220,7 @@ add_executable(slash_tests
     test_particles_3d.cpp
     test_path.cpp
     test_path_trace.cpp
+    test_perceptual.cpp
     test_physics.cpp
     test_physics3d.cpp
     test_physics_debug.cpp
@@ -296,6 +297,7 @@ add_executable(slash_tests
     test_ssr.cpp
     test_mesh_blend.cpp
     test_mesh_blend_world.cpp
+    test_skin_shading.cpp
     test_subsurface.cpp
     test_surface_tree.cpp
     test_storyboard.cpp

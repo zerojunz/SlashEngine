@@ -446,6 +446,17 @@ struct Surface3D {
     Vec3 uv_offset;
     std::string filter = "linear_with_mipmaps";
     std::string billboard = "disabled";
+    std::string look = "standard";
+    std::string scatter_texture;
+    std::string cavity_texture;
+    std::string detail_normal_texture;
+    float skin_roughness_2 = 0.25F;
+    float skin_lobe_mix = 0.85F;
+    float scatter_distance_mm = 3.6F;
+    float cavity_strength = 0.6F;
+    float detail_normal_scale = 0.4F;
+    float detail_uv_scale = 40.0F;
+    float detail_fade_m = 0.5F;
     bool repeat = true;
     bool disable_fog = false;
     bool billboard_keep_scale = false;
@@ -470,7 +481,9 @@ SLASH_COMPONENT(Surface3D, transparency, alpha_scissor_threshold, alpha_hash_sca
                 clearcoat_roughness, anisotropy_enabled, anisotropy, subsurface_enabled,
                 subsurface_strength, subsurface_skin_mode, subsurface_transmittance_enabled,
                 subsurface_transmittance_color, subsurface_transmittance_depth,
-                subsurface_transmittance_boost)
+                subsurface_transmittance_boost, look, skin_roughness_2, skin_lobe_mix,
+                scatter_distance_mm, scatter_texture, cavity_texture, cavity_strength,
+                detail_normal_texture, detail_normal_scale, detail_uv_scale, detail_fade_m)
 
 struct Camera3D {
     std::string projection = "perspective";
