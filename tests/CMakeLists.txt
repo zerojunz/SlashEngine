@@ -269,6 +269,7 @@ add_executable(slash_tests
     test_post.cpp
     test_precision.cpp
     test_pcg.cpp
+    test_gpu_water_hair_particles.cpp
     test_procedural.cpp
     test_project_map.cpp
     test_publish.cpp
