@@ -61,6 +61,8 @@ add_library(slash_scene3d
     src/fluid.cpp
     src/grains.cpp
     src/hair.cpp
+    src/hair_gpu.cpp
+    src/water_gpu.cpp
     src/bone_constraints.cpp
     src/ik.cpp
     src/lightmap.cpp
