@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <deque>
 #include <string>
 #include <utility>
 
@@ -49,9 +51,10 @@ struct alignas(64) Pool::WorkerQueue {
     mutable std::mutex mutex;
     std::deque<WorkItem> deque;
 
-    void push_bottom(WorkItem item) {
+    void push_bottom(WorkItem item, std::atomic<std::size_t>& pending) {
         const std::scoped_lock lock(mutex);
         deque.push_back(std::move(item));
+        pending.fetch_add(1, std::memory_order_release);
     }
 
     bool pop_bottom(WorkItem& out) {
@@ -87,12 +90,22 @@ constexpr bool kHasThreads =
     true;
 #endif
 
+void notify_one_locked(std::mutex& mutex, std::condition_variable& cv) {
+    const std::scoped_lock lock(mutex);
+    cv.notify_one();
+}
+
+void notify_all_locked(std::mutex& mutex, std::condition_variable& cv) {
+    const std::scoped_lock lock(mutex);
+    cv.notify_all();
+}
+
 void configure_worker_thread(int index) {
     const std::string name = "slash-worker-" + std::to_string(index);
 #ifdef __APPLE__
     pthread_setname_np(name.c_str());
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
-#elif defined(__linux__)
+#elif defined(__linux__) && defined(_GNU_SOURCE)
     pthread_setname_np(pthread_self(), name.substr(0, 15).c_str());
 #elif defined(_WIN32)
     (void)name;
@@ -153,32 +166,42 @@ int Pool::thread_index() const noexcept {
 }
 
 void Pool::enqueue_item(WorkItem item, JobPriority priority) {
-    pending_items_.fetch_add(1, std::memory_order_release);
     const int idx = thread_index();
     if (idx > 0 && static_cast<std::size_t>(idx - 1) < worker_queues_.size() &&
         priority == JobPriority::Normal) {
-        worker_queues_[static_cast<std::size_t>(idx - 1)]->push_bottom(std::move(item));
+        worker_queues_[static_cast<std::size_t>(idx - 1)]->push_bottom(std::move(item),
+                                                                       pending_items_);
     } else {
         const std::scoped_lock lock(global_mutex_);
         if (priority == JobPriority::High) {
             high_queue_.push_back(std::move(item));
+            high_pending_.fetch_add(1, std::memory_order_release);
         } else if (priority == JobPriority::Low) {
             low_queue_.push_back(std::move(item));
         } else {
             normal_queue_.push_back(std::move(item));
         }
+        pending_items_.fetch_add(1, std::memory_order_release);
     }
-    {
-        const std::scoped_lock lock(wake_mutex_);
-    }
-    queued_.notify_one();
+    notify_one_locked(wake_mutex_, queued_);
 }
 
 bool Pool::try_run_one(int worker_idx) {
     WorkItem item;
     bool got = false;
 
-    if (worker_idx > 0 && static_cast<std::size_t>(worker_idx - 1) < worker_queues_.size()) {
+    if (high_pending_.load(std::memory_order_acquire) > 0) {
+        const std::scoped_lock lock(global_mutex_);
+        if (!high_queue_.empty()) {
+            item = std::move(high_queue_.front());
+            high_queue_.pop_front();
+            high_pending_.fetch_sub(1, std::memory_order_acq_rel);
+            got = true;
+        }
+    }
+
+    if (!got && worker_idx > 0 &&
+        static_cast<std::size_t>(worker_idx - 1) < worker_queues_.size()) {
         got = worker_queues_[static_cast<std::size_t>(worker_idx - 1)]->pop_bottom(item);
     }
 
@@ -187,6 +210,7 @@ bool Pool::try_run_one(int worker_idx) {
         if (!high_queue_.empty()) {
             item = std::move(high_queue_.front());
             high_queue_.pop_front();
+            high_pending_.fetch_sub(1, std::memory_order_acq_rel);
             got = true;
         } else if (!normal_queue_.empty()) {
             item = std::move(normal_queue_.front());
@@ -233,6 +257,11 @@ void Pool::work(int index) {
             continue;
         }
         std::unique_lock lock(wake_mutex_);
+        if (pending_items_.load(std::memory_order_acquire) > 0) {
+            lock.unlock();
+            std::this_thread::yield();
+            continue;
+        }
         queued_.wait(lock, [&] {
             return stopping_.load(std::memory_order_acquire) ||
                    pending_items_.load(std::memory_order_acquire) > 0;
@@ -254,10 +283,7 @@ void Pool::dispatch_item(const WorkItem& item) {
         if (item.task->claimed.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
             item.task->run();
             item.task->done.store(true, std::memory_order_release);
-            {
-                const std::scoped_lock lock(wake_mutex_);
-            }
-            finished_.notify_all();
+            notify_all_locked(wake_mutex_, finished_);
         }
         return;
     }
@@ -270,31 +296,37 @@ void Pool::dispatch_item(const WorkItem& item) {
     }
 }
 
-void Pool::complete_dag_node(const std::shared_ptr<JobHandle::Node>& node) {
-    std::vector<std::shared_ptr<JobHandle::Node>> ready_children;
-    {
-        const std::scoped_lock lock(node->dep_mutex);
-        node->done.store(true, std::memory_order_release);
-        ready_children.swap(node->dependents);
-    }
-    for (const auto& child : ready_children) {
-        if (child->remaining_deps.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-            if (threads_.empty()) {
-                bool expected = false;
-                if (child->claimed.compare_exchange_strong(expected, true,
-                                                           std::memory_order_acq_rel)) {
-                    child->run();
-                    complete_dag_node(child);
+void Pool::complete_dag_node(const std::shared_ptr<JobHandle::Node>& root_node) {
+    std::deque<std::shared_ptr<JobHandle::Node>> completed;
+    completed.push_back(root_node);
+
+    while (!completed.empty()) {
+        const std::shared_ptr<JobHandle::Node> node = std::move(completed.front());
+        completed.pop_front();
+
+        std::vector<std::shared_ptr<JobHandle::Node>> ready_children;
+        {
+            const std::scoped_lock lock(node->dep_mutex);
+            node->done.store(true, std::memory_order_release);
+            ready_children.swap(node->dependents);
+        }
+        for (const auto& child : ready_children) {
+            if (child->remaining_deps.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                if (threads_.empty()) {
+                    bool expected = false;
+                    if (child->claimed.compare_exchange_strong(expected, true,
+                                                               std::memory_order_acq_rel)) {
+                        child->run();
+                        completed.push_back(child);
+                    }
+                } else {
+                    enqueue_item({.task = nullptr, .group = nullptr, .dag = child},
+                                 child->priority);
                 }
-            } else {
-                enqueue_item({.task = nullptr, .group = nullptr, .dag = child}, child->priority);
             }
         }
     }
-    {
-        const std::scoped_lock lock(wake_mutex_);
-    }
-    finished_.notify_all();
+    notify_all_locked(wake_mutex_, finished_);
 }
 
 void Pool::run_group(Group& group) {
@@ -305,10 +337,7 @@ void Pool::run_group(Group& group) {
         }
         group.run(element);
         if (group.processed.fetch_add(1, std::memory_order_acq_rel) + 1 == group.elements) {
-            {
-                const std::scoped_lock lock(wake_mutex_);
-            }
-            finished_.notify_all();
+            notify_all_locked(wake_mutex_, finished_);
         }
     }
 }
@@ -352,10 +381,7 @@ void Pool::wait_for_task_completion(TaskId id) {
     if (task->claimed.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
         task->run();
         task->done.store(true, std::memory_order_release);
-        {
-            const std::scoped_lock lock(wake_mutex_);
-        }
-        finished_.notify_all();
+        notify_all_locked(wake_mutex_, finished_);
         return;
     }
     std::unique_lock lock(wake_mutex_);
@@ -387,13 +413,10 @@ GroupId Pool::add_group_task(std::function<void(std::size_t)> task, std::size_t 
         }
         pending_items_.fetch_add(runners, std::memory_order_release);
     }
-    {
-        const std::scoped_lock lock(wake_mutex_);
-    }
     if (runners == 1) {
-        queued_.notify_one();
+        notify_one_locked(wake_mutex_, queued_);
     } else {
-        queued_.notify_all();
+        notify_all_locked(wake_mutex_, queued_);
     }
     return id;
 }
@@ -436,7 +459,12 @@ JobHandle Pool::add_job(std::function<void()> task, std::span<const JobHandle> d
 
     std::size_t already_done = 1U;
     for (const JobHandle& dep : dependencies) {
-        if (!dep.valid() || dep.node_->done.load(std::memory_order_acquire)) {
+        if (!dep.valid()) {
+            ++already_done;
+            continue;
+        }
+        SLASH_ASSERT(dep.pool_ == this, "JobHandle dependency belongs to a different Pool");
+        if (dep.node_->done.load(std::memory_order_acquire)) {
             ++already_done;
             continue;
         }
@@ -473,12 +501,21 @@ void Pool::wait_for_job(const JobHandle& handle) {
     if (!handle.valid()) {
         return;
     }
+    SLASH_ASSERT(handle.pool_ == this, "JobHandle belongs to a different Pool");
     const int idx = thread_index();
     while (!handle.node_->done.load(std::memory_order_acquire)) {
         if (try_run_one(idx)) {
             continue;
         }
         std::unique_lock lock(wake_mutex_);
+        if (handle.node_->done.load(std::memory_order_acquire)) {
+            break;
+        }
+        if (pending_items_.load(std::memory_order_acquire) > 0) {
+            lock.unlock();
+            std::this_thread::yield();
+            continue;
+        }
         finished_.wait_for(lock, std::chrono::microseconds(200), [&] {
             return handle.node_->done.load(std::memory_order_acquire) ||
                    pending_items_.load(std::memory_order_acquire) > 0;

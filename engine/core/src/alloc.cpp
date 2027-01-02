@@ -1,10 +1,14 @@
 #include "slash/core/alloc.hpp"
 
+#include "slash/core/assert.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdlib>
-#include <cstring>
+#include <limits>
+#include <optional>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -21,6 +25,8 @@ namespace slash::core {
 namespace {
 
 constexpr std::size_t kTagCount = static_cast<std::size_t>(MemoryTag::Count);
+constexpr std::size_t kMaxPow2Alignment = std::size_t{1}
+                                          << (std::numeric_limits<std::size_t>::digits - 1);
 
 struct alignas(64) AtomicTagCounters {
     std::atomic<std::size_t> current_bytes{0};
@@ -40,33 +46,42 @@ std::size_t tag_index(MemoryTag tag) noexcept {
     return idx < kTagCount ? idx : 0U;
 }
 
-std::size_t sanitize_alignment(std::size_t alignment) noexcept {
-    alignment = std::max(alignment, alignof(void*));
-    if ((alignment & (alignment - 1U)) != 0U) {
-        std::size_t pow2 = 1;
-        while (pow2 < alignment) {
-            pow2 <<= 1U;
-        }
-        alignment = pow2;
+std::optional<std::size_t> checked_alignment(std::size_t alignment,
+                                             std::size_t min_align) noexcept {
+    if (alignment > kMaxPow2Alignment) {
+        return std::nullopt;
     }
-    return alignment;
+    const std::size_t clamped = std::max(alignment, min_align);
+    return std::bit_ceil(clamped);
 }
 
-std::size_t align_up(std::size_t value, std::size_t alignment) noexcept {
-    return (value + alignment - 1U) & ~(alignment - 1U);
+std::optional<std::size_t> checked_align_up(std::size_t value, std::size_t alignment) noexcept {
+    const std::size_t mask = alignment - 1U;
+    if (value > std::numeric_limits<std::size_t>::max() - mask) {
+        return std::nullopt;
+    }
+    return (value + mask) & ~mask;
 }
 
 std::byte* alloc_aligned_raw(std::size_t bytes, std::size_t alignment) noexcept {
     if (bytes == 0) {
         return nullptr;
     }
-    alignment = sanitize_alignment(alignment);
-    const std::size_t rounded = align_up(bytes, alignment);
+    const auto align_opt = checked_alignment(alignment, alignof(void*));
+    if (!align_opt) {
+        return nullptr;
+    }
+    const std::size_t align = *align_opt;
+    const auto rounded_opt = checked_align_up(bytes, align);
+    if (!rounded_opt || *rounded_opt == 0) {
+        return nullptr;
+    }
+    const std::size_t rounded = *rounded_opt;
 #ifdef _WIN32
-    return static_cast<std::byte*>(_aligned_malloc(rounded, alignment));
+    return static_cast<std::byte*>(_aligned_malloc(rounded, align));
 #else
     void* ptr = nullptr;
-    if (posix_memalign(&ptr, alignment, rounded) != 0) {
+    if (posix_memalign(&ptr, align, rounded) != 0) {
         return nullptr;
     }
     return static_cast<std::byte*>(ptr);
@@ -227,9 +242,13 @@ void* LinearAllocator::allocate(std::size_t size_bytes, std::size_t alignment) n
     if (buffer_ == nullptr || size_bytes == 0) {
         return nullptr;
     }
-    const std::size_t align = sanitize_alignment(alignment);
+    const auto align_opt = checked_alignment(alignment, 1U);
+    if (!align_opt) {
+        return nullptr;
+    }
+    const std::size_t align = *align_opt;
     const auto cur_addr = reinterpret_cast<std::uintptr_t>(buffer_ + offset_);
-    const std::size_t misalign = static_cast<std::size_t>(cur_addr & (align - 1U));
+    const auto misalign = static_cast<std::size_t>(cur_addr & (align - 1U));
     const std::size_t pad = misalign == 0U ? 0U : (align - misalign);
     if (pad > capacity_ - offset_ || size_bytes > (capacity_ - offset_) - pad) {
         return nullptr;
@@ -246,10 +265,22 @@ void LinearAllocator::reset() noexcept {
 
 PoolAllocator::PoolAllocator(std::size_t block_size, std::size_t blocks_per_chunk,
                              std::size_t alignment, MemoryTag tag)
-    : blocks_per_chunk_(std::max<std::size_t>(1U, blocks_per_chunk)),
-      alignment_(sanitize_alignment(alignment)), tag_(tag) {
+    : blocks_per_chunk_(std::max<std::size_t>(1U, blocks_per_chunk)), tag_(tag) {
+    const auto align_opt = checked_alignment(alignment, alignof(void*));
+    if (!align_opt) {
+        alignment_ = alignof(void*);
+        block_size_ = 0;
+        return;
+    }
+    alignment_ = *align_opt;
     const std::size_t min_size = std::max(block_size, sizeof(FreeNode));
-    block_size_ = align_up(min_size, alignment_);
+    const auto aligned_block = checked_align_up(min_size, alignment_);
+    if (!aligned_block || *aligned_block == 0 ||
+        blocks_per_chunk_ > std::numeric_limits<std::size_t>::max() / *aligned_block) {
+        block_size_ = 0;
+        return;
+    }
+    block_size_ = *aligned_block;
 }
 
 PoolAllocator::~PoolAllocator() {
@@ -281,7 +312,12 @@ PoolAllocator& PoolAllocator::operator=(PoolAllocator&& other) noexcept {
 }
 
 bool PoolAllocator::grow() {
+    if (block_size_ == 0 ||
+        blocks_per_chunk_ > std::numeric_limits<std::size_t>::max() / block_size_) {
+        return false;
+    }
     const std::size_t chunk_bytes = block_size_ * blocks_per_chunk_;
+    chunks_.reserve(chunks_.size() + 1U);
     std::byte* chunk = alloc_aligned_raw(chunk_bytes, alignment_);
     if (chunk == nullptr) {
         return false;
@@ -310,12 +346,11 @@ void PoolAllocator::deallocate(void* ptr) noexcept {
     if (ptr == nullptr) {
         return;
     }
+    SLASH_ASSERT(allocated_ > 0, "PoolAllocator::deallocate called with no live blocks");
     auto* node = static_cast<FreeNode*>(ptr);
     node->next = free_head_;
     free_head_ = node;
-    if (allocated_ > 0) {
-        --allocated_;
-    }
+    --allocated_;
 }
 
 void PoolAllocator::reset() noexcept {
@@ -331,7 +366,8 @@ void PoolAllocator::reset() noexcept {
 }
 
 void PoolAllocator::release_all() noexcept {
-    const std::size_t chunk_bytes = block_size_ * blocks_per_chunk_;
+    const std::size_t chunk_bytes =
+        block_size_ > 0 ? block_size_ * blocks_per_chunk_ : std::size_t{0};
     for (std::byte* chunk : chunks_) {
         free_aligned_raw(chunk);
         record_deallocation(tag_, chunk_bytes);
@@ -384,7 +420,11 @@ Result<VirtualArena> VirtualArena::reserve(std::size_t reserve_bytes, MemoryTag 
     }
     VirtualArena arena;
     arena.page_size_ = query_os_page_size();
-    arena.reserved_ = align_up(reserve_bytes, arena.page_size_);
+    const auto rounded = checked_align_up(reserve_bytes, arena.page_size_);
+    if (!rounded || *rounded == 0) {
+        return make_error(ErrorCode::InvalidArgument, "VirtualArena reserve size overflows");
+    }
+    arena.reserved_ = *rounded;
     arena.tag_ = tag;
 
 #ifdef _WIN32
@@ -420,7 +460,11 @@ bool VirtualArena::commit_up_to(std::size_t needed_bytes) {
     if (needed_bytes > reserved_) {
         return false;
     }
-    const std::size_t target = std::min(align_up(needed_bytes, page_size_), reserved_);
+    const auto aligned_target = checked_align_up(needed_bytes, page_size_);
+    if (!aligned_target) {
+        return false;
+    }
+    const std::size_t target = std::min(*aligned_target, reserved_);
     const std::size_t delta = target - committed_;
 #ifdef _WIN32
     if (VirtualAlloc(base_ + committed_, delta, MEM_COMMIT, PAGE_READWRITE) == nullptr) {
@@ -440,18 +484,25 @@ void* VirtualArena::allocate(std::size_t size_bytes, std::size_t alignment) {
     if (base_ == nullptr || size_bytes == 0) {
         return nullptr;
     }
-    const std::size_t align = sanitize_alignment(alignment);
-    const std::size_t start = align_up(offset_, align);
-    if (start > reserved_ || size_bytes > reserved_ - start) {
+    const auto align_opt = checked_alignment(alignment, 1U);
+    if (!align_opt) {
         return nullptr;
     }
+    const std::size_t align = *align_opt;
+    const auto cur_addr = reinterpret_cast<std::uintptr_t>(base_ + offset_);
+    const auto misalign = static_cast<std::size_t>(cur_addr & (align - 1U));
+    const std::size_t pad = misalign == 0U ? 0U : (align - misalign);
+    if (pad > reserved_ - offset_ || size_bytes > (reserved_ - offset_) - pad) {
+        return nullptr;
+    }
+    const std::size_t start = offset_ + pad;
     const std::size_t end = start + size_bytes;
     if (!commit_up_to(end)) {
         return nullptr;
     }
     offset_ = end;
     high_water_ = std::max(high_water_, offset_);
-    return base_ + start;
+    return static_cast<void*>(base_ + start);
 }
 
 void VirtualArena::reset(bool decommit) {
@@ -459,14 +510,17 @@ void VirtualArena::reset(bool decommit) {
     if (!decommit || !os_backed_ || base_ == nullptr || committed_ == 0) {
         return;
     }
+    bool decommitted = false;
 #ifdef _WIN32
-    VirtualFree(base_, committed_, MEM_DECOMMIT);
+    decommitted = VirtualFree(base_, committed_, MEM_DECOMMIT) != 0;
 #elif !defined(__EMSCRIPTEN__)
-    madvise(base_, committed_, MADV_DONTNEED);
-    mprotect(base_, committed_, PROT_NONE);
+    (void)madvise(base_, committed_, MADV_DONTNEED);
+    decommitted = mprotect(base_, committed_, PROT_NONE) == 0;
 #endif
-    record_deallocation(tag_, committed_);
-    committed_ = 0;
+    if (decommitted) {
+        record_deallocation(tag_, committed_);
+        committed_ = 0;
+    }
 }
 
 void VirtualArena::release() noexcept {

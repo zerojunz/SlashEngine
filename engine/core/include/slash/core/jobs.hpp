@@ -116,6 +116,7 @@ private:
     std::condition_variable queued_;
     std::condition_variable finished_;
     std::atomic<std::size_t> pending_items_{0};
+    std::atomic<std::size_t> high_pending_{0};
     std::atomic<bool> stopping_{false};
 };
 
