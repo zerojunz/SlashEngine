@@ -105,11 +105,14 @@ std::string painted_skin_cache_key(const FaceBase& base, const world::CharacterF
     if (!face.drags.empty()) {
         json::Array drag_arr;
         for (const world::FaceDrag& d : face.drags) {
-            drag_arr.push_back(
-                json::Object{{"landmark", d.landmark},
-                             {"offset_mm", json::Array{static_cast<double>(d.offset_mm.x),
-                                                       static_cast<double>(d.offset_mm.y),
-                                                       static_cast<double>(d.offset_mm.z)}}});
+            json::Value dobj = json::Object{};
+            dobj["landmark"] = d.landmark;
+            json::Array off;
+            off.emplace_back(static_cast<double>(d.offset_mm.x));
+            off.emplace_back(static_cast<double>(d.offset_mm.y));
+            off.emplace_back(static_cast<double>(d.offset_mm.z));
+            dobj["offset_mm"] = std::move(off);
+            drag_arr.push_back(std::move(dobj));
         }
         doc["drags"] = std::move(drag_arr);
     }
