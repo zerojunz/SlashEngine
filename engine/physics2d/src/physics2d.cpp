@@ -38,14 +38,14 @@ json::Value number_property(std::string_view description, double fallback) {
 
 struct NumberSetting {
     const char* name;
-    float Settings::*field;
+    float Settings::* field;
     double minimum;
     double maximum;
     const char* description;
 };
 struct SwitchSetting {
     const char* name;
-    bool Settings::*field;
+    bool Settings::* field;
     const char* description;
 };
 
@@ -353,6 +353,12 @@ void install(world::World& world, const Settings& settings) {
 void set_settings(world::World& world, const Settings& settings) {
     if (Space* space = find_space(world); space != nullptr) {
         space->set_settings(settings);
+    }
+}
+
+void reset(world::World& world) {
+    if (Space* space = find_space(world); space != nullptr) {
+        space->reset();
     }
 }
 

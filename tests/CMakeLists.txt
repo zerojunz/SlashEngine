@@ -100,6 +100,7 @@ add_executable(slash_tests
     test_damage.cpp
     test_damage_effects.cpp
     test_deform.cpp
+    test_delta_undo.cpp
     test_destruction.cpp
     test_streaming.cpp
     test_virtual_geometry.cpp

@@ -695,9 +695,16 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         return reply;
     }
 
-    Snapshot before{
-        command->name,      save(), {}, true, {}, {}, WorldPlace{scene_path_, unsaved_}, false,
-        unsaved_world_from_};
+    Snapshot before{command->name,
+                    save(),
+                    std::nullopt,
+                    {},
+                    true,
+                    {},
+                    {},
+                    WorldPlace{scene_path_, unsaved_},
+                    false,
+                    unsaved_world_from_};
     const input::Snapshot input_before = input::save(world_);
     const ui::Snapshot ui_before = ui::save(world_);
     const audio::Snapshot audio_before = audio::save(world_);
@@ -951,10 +958,18 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         before.calls = std::move(calls);
         before.files = std::move(files);
         before.restores_world = world_changed;
+        before.opened = opened != nullptr;
         if (!world_changed) {
             before.saved = {};
+            before.delta.reset();
+        } else if (opened == nullptr) {
+            if (!after) {
+                after = save();
+            }
+            before.delta = world::compute_world_delta(
+                components(), before.saved.scene, before.saved.links, after->scene, after->links);
+            before.saved = {};
         }
-        before.opened = opened != nullptr;
         before.history_id = std::move(history_id);
         remember(undo_, std::move(before));
         ++recorded_steps_;
@@ -1302,47 +1317,67 @@ Reply Session::undo() {
     }
     Snapshot target = std::move(undo_.back());
     undo_.pop_back();
-    Snapshot current{target.label,
-                     target.restores_world ? save() : SavedWorld{},
-                     std::move(target.calls),
-                     target.restores_world,
-                     std::move(target.files),
-                     target.history_id,
-                     WorldPlace{scene_path_, unsaved_},
-                     target.opened,
-                     unsaved_world_from_};
+    const bool uses_delta = target.restores_world && target.delta.has_value();
     const bool publish =
         target.restores_world &&
         (wants("command") || (options_.journal != nullptr && !watching_ && journaling_));
+    Snapshot current{
+        target.label,          target.restores_world && !uses_delta ? save() : SavedWorld{},
+        std::nullopt,          std::move(target.calls),
+        target.restores_world, std::move(target.files),
+        target.history_id,     WorldPlace{scene_path_, unsaved_},
+        target.opened,         unsaved_world_from_};
     json::Value touched;
     history::WorldChange change;
-    if (target.restores_world && (publish || record_history)) {
-        touched = world::diff_scenes(components(), current.saved.scene, target.saved.scene,
-                                     current.saved.links, target.saved.links);
-    }
-    if (record_history && target.restores_world) {
-        if (target.opened && target.place.scene != scene_path_) {
-            enter_scene(target.place, current.saved.scene, target.world_from, leaving_file);
-            change = history::diff_worlds(entering_file, target.saved.scene, json::Value());
-            change.scene = target.place.scene;
-        } else {
-            change = history::diff_worlds(current.saved.scene, target.saved.scene, touched);
-            change.scene = scene_path_;
+    if (uses_delta) {
+        std::optional<SavedWorld> before_undo;
+        if (publish || record_history) {
+            before_undo = save();
         }
-    }
-    if (target.restores_world) {
-        restore(target.saved);
-        if (publish) {
-            publish_changes("undo", current.saved, target.saved, &touched);
-        }
-        if (target.opened) {
-            scene_path_ = target.place.scene;
-            unsaved_ = target.place.unsaved;
-            if (depth_ == 0) {
-                publish_open_scene();
+        restore_delta(*target.delta, true);
+        if (publish || record_history) {
+            const SavedWorld after_undo = save();
+            touched = world::diff_scenes(components(), before_undo->scene, after_undo.scene,
+                                         before_undo->links, after_undo.links);
+            if (record_history) {
+                change = history::diff_worlds(before_undo->scene, after_undo.scene, touched);
+                change.scene = scene_path_;
             }
-        } else {
-            unsaved_ = true;
+            if (publish) {
+                publish_changes("undo", *before_undo, after_undo, &touched);
+            }
+        }
+        unsaved_ = true;
+        current.delta = std::move(target.delta);
+    } else {
+        if (target.restores_world && (publish || record_history)) {
+            touched = world::diff_scenes(components(), current.saved.scene, target.saved.scene,
+                                         current.saved.links, target.saved.links);
+        }
+        if (record_history && target.restores_world) {
+            if (target.opened && target.place.scene != scene_path_) {
+                enter_scene(target.place, current.saved.scene, target.world_from, leaving_file);
+                change = history::diff_worlds(entering_file, target.saved.scene, json::Value());
+                change.scene = target.place.scene;
+            } else {
+                change = history::diff_worlds(current.saved.scene, target.saved.scene, touched);
+                change.scene = scene_path_;
+            }
+        }
+        if (target.restores_world) {
+            restore(target.saved);
+            if (publish) {
+                publish_changes("undo", current.saved, target.saved, &touched);
+            }
+            if (target.opened) {
+                scene_path_ = target.place.scene;
+                unsaved_ = target.place.unsaved;
+                if (depth_ == 0) {
+                    publish_open_scene();
+                }
+            } else {
+                unsaved_ = true;
+            }
         }
     }
     remember(redo_, std::move(current));
@@ -1395,47 +1430,67 @@ Reply Session::redo() {
     }
     Snapshot target = std::move(redo_.back());
     redo_.pop_back();
-    Snapshot current{target.label,
-                     target.restores_world ? save() : SavedWorld{},
-                     std::move(target.calls),
-                     target.restores_world,
-                     std::move(target.files),
-                     target.history_id,
-                     WorldPlace{scene_path_, unsaved_},
-                     target.opened,
-                     unsaved_world_from_};
+    const bool uses_delta = target.restores_world && target.delta.has_value();
     const bool publish =
         target.restores_world &&
         (wants("command") || (options_.journal != nullptr && !watching_ && journaling_));
+    Snapshot current{
+        target.label,          target.restores_world && !uses_delta ? save() : SavedWorld{},
+        std::nullopt,          std::move(target.calls),
+        target.restores_world, std::move(target.files),
+        target.history_id,     WorldPlace{scene_path_, unsaved_},
+        target.opened,         unsaved_world_from_};
     json::Value touched;
     history::WorldChange change;
-    if (target.restores_world && (publish || record_history)) {
-        touched = world::diff_scenes(components(), current.saved.scene, target.saved.scene,
-                                     current.saved.links, target.saved.links);
-    }
-    if (record_history && target.restores_world) {
-        if (target.opened && target.place.scene != scene_path_) {
-            enter_scene(target.place, current.saved.scene, target.world_from, leaving_file);
-            change = history::diff_worlds(entering_file, target.saved.scene, json::Value());
-            change.scene = target.place.scene;
-        } else {
-            change = history::diff_worlds(current.saved.scene, target.saved.scene, touched);
-            change.scene = scene_path_;
+    if (uses_delta) {
+        std::optional<SavedWorld> before_redo;
+        if (publish || record_history) {
+            before_redo = save();
         }
-    }
-    if (target.restores_world) {
-        restore(target.saved);
-        if (publish) {
-            publish_changes("redo", current.saved, target.saved, &touched);
-        }
-        if (target.opened) {
-            scene_path_ = target.place.scene;
-            unsaved_ = target.place.unsaved;
-            if (depth_ == 0) {
-                publish_open_scene();
+        restore_delta(*target.delta, false);
+        if (publish || record_history) {
+            const SavedWorld after_redo = save();
+            touched = world::diff_scenes(components(), before_redo->scene, after_redo.scene,
+                                         before_redo->links, after_redo.links);
+            if (record_history) {
+                change = history::diff_worlds(before_redo->scene, after_redo.scene, touched);
+                change.scene = scene_path_;
             }
-        } else {
-            unsaved_ = true;
+            if (publish) {
+                publish_changes("redo", *before_redo, after_redo, &touched);
+            }
+        }
+        unsaved_ = true;
+        current.delta = std::move(target.delta);
+    } else {
+        if (target.restores_world && (publish || record_history)) {
+            touched = world::diff_scenes(components(), current.saved.scene, target.saved.scene,
+                                         current.saved.links, target.saved.links);
+        }
+        if (record_history && target.restores_world) {
+            if (target.opened && target.place.scene != scene_path_) {
+                enter_scene(target.place, current.saved.scene, target.world_from, leaving_file);
+                change = history::diff_worlds(entering_file, target.saved.scene, json::Value());
+                change.scene = target.place.scene;
+            } else {
+                change = history::diff_worlds(current.saved.scene, target.saved.scene, touched);
+                change.scene = scene_path_;
+            }
+        }
+        if (target.restores_world) {
+            restore(target.saved);
+            if (publish) {
+                publish_changes("redo", current.saved, target.saved, &touched);
+            }
+            if (target.opened) {
+                scene_path_ = target.place.scene;
+                unsaved_ = target.place.unsaved;
+                if (depth_ == 0) {
+                    publish_open_scene();
+                }
+            } else {
+                unsaved_ = true;
+            }
         }
     }
     remember(undo_, std::move(current));
@@ -1480,6 +1535,7 @@ void Session::merge_undo(std::size_t steps, std::string label) {
     }
     Snapshot merged{.label = std::move(label),
                     .saved = {},
+                    .delta = std::nullopt,
                     .calls = {},
                     .restores_world = false,
                     .files = {},
@@ -1490,23 +1546,92 @@ void Session::merge_undo(std::size_t steps, std::string label) {
     const auto first = undo_.end() - static_cast<std::ptrdiff_t>(steps);
     merged.place = first->place;
     merged.world_from = first->world_from;
+    bool has_full_snapshot = false;
     for (auto step = first; step != undo_.end(); ++step) {
-        if (step->restores_world && !merged.restores_world) {
-            merged.saved = std::move(step->saved);
-            merged.restores_world = true;
+        if (step->restores_world && !step->delta.has_value()) {
+            has_full_snapshot = true;
         }
         merged.opened = merged.opened || step->opened;
-        if (merged.history_id.empty()) {
-            merged.history_id = step->history_id;
+    }
+    if (!has_full_snapshot) {
+        for (auto step = first; step != undo_.end(); ++step) {
+            if (step->restores_world && step->delta.has_value()) {
+                if (!merged.delta.has_value()) {
+                    merged.delta = std::move(step->delta);
+                } else {
+                    merged.delta = world::compose_world_deltas(*merged.delta, *step->delta);
+                }
+                merged.restores_world = true;
+            }
+            if (merged.history_id.empty()) {
+                merged.history_id = step->history_id;
+            }
+            std::ranges::move(step->calls, std::back_inserter(merged.calls));
+            std::ranges::move(step->files, std::back_inserter(merged.files));
         }
-        std::ranges::move(step->calls, std::back_inserter(merged.calls));
-        std::ranges::move(step->files, std::back_inserter(merged.files));
+    } else {
+        std::optional<world::WorldDelta> leading_delta;
+        for (auto step = first; step != undo_.end(); ++step) {
+            if (step->restores_world && !merged.restores_world) {
+                if (step->delta.has_value()) {
+                    leading_delta = leading_delta.has_value()
+                                        ? world::compose_world_deltas(*leading_delta, *step->delta)
+                                        : *step->delta;
+                } else {
+                    merged.saved = std::move(step->saved);
+                    if (leading_delta.has_value()) {
+                        world::World scratch(components());
+                        scratch.set_file_reader([this](std::string_view path) {
+                            return assets_.read(path, world::kPrefabType);
+                        });
+                        if (world::restore_scene(scratch, merged.saved.scene, merged.saved.links)
+                                .ok() &&
+                            world::apply_world_delta(scratch, *leading_delta, true).ok()) {
+                            merged.saved = {world::save_scene(scratch), scratch.prefab_links()};
+                        }
+                    }
+                    merged.restores_world = true;
+                }
+            }
+            if (merged.history_id.empty()) {
+                merged.history_id = step->history_id;
+            }
+            std::ranges::move(step->calls, std::back_inserter(merged.calls));
+            std::ranges::move(step->files, std::back_inserter(merged.files));
+        }
     }
     undo_.erase(first, undo_.end());
     undo_.push_back(std::move(merged));
     if (record_history) {
         options_.history->close_change();
     }
+}
+
+std::size_t Session::undo_delta_steps() const noexcept {
+    std::size_t count = 0;
+    for (const Snapshot& snapshot : undo_) {
+        if (snapshot.restores_world && snapshot.delta.has_value()) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+std::size_t Session::undo_full_snapshot_steps() const noexcept {
+    std::size_t count = 0;
+    for (const Snapshot& snapshot : undo_) {
+        if (snapshot.restores_world && !snapshot.delta.has_value()) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+std::size_t Session::undo_touched_entities(std::size_t index) const noexcept {
+    if (index >= undo_.size() || !undo_[index].delta.has_value()) {
+        return 0;
+    }
+    return undo_[index].delta->entities.size();
 }
 
 std::vector<std::string> Session::undo_labels() const {
@@ -1665,6 +1790,7 @@ void Session::record_file_step(std::string label, std::string path,
     }
     Snapshot step{.label = std::move(label),
                   .saved = {},
+                  .delta = std::nullopt,
                   .calls = {},
                   .restores_world = false,
                   .files = {{std::move(path), std::move(before), std::move(after)}},
@@ -1998,6 +2124,16 @@ void Session::restore(const SavedWorld& saved) {
     const auto loaded = world::restore_scene(world_, saved.scene, saved.links);
     muted_events_ = false;
     SLASH_ASSERT(loaded.ok(), "a session snapshot failed to load");
+    net::multiplayer(world_).rebind();
+}
+
+void Session::restore_delta(const world::WorldDelta& delta, bool reverse) {
+    muted_events_ = true;
+    const auto applied = world::apply_world_delta(world_, delta, reverse);
+    muted_events_ = false;
+    SLASH_ASSERT(applied.ok(), "a session delta failed to apply");
+    physics2d::reset(world_);
+    physics3d::reset(world_);
     net::multiplayer(world_).rebind();
 }
 

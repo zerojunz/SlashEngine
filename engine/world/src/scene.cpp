@@ -1206,6 +1206,264 @@ json::Value diff_scenes(const ComponentRegistry& components, const json::Value& 
     return diff;
 }
 
+namespace {
+
+bool same_prefab_link(const std::optional<PrefabLink>& a, const std::optional<PrefabLink>& b) {
+    if (a.has_value() != b.has_value()) {
+        return false;
+    }
+    if (!a.has_value()) {
+        return true;
+    }
+    if (a->path != b->path) {
+        return false;
+    }
+    if (a->base == b->base) {
+        return true;
+    }
+    return a->base != nullptr && b->base != nullptr && *a->base == *b->base;
+}
+
+std::string scene_root_of(const json::Value& scene) {
+    if (!scene.is_object()) {
+        return {};
+    }
+    const json::Value* root = scene.find("root");
+    return root != nullptr && root->is_string() ? root->as_string() : std::string{};
+}
+
+struct ExpandedEntity {
+    std::optional<PrefabLink> prefab;
+    json::Value components = json::Object{}; // NOLINT(readability-redundant-member-init)
+};
+
+std::map<std::string, ExpandedEntity, std::less<>>
+expand_for_delta(const ComponentRegistry& components, const json::Value& scene,
+                 const PrefabLinks& links) {
+    std::map<std::string, ExpandedEntity, std::less<>> out;
+    const json::Value* entries = object_at(&scene, "entities");
+    if (entries == nullptr) {
+        return out;
+    }
+    const Resolver linked =
+        [&](const std::string& id,
+            const std::string& extends) -> Result<std::shared_ptr<const json::Value>> {
+        const auto link = links.find(id);
+        return link != links.end() && link->second.path == extends
+                   ? link->second.base
+                   : std::shared_ptr<const json::Value>();
+    };
+    std::string unused;
+    if (auto expanded = expand(components, entries->as_object(), linked, unused, true)) {
+        for (Made& entity : expanded.value()) {
+            ExpandedEntity row;
+            if (!entity.extends.empty()) {
+                row.prefab = PrefabLink{std::move(entity.extends), std::move(entity.base)};
+            }
+            row.components = std::move(entity.components);
+            out.emplace(std::move(entity.id), std::move(row));
+        }
+    }
+    return out;
+}
+
+}
+
+WorldDelta compute_world_delta(const ComponentRegistry& components, const json::Value& before,
+                               const PrefabLinks& before_links, const json::Value& after,
+                               const PrefabLinks& after_links) {
+    WorldDelta delta;
+    delta.root_before = scene_root_of(before);
+    delta.root_after = scene_root_of(after);
+
+    const auto old_entities = expand_for_delta(components, before, before_links);
+    const auto new_entities = expand_for_delta(components, after, after_links);
+
+    for (const auto& [id, old_row] : old_entities) {
+        const auto it = new_entities.find(id);
+        if (it == new_entities.end()) {
+            EntityDelta ed;
+            ed.existed_before = true;
+            ed.existed_after = false;
+            ed.prefab_before = old_row.prefab;
+            for (const auto& [comp, val] : old_row.components.as_object()) {
+                ed.components.emplace(comp, ComponentPatch{val, std::nullopt});
+            }
+            delta.entities.emplace(id, std::move(ed));
+            continue;
+        }
+        const ExpandedEntity& new_row = it->second;
+        EntityDelta ed;
+        ed.existed_before = true;
+        ed.existed_after = true;
+        ed.prefab_before = old_row.prefab;
+        ed.prefab_after = new_row.prefab;
+        const json::Object& old_comps = old_row.components.as_object();
+        const json::Object& new_comps = new_row.components.as_object();
+        for (const auto& [comp, old_val] : old_comps) {
+            const auto nit = new_comps.find(comp);
+            if (nit == new_comps.end()) {
+                ed.components.emplace(comp, ComponentPatch{old_val, std::nullopt});
+            } else if (!(old_val == nit->second)) {
+                ed.components.emplace(comp, ComponentPatch{old_val, nit->second});
+            }
+        }
+        for (const auto& [comp, new_val] : new_comps) {
+            if (!old_comps.contains(comp)) {
+                ed.components.emplace(comp, ComponentPatch{std::nullopt, new_val});
+            }
+        }
+        if (!ed.components.empty() || !same_prefab_link(ed.prefab_before, ed.prefab_after)) {
+            delta.entities.emplace(id, std::move(ed));
+        }
+    }
+
+    for (const auto& [id, new_row] : new_entities) {
+        if (old_entities.contains(id)) {
+            continue;
+        }
+        EntityDelta ed;
+        ed.existed_before = false;
+        ed.existed_after = true;
+        ed.prefab_after = new_row.prefab;
+        for (const auto& [comp, val] : new_row.components.as_object()) {
+            ed.components.emplace(comp, ComponentPatch{std::nullopt, val});
+        }
+        delta.entities.emplace(id, std::move(ed));
+    }
+
+    return delta;
+}
+
+Result<void> apply_world_delta(World& world, const WorldDelta& delta, bool reverse) {
+    for (const auto& [id, ed] : delta.entities) {
+        const bool want_exist = reverse ? ed.existed_before : ed.existed_after;
+        if (want_exist && world.find(id) == entt::null) {
+            auto made = is_part_id(id) ? world.create_part(id) : world.create(id);
+            if (!made) {
+                return made.error();
+            }
+        }
+    }
+
+    std::size_t dropped = 0;
+    for (const auto& [id, ed] : delta.entities) {
+        const bool want_exist = reverse ? ed.existed_before : ed.existed_after;
+        if (!want_exist) {
+            continue;
+        }
+        const entt::entity entity = world.find(id);
+        if (entity == entt::null) {
+            return make_error(ErrorCode::NotFound, "delta target entity \"" + id + "\" is missing");
+        }
+        const std::optional<PrefabLink>& want_prefab = reverse ? ed.prefab_before : ed.prefab_after;
+        if (want_prefab.has_value()) {
+            world.ecs().emplace_or_replace<PrefabLink>(entity, *want_prefab);
+        } else {
+            world.ecs().remove<PrefabLink>(entity);
+        }
+        for (const auto& [comp_name, patch] : ed.components) {
+            const ComponentType* type = world.components().find(comp_name);
+            if (type == nullptr) {
+                ++dropped;
+                continue;
+            }
+            const std::optional<json::Value>& want_val = reverse ? patch.before : patch.after;
+            if (!want_val.has_value()) {
+                if (type->has(world, entity)) {
+                    type->remove(world, entity);
+                }
+                continue;
+            }
+            if (type->has(world, entity)) {
+                type->remove(world, entity);
+            }
+            const std::string prefix =
+                entity_path(id) + "/components/" + json::pointer_escape(comp_name);
+            std::string path = prefix;
+            if (auto status = type->assign(world, entity, *want_val, path); !status) {
+                ++dropped;
+                (void)assign_what_fits(world, entity, *type, *want_val, prefix, path);
+            }
+        }
+    }
+
+    for (const auto& [id, ed] : delta.entities) {
+        const bool want_exist = reverse ? ed.existed_before : ed.existed_after;
+        if (!want_exist) {
+            if (const entt::entity entity = world.find(id); entity != entt::null) {
+                world.destroy(entity);
+            }
+        }
+    }
+
+    if (delta.root_before != delta.root_after) {
+        world.set_scene_root(reverse ? delta.root_before : delta.root_after);
+    }
+
+    if (dropped > 0) {
+        log::warn("a saved delta of the world no longer fits the component types; what doesn't "
+                  "fit was left out",
+                  {{"components", static_cast<std::int64_t>(dropped)}});
+    }
+    return {};
+}
+
+WorldDelta compose_world_deltas(const WorldDelta& first, const WorldDelta& second) {
+    WorldDelta out;
+    out.root_before = first.root_before;
+    out.root_after = second.root_after;
+
+    for (const auto& [id, f] : first.entities) {
+        const auto sit = second.entities.find(id);
+        if (sit == second.entities.end()) {
+            out.entities.emplace(id, f);
+            continue;
+        }
+        const EntityDelta& s = sit->second;
+        EntityDelta merged;
+        merged.existed_before = f.existed_before;
+        merged.existed_after = s.existed_after;
+        merged.prefab_before = f.prefab_before;
+        merged.prefab_after = s.prefab_after;
+
+        if (merged.existed_before || merged.existed_after) {
+            for (const auto& [comp, fp] : f.components) {
+                const auto sc = s.components.find(comp);
+                const std::optional<json::Value>& before_v = fp.before;
+                const std::optional<json::Value>& after_v =
+                    sc != s.components.end() ? sc->second.after : fp.after;
+                const bool same = (before_v.has_value() == after_v.has_value()) &&
+                                  (!before_v.has_value() || *before_v == *after_v);
+                if (!same) {
+                    merged.components.emplace(comp, ComponentPatch{before_v, after_v});
+                }
+            }
+            for (const auto& [comp, sp] : s.components) {
+                if (f.components.contains(comp)) {
+                    continue;
+                }
+                const bool same = (sp.before.has_value() == sp.after.has_value()) &&
+                                  (!sp.before.has_value() || *sp.before == *sp.after);
+                if (!same) {
+                    merged.components.emplace(comp, sp);
+                }
+            }
+            if (merged.existed_before != merged.existed_after || !merged.components.empty() ||
+                !same_prefab_link(merged.prefab_before, merged.prefab_after)) {
+                out.entities.emplace(id, std::move(merged));
+            }
+        }
+    }
+
+    for (const auto& [id, s] : second.entities) {
+        if (!first.entities.contains(id)) {
+            out.entities.emplace(id, s);
+        }
+    }
+    return out;
+}
+
 Result<std::string> format_scene(const ComponentRegistry& components, std::string_view text,
                                  const FileReader& reader) {
     auto parsed = json::parse(text);
