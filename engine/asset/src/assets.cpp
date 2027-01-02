@@ -256,14 +256,18 @@ struct Assets::State {
         }
 
         if (wait_flight != nullptr) {
-            std::unique_lock fl_lock(wait_flight->mutex);
-            wait_flight->cv.wait(fl_lock, [&]() { return wait_flight->done; });
-            if (wait_flight->result.has_value()) {
-                if (wait_flight->result->ok()) {
+            std::optional<Result<std::shared_ptr<detail::Record>>> waited_result;
+            {
+                std::unique_lock fl_lock(wait_flight->mutex);
+                wait_flight->cv.wait(fl_lock, [&]() { return wait_flight->done; });
+                waited_result = wait_flight->result;
+            }
+            if (waited_result.has_value()) {
+                if (waited_result->ok()) {
                     const std::scoped_lock lock(mutex);
-                    touch_lru_locked(key, wait_flight->result->value());
+                    touch_lru_locked(key, waited_result->value());
                 }
-                return *wait_flight->result;
+                return *waited_result;
             }
             return make_error(ErrorCode::Unknown, "concurrent asset load produced no result");
         }
@@ -916,7 +920,7 @@ std::vector<Assets::Change> Assets::poll() {
                                st ? std::string() : std::string("the file is missing")});
         }
         for (auto it = state_->loaded.begin(); it != state_->loaded.end();) {
-            State::LoadedEntry& entry = it->second;
+            const State::LoadedEntry& entry = it->second;
             const std::shared_ptr<detail::Record> record = entry.record.lock();
             if (record == nullptr) {
                 if (entry.retained_after_error) {
