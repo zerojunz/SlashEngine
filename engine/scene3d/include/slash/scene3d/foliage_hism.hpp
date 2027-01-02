@@ -3,6 +3,7 @@
 #include "slash/core/math.hpp"
 
 #include <array>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <map>

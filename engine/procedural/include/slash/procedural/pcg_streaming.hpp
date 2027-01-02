@@ -2,10 +2,11 @@
 
 #include "slash/procedural/pcg.hpp"
 
+#include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
