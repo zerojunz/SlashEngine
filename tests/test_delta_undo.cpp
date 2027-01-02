@@ -213,5 +213,203 @@ TEST_CASE("Delta undo preserves hierarchy references, history recording, and dry
 
     auto events = session.read_events(sub.value(), 32U);
     REQUIRE(events.has_value());
-    CHECK(events->events.size() >= 6U);
+    REQUIRE(events->events.size() >= 6U);
+    bool saw_undo_remove = false;
+    bool saw_redo_add = false;
+    for (const json::Value& ev : events->events) {
+        const json::Value* cmd = ev.find("command");
+        const json::Value* changes = ev.find("changes");
+        if (cmd == nullptr || changes == nullptr || !cmd->is_string() || !changes->is_object()) {
+            continue;
+        }
+        if (cmd->as_string() == "undo") {
+            if (const json::Value* rem = changes->find("removed");
+                rem != nullptr && rem->is_array() && !rem->as_array().empty()) {
+                saw_undo_remove = true;
+            }
+        }
+        if (cmd->as_string() == "redo") {
+            if (const json::Value* add = changes->find("added");
+                add != nullptr && add->is_array() && !add->as_array().empty()) {
+                saw_redo_add = true;
+            }
+        }
+    }
+    CHECK(saw_undo_remove);
+    CHECK(saw_redo_add);
+}
+
+TEST_CASE("Delta undo handles prefabs, scene parts, scene_root, component add/remove and "
+          "mixed merge_undo") {
+    const std::filesystem::path dir = make_temp_dir("slash_delta_undo_prefabs");
+    struct CleanDir {
+        std::filesystem::path path;
+        ~CleanDir() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    } clean{dir};
+    REQUIRE(platform::create_directories(dir.string()).ok());
+
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+    command::Registry commands;
+    command::register_builtin_commands(commands);
+    command::Session::SavedWorld alt_world;
+    commands.add(command::Command{
+        .name = "test.open_world",
+        .description = "Opens a saved world snapshot.",
+        .capabilities = {command::Capability::Edit},
+        .effect = command::Effect::Edit,
+        .params = json::Object{{"type", "object"}, {"additionalProperties", false}},
+        .handler = [&](command::Session& s, const json::Value&) -> command::Reply {
+            auto opened = s.open_world(alt_world, "alt.scene.json", false, alt_world.scene);
+            return opened ? command::Reply::success(json::Object{})
+                          : command::Reply::failure(opened.error());
+        },
+    });
+    command::SessionOptions opts;
+    opts.project_root = dir.string();
+    opts.capture_logs = false;
+    command::Session session(components, commands, opts);
+
+    REQUIRE(session.call("scene.new", json::Object{{"path", "tmpl.scene.json"}}).ok);
+    REQUIRE(session
+                .call("entity.create",
+                      json::Object{
+                          {"id", "hat"},
+                          {"components",
+                           json::Object{{"Transform2D",
+                                         json::Object{{"position", json::Array{0.0, -8.0}}}}}}})
+                .ok);
+    REQUIRE(session
+                .call("entity.create",
+                      json::Object{{"id", "body"},
+                                   {"components",
+                                    json::Object{{"Transform2D",
+                                                  json::Object{{"children", json::Array{"hat"}}}},
+                                                 {"Sprite2D", json::Object{}}}}})
+                .ok);
+    REQUIRE(session.call("scene.save", json::Object{{"root", "body"}}).ok);
+
+    REQUIRE(session.call("scene.new", json::Object{{"path", "main.scene.json"}}).ok);
+    const json::Value empty_main = world::save_scene(session.world());
+
+    REQUIRE(session
+                .call("entity.create",
+                      json::Object{
+                          {"id", "hero"},
+                          {"extends", "tmpl.scene.json"},
+                          {"components",
+                           json::Object{{"Transform2D",
+                                         json::Object{{"position", json::Array{10.0, 0.0}}}}}}})
+                .ok);
+    CHECK(session.undo_delta_steps() >= 1U);
+    const json::Value with_hero = world::save_scene(session.world());
+
+    REQUIRE(session
+                .call("component.set",
+                      json::Object{
+                          {"id", "hero/hat"},
+                          {"components",
+                           json::Object{{"Transform2D",
+                                         json::Object{{"position", json::Array{0.0, -14.0}}}}}}})
+                .ok);
+    const json::Value with_hat_override = world::save_scene(session.world());
+
+    REQUIRE(session.call("entity.destroy", json::Object{{"id", "hero/hat"}}).ok);
+    CHECK((session.world().find("hero/hat") == entt::null));
+    REQUIRE(session.undo().ok);
+    CHECK((session.world().find("hero/hat") != entt::null));
+    CHECK(world::save_scene(session.world()) == with_hat_override);
+
+    REQUIRE(session.undo().ok);
+    CHECK(world::save_scene(session.world()) == with_hero);
+    REQUIRE(session.undo().ok);
+    CHECK(world::save_scene(session.world()) == empty_main);
+    REQUIRE(session.redo().ok);
+    CHECK(world::save_scene(session.world()) == with_hero);
+
+    REQUIRE(session
+                .call("component.set",
+                      json::Object{{"id", "hero"},
+                                   {"components", json::Object{{"Collider2D", json::Object{}}}}})
+                .ok);
+    CHECK(session.world().ecs().all_of<world::Collider2D>(session.world().find("hero")));
+    REQUIRE(session
+                .call("component.remove",
+                      json::Object{{"id", "hero"}, {"components", json::Array{"Collider2D"}}})
+                .ok);
+    CHECK_FALSE(session.world().ecs().all_of<world::Collider2D>(session.world().find("hero")));
+    REQUIRE(session.undo().ok);
+    CHECK(session.world().ecs().all_of<world::Collider2D>(session.world().find("hero")));
+    REQUIRE(session.undo().ok);
+    CHECK_FALSE(session.world().ecs().all_of<world::Collider2D>(session.world().find("hero")));
+
+    REQUIRE(session.call("scene.save", json::Object{{"root", "hero"}}).ok);
+    const json::Value before_mixed = world::save_scene(session.world());
+    {
+        world::World alt(components);
+        auto alt_e = alt.create("alt_root");
+        REQUIRE(alt_e.ok());
+        alt.ecs().emplace<world::Transform2D>(alt_e.value());
+        alt_world = {world::save_scene(alt), alt.prefab_links()};
+    }
+    REQUIRE(session
+                .call("entity.create",
+                      json::Object{{"id", "extra"},
+                                   {"components", json::Object{{"Transform2D", json::Object{}}}}})
+                .ok);
+    REQUIRE(session.call("test.open_world", json::Object{}).ok);
+    CHECK((session.world().find("alt_root") != entt::null));
+    session.merge_undo(2U, "Edit then open alt");
+    CHECK(session.undo_full_snapshot_steps() >= 1U);
+    REQUIRE(session.undo().ok);
+    CHECK(world::save_scene(session.world()) == before_mixed);
+    CHECK((session.world().find("extra") == entt::null));
+    REQUIRE(session.redo().ok);
+    CHECK((session.world().find("alt_root") != entt::null));
+}
+
+TEST_CASE("compose_world_deltas handles destroy-recreate, modify-destroy, root changes, and "
+          "revert cancellation") {
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+
+    world::World w(components);
+    auto a = w.create("a");
+    REQUIRE(a.ok());
+    w.ecs().emplace<world::Transform3D>(a.value());
+    w.set_scene_root("a");
+    const json::Value s0 = world::save_scene(w);
+    const world::PrefabLinks l0 = w.prefab_links();
+
+    w.destroy(a.value());
+    w.set_scene_root("");
+    const json::Value s1 = world::save_scene(w);
+    const world::PrefabLinks l1 = w.prefab_links();
+
+    auto a2 = w.create("a");
+    REQUIRE(a2.ok());
+    world::Transform3D moved;
+    moved.position = {static_cast<real_t>(3), static_cast<real_t>(4), static_cast<real_t>(5)};
+    w.ecs().emplace<world::Transform3D>(a2.value(), moved);
+    w.set_scene_root("a");
+    const json::Value s2 = world::save_scene(w);
+    const world::PrefabLinks l2 = w.prefab_links();
+
+    const world::WorldDelta d01 = world::compute_world_delta(components, s0, l0, s1, l1);
+    const world::WorldDelta d12 = world::compute_world_delta(components, s1, l1, s2, l2);
+    const world::WorldDelta d02 = world::compose_world_deltas(d01, d12);
+
+    REQUIRE(world::apply_world_delta(w, d02, true).ok());
+    CHECK(world::save_scene(w) == s0);
+    CHECK(w.scene_root() == "a");
+    REQUIRE(world::apply_world_delta(w, d02, false).ok());
+    CHECK(world::save_scene(w) == s2);
+    CHECK(w.scene_root() == "a");
+
+    const world::WorldDelta d20 = world::compute_world_delta(components, s2, l2, s0, l0);
+    const world::WorldDelta roundtrip = world::compose_world_deltas(d02, d20);
+    CHECK(roundtrip.empty());
 }

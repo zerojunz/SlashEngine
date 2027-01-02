@@ -48,21 +48,21 @@ json::Value number_property(std::string_view description, double fallback) {
 
 struct NumberSetting {
     const char* name;
-    float Settings::* field;
+    float Settings::*field;
     double minimum;
     double maximum;
     const char* description;
 };
 struct WholeSetting {
     const char* name;
-    int Settings::* field;
+    int Settings::*field;
     int minimum;
     int maximum;
     const char* description;
 };
 struct SwitchSetting {
     const char* name;
-    bool Settings::* field;
+    bool Settings::*field;
     const char* description;
 };
 

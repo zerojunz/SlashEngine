@@ -1356,11 +1356,15 @@ Result<void> apply_world_delta(World& world, const WorldDelta& delta, bool rever
         if (entity == entt::null) {
             return make_error(ErrorCode::NotFound, "delta target entity \"" + id + "\" is missing");
         }
-        const std::optional<PrefabLink>& want_prefab = reverse ? ed.prefab_before : ed.prefab_after;
-        if (want_prefab.has_value()) {
-            world.ecs().emplace_or_replace<PrefabLink>(entity, *want_prefab);
-        } else {
-            world.ecs().remove<PrefabLink>(entity);
+        const bool had_exist = reverse ? ed.existed_after : ed.existed_before;
+        if (!had_exist || !same_prefab_link(ed.prefab_before, ed.prefab_after)) {
+            const std::optional<PrefabLink>& want_prefab =
+                reverse ? ed.prefab_before : ed.prefab_after;
+            if (want_prefab.has_value()) {
+                world.ecs().emplace_or_replace<PrefabLink>(entity, *want_prefab);
+            } else {
+                world.ecs().remove<PrefabLink>(entity);
+            }
         }
         for (const auto& [comp_name, patch] : ed.components) {
             const ComponentType* type = world.components().find(comp_name);

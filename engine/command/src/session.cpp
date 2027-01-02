@@ -962,7 +962,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         if (!world_changed) {
             before.saved = {};
             before.delta.reset();
-        } else if (opened == nullptr) {
+        } else if (opened == nullptr && before.calls.empty()) {
             if (!after) {
                 after = save();
             }
@@ -1576,7 +1576,7 @@ void Session::merge_undo(std::size_t steps, std::string label) {
                 if (step->delta.has_value()) {
                     leading_delta = leading_delta.has_value()
                                         ? world::compose_world_deltas(*leading_delta, *step->delta)
-                                        : *step->delta;
+                                        : std::move(step->delta);
                 } else {
                     merged.saved = std::move(step->saved);
                     if (leading_delta.has_value()) {
@@ -1584,9 +1584,18 @@ void Session::merge_undo(std::size_t steps, std::string label) {
                         scratch.set_file_reader([this](std::string_view path) {
                             return assets_.read(path, world::kPrefabType);
                         });
-                        if (world::restore_scene(scratch, merged.saved.scene, merged.saved.links)
-                                .ok() &&
-                            world::apply_world_delta(scratch, *leading_delta, true).ok()) {
+                        if (auto restored = world::restore_scene(scratch, merged.saved.scene,
+                                                                 merged.saved.links);
+                            !restored) {
+                            log::warn("merge_undo could not restore base snapshot before leading "
+                                      "delta",
+                                      {{"detail", restored.error().message}});
+                        } else if (auto rewound =
+                                       world::apply_world_delta(scratch, *leading_delta, true);
+                                   !rewound) {
+                            log::warn("merge_undo could not rewind leading delta",
+                                      {{"detail", rewound.error().message}});
+                        } else {
                             merged.saved = {world::save_scene(scratch), scratch.prefab_links()};
                         }
                     }
@@ -2128,12 +2137,46 @@ void Session::restore(const SavedWorld& saved) {
 }
 
 void Session::restore_delta(const world::WorldDelta& delta, bool reverse) {
+    if (delta.empty()) {
+        return;
+    }
+    const auto touches_any = [&](const std::initializer_list<std::string_view>& names) {
+        for (const auto& [id, ed] : delta.entities) {
+            for (const auto& [comp, unused] : ed.components) {
+                (void)unused;
+                if (std::ranges::find(names, comp) != names.end()) {
+                    return true;
+                }
+            }
+            if (const entt::entity e = world_.find(id); e != entt::null) {
+                for (const std::string_view name : names) {
+                    if (const world::ComponentType* type = components().find(name);
+                        type != nullptr && type->has(world_, e)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    };
+    const bool reset_2d = touches_any({"RigidBody2D", "StaticBody2D", "CharacterBody2D",
+                                       "Collider2D", "Zone2D", "Joint2D", "Destructible2D",
+                                       "Ragdoll2D", "Cloth2D", "Fluid2D", "Water2D", "Vehicle2D"});
+    const bool reset_3d =
+        touches_any({"RigidBody3D", "StaticBody3D", "CharacterBody3D", "Collider3D", "Zone3D",
+                     "Joint3D", "Destructible3D", "Ragdoll3D", "Cloth3D", "SoftBody3D", "Fluid3D",
+                     "Water3D", "Vehicle3D"});
+
     muted_events_ = true;
     const auto applied = world::apply_world_delta(world_, delta, reverse);
     muted_events_ = false;
     SLASH_ASSERT(applied.ok(), "a session delta failed to apply");
-    physics2d::reset(world_);
-    physics3d::reset(world_);
+    if (reset_2d) {
+        physics2d::reset(world_);
+    }
+    if (reset_3d) {
+        physics3d::reset(world_);
+    }
     net::multiplayer(world_).rebind();
 }
 
