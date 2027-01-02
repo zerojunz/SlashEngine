@@ -26,13 +26,28 @@ namespace {
     return static_cast<std::uint8_t>(std::clamp(scaled, 0.0F, 255.0F));
 }
 
+[[nodiscard]] std::optional<std::int32_t> floor_to_i32(double v) noexcept {
+    if (!std::isfinite(v)) {
+        return std::nullopt;
+    }
+    const double f = std::floor(v);
+    if (f < static_cast<double>(std::numeric_limits<std::int32_t>::min()) ||
+        f > static_cast<double>(std::numeric_limits<std::int32_t>::max())) {
+        return std::nullopt;
+    }
+    return static_cast<std::int32_t>(f);
+}
+
 [[nodiscard]] float dist_sq_point_segment_xz(float px, float pz, const Vec3& a, const Vec3& b,
                                              float& out_y) noexcept {
-    const double ax = static_cast<double>(a.x);
-    const double ay = static_cast<double>(a.y);
-    const double az = static_cast<double>(a.z);
-    const double abx = static_cast<double>(b.x) - ax;
-    const double abz = static_cast<double>(b.z) - az;
+    const double ax = a.x;
+    const double ay = a.y;
+    const double az = a.z;
+    const double bx = b.x;
+    const double by = b.y;
+    const double bz = b.z;
+    const double abx = bx - ax;
+    const double abz = bz - az;
     const double len_sq = abx * abx + abz * abz;
     double t = 0.0;
     if (len_sq > 1.0e-8) {
@@ -41,7 +56,7 @@ namespace {
     }
     const double cx = ax + abx * t;
     const double cz = az + abz * t;
-    out_y = static_cast<float>(ay + (static_cast<double>(b.y) - ay) * t);
+    out_y = static_cast<float>(ay + (by - ay) * t);
     const double dx = static_cast<double>(px) - cx;
     const double dz = static_cast<double>(pz) - cz;
     return static_cast<float>(dx * dx + dz * dz);
@@ -49,9 +64,9 @@ namespace {
 
 [[nodiscard]] std::array<float, 3> triplanar_sample(const RvtBiomeLayer& layer, float wx, float wy,
                                                     float wz, const Vec3& normal) noexcept {
-    const float nx = static_cast<float>(std::fabs(static_cast<double>(normal.x)));
-    const float ny = static_cast<float>(std::fabs(static_cast<double>(normal.y)));
-    const float nz = static_cast<float>(std::fabs(static_cast<double>(normal.z)));
+    const float nx = std::fabs(slash::to_float(normal.x));
+    const float ny = std::fabs(slash::to_float(normal.y));
+    const float nz = std::fabs(slash::to_float(normal.z));
     const float wx_w = nx * nx;
     const float wy_w = ny * ny;
     const float wz_w = nz * nz;
@@ -70,13 +85,70 @@ namespace {
             clamp01(layer.albedo[2] * mod)};
 }
 
+void visit_cdlod_node(const TerrainTile& t, const Vec3& viewer, float range0, int ox, int oz,
+                      int span_x, int span_z, int lod, std::vector<CdlodNode>& out) {
+    const double inv_cells = 1.0 / static_cast<double>(std::max(t.resolution - 1, 1));
+    const double tile_w = t.world_size;
+    const double wx0 =
+        static_cast<double>(t.coord.tx) * tile_w + static_cast<double>(ox) * inv_cells * tile_w;
+    const double wz0 =
+        static_cast<double>(t.coord.tz) * tile_w + static_cast<double>(oz) * inv_cells * tile_w;
+    const double wx1 = wx0 + static_cast<double>(span_x) * inv_cells * tile_w;
+    const double wz1 = wz0 + static_cast<double>(span_z) * inv_cells * tile_w;
+
+    const double vx = viewer.x;
+    const double vy = viewer.y;
+    const double vz = viewer.z;
+    const double cx = std::clamp(vx, wx0, wx1);
+    const double cy =
+        std::clamp(vy, static_cast<double>(t.min_height), static_cast<double>(t.max_height));
+    const double cz = std::clamp(vz, wz0, wz1);
+    const double dx = vx - cx;
+    const double dy = vy - cy;
+    const double dz = vz - cz;
+    const float dist = static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz));
+
+    const float lod_range = range0 * static_cast<float>(1 << lod);
+    if (lod > 0 && span_x >= 2 && span_z >= 2 &&
+        dist < range0 * static_cast<float>(1 << (lod - 1))) {
+        const int hx = span_x / 2;
+        const int hz = span_z / 2;
+        visit_cdlod_node(t, viewer, range0, ox, oz, hx, hz, lod - 1, out);
+        visit_cdlod_node(t, viewer, range0, ox + hx, oz, span_x - hx, hz, lod - 1, out);
+        visit_cdlod_node(t, viewer, range0, ox, oz + hz, hx, span_z - hz, lod - 1, out);
+        visit_cdlod_node(t, viewer, range0, ox + hx, oz + hz, span_x - hx, span_z - hz, lod - 1,
+                         out);
+        return;
+    }
+
+    const float morph_start = lod_range * 0.65F;
+    const float morph = (lod_range > morph_start)
+                            ? smoothstep01((dist - morph_start) / (lod_range - morph_start))
+                            : 0.0F;
+    out.push_back(CdlodNode{
+        .coord = t.coord,
+        .origin_x = ox,
+        .origin_z = oz,
+        .span_x = span_x,
+        .span_z = span_z,
+        .lod = lod,
+        .morph_factor = morph,
+    });
+}
+
 }
 
 void TerrainTileGrid::configure(int tile_resolution, float tile_world_size, float load_radius,
                                 float unload_radius) {
-    tile_resolution_ = std::clamp(tile_resolution, 3, 1025);
-    tile_world_size_ =
+    const int new_res = std::clamp(tile_resolution, 3, 1025);
+    const float new_size =
         (std::isfinite(tile_world_size) && tile_world_size > 1.0e-3F) ? tile_world_size : 64.0F;
+    if (new_res != tile_resolution_ || new_size != tile_world_size_) {
+        tiles_.clear();
+        dirty_patches_.clear();
+    }
+    tile_resolution_ = new_res;
+    tile_world_size_ = new_size;
     load_radius_ = (std::isfinite(load_radius) && load_radius > 0.0F) ? load_radius : 128.0F;
     const float raw_unload = (std::isfinite(unload_radius) && unload_radius > 0.0F)
                                  ? unload_radius
@@ -95,7 +167,7 @@ bool TerrainTileGrid::set_tile(TerrainTileCoord coord, std::vector<float> height
             h = 0.0F;
         }
     }
-    auto it = tiles_.find(coord);
+    const auto it = tiles_.find(coord);
     const std::uint64_t next_rev = (it != tiles_.end()) ? (it->second.revision + 1U) : 1U;
     TerrainTile tile;
     tile.coord = coord;
@@ -140,23 +212,35 @@ TerrainStreamingReport TerrainTileGrid::update_streaming(
         return report;
     }
 
-    const float inv_size = 1.0F / tile_world_size_;
-    const std::int32_t center_tx = static_cast<std::int32_t>(std::floor(viewer.x * inv_size));
-    const std::int32_t center_tz = static_cast<std::int32_t>(std::floor(viewer.z * inv_size));
-    const int tile_reach =
-        std::clamp(static_cast<int>(std::ceil(load_radius_ * inv_size)) + 1, 0, 64);
-    const float load_sq = load_radius_ * load_radius_;
-    const float unload_sq = unload_radius_ * unload_radius_;
+    const double inv_size = 1.0 / static_cast<double>(tile_world_size_);
+    const double vx = viewer.x;
+    const double vz = viewer.z;
+    const auto center_tx_opt = floor_to_i32(vx * inv_size);
+    const auto center_tz_opt = floor_to_i32(vz * inv_size);
+    if (!center_tx_opt.has_value() || !center_tz_opt.has_value()) {
+        report.resident = tiles_.size();
+        return report;
+    }
+    const std::int64_t center_tx = *center_tx_opt;
+    const std::int64_t center_tz = *center_tz_opt;
+    const double reach_d = std::ceil(static_cast<double>(load_radius_) * inv_size);
+    const int tile_reach = (!std::isfinite(reach_d) || reach_d >= 64.0)
+                               ? 64
+                               : std::clamp(static_cast<int>(reach_d) + 1, 0, 64);
+    const double load_sq = static_cast<double>(load_radius_) * static_cast<double>(load_radius_);
+    const double unload_sq =
+        static_cast<double>(unload_radius_) * static_cast<double>(unload_radius_);
 
     std::vector<TerrainTileCoord> to_evict;
     for (const auto& [coord, t] : tiles_) {
+        (void)t;
         const double cx =
             (static_cast<double>(coord.tx) + 0.5) * static_cast<double>(tile_world_size_);
         const double cz =
             (static_cast<double>(coord.tz) + 0.5) * static_cast<double>(tile_world_size_);
-        const double dx = cx - static_cast<double>(viewer.x);
-        const double dz = cz - static_cast<double>(viewer.z);
-        if (dx * dx + dz * dz > static_cast<double>(unload_sq)) {
+        const double dx = cx - vx;
+        const double dz = cz - vz;
+        if (dx * dx + dz * dz > unload_sq) {
             to_evict.push_back(coord);
         }
     }
@@ -167,9 +251,17 @@ TerrainStreamingReport TerrainTileGrid::update_streaming(
     }
 
     if (generator) {
+        constexpr std::int64_t kI32Min = std::numeric_limits<std::int32_t>::min();
+        constexpr std::int64_t kI32Max = std::numeric_limits<std::int32_t>::max();
         for (int dz_t = -tile_reach; dz_t <= tile_reach; ++dz_t) {
             for (int dx_t = -tile_reach; dx_t <= tile_reach; ++dx_t) {
-                const TerrainTileCoord coord{center_tx + dx_t, center_tz + dz_t};
+                const std::int64_t tx64 = center_tx + dx_t;
+                const std::int64_t tz64 = center_tz + dz_t;
+                if (tx64 < kI32Min || tx64 > kI32Max || tz64 < kI32Min || tz64 > kI32Max) {
+                    continue;
+                }
+                const TerrainTileCoord coord{static_cast<std::int32_t>(tx64),
+                                             static_cast<std::int32_t>(tz64)};
                 if (tiles_.contains(coord)) {
                     continue;
                 }
@@ -177,9 +269,9 @@ TerrainStreamingReport TerrainTileGrid::update_streaming(
                     (static_cast<double>(coord.tx) + 0.5) * static_cast<double>(tile_world_size_);
                 const double cz =
                     (static_cast<double>(coord.tz) + 0.5) * static_cast<double>(tile_world_size_);
-                const double dx = cx - static_cast<double>(viewer.x);
-                const double dz = cz - static_cast<double>(viewer.z);
-                if (dx * dx + dz * dz <= static_cast<double>(load_sq)) {
+                const double dx = cx - vx;
+                const double dz = cz - vz;
+                if (dx * dx + dz * dz <= load_sq) {
                     std::vector<float> h = generator(coord);
                     if (set_tile(coord, std::move(h))) {
                         ++report.loaded;
@@ -197,17 +289,26 @@ std::optional<float> TerrainTileGrid::sample_height(float world_x, float world_z
     if (!std::isfinite(world_x) || !std::isfinite(world_z)) {
         return std::nullopt;
     }
-    const float inv_size = 1.0F / tile_world_size_;
-    const std::int32_t tx = static_cast<std::int32_t>(std::floor(world_x * inv_size));
-    const std::int32_t tz = static_cast<std::int32_t>(std::floor(world_z * inv_size));
+    const double inv_size = 1.0 / static_cast<double>(tile_world_size_);
+    const auto tx_opt = floor_to_i32(static_cast<double>(world_x) * inv_size);
+    const auto tz_opt = floor_to_i32(static_cast<double>(world_z) * inv_size);
+    if (!tx_opt.has_value() || !tz_opt.has_value()) {
+        return std::nullopt;
+    }
+    const std::int32_t tx = *tx_opt;
+    const std::int32_t tz = *tz_opt;
     const TerrainTile* t = tile({tx, tz});
     if (t == nullptr || t->resolution < 2) {
         return std::nullopt;
     }
-    const float local_x = (world_x - static_cast<float>(tx) * tile_world_size_) * inv_size;
-    const float local_z = (world_z - static_cast<float>(tz) * tile_world_size_) * inv_size;
-    const float fx = std::clamp(local_x, 0.0F, 1.0F) * static_cast<float>(t->resolution - 1);
-    const float fz = std::clamp(local_z, 0.0F, 1.0F) * static_cast<float>(t->resolution - 1);
+    const double local_x =
+        (static_cast<double>(world_x) - static_cast<double>(tx) * tile_world_size_) * inv_size;
+    const double local_z =
+        (static_cast<double>(world_z) - static_cast<double>(tz) * tile_world_size_) * inv_size;
+    const float fx =
+        static_cast<float>(std::clamp(local_x, 0.0, 1.0)) * static_cast<float>(t->resolution - 1);
+    const float fz =
+        static_cast<float>(std::clamp(local_z, 0.0, 1.0)) * static_cast<float>(t->resolution - 1);
     const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, t->resolution - 1);
     const int z0 = std::clamp(static_cast<int>(std::floor(fz)), 0, t->resolution - 1);
     const int x1 = std::min(x0 + 1, t->resolution - 1);
@@ -233,21 +334,23 @@ Vec3 TerrainTileGrid::sample_normal(float world_x, float world_z) const noexcept
     if (!hc.has_value()) {
         return {0.0F, 1.0F, 0.0F};
     }
-    const float hl = sample_height(world_x - step, world_z).value_or(*hc);
-    const float hr = sample_height(world_x + step, world_z).value_or(*hc);
-    const float hd = sample_height(world_x, world_z - step).value_or(*hc);
-    const float hu = sample_height(world_x, world_z + step).value_or(*hc);
-    const float dx = (hr - hl) / (2.0F * step);
-    const float dz = (hu - hd) / (2.0F * step);
-    const Vec3 raw{-dx, 1.0F, -dz};
-    const double len = std::sqrt(static_cast<double>(raw.x) * static_cast<double>(raw.x) +
-                                 static_cast<double>(raw.y) * static_cast<double>(raw.y) +
-                                 static_cast<double>(raw.z) * static_cast<double>(raw.z));
+    const auto hl = sample_height(world_x - step, world_z);
+    const auto hr = sample_height(world_x + step, world_z);
+    const auto hd = sample_height(world_x, world_z - step);
+    const auto hu = sample_height(world_x, world_z + step);
+    const float x_span = (hl.has_value() ? step : 0.0F) + (hr.has_value() ? step : 0.0F);
+    const float z_span = (hd.has_value() ? step : 0.0F) + (hu.has_value() ? step : 0.0F);
+    const float dx = x_span > 1.0e-6F ? (hr.value_or(*hc) - hl.value_or(*hc)) / x_span : 0.0F;
+    const float dz = z_span > 1.0e-6F ? (hu.value_or(*hc) - hd.value_or(*hc)) / z_span : 0.0F;
+    const double raw_x = -dx;
+    const double raw_y = 1.0;
+    const double raw_z = -dz;
+    const double len = std::sqrt(raw_x * raw_x + raw_y * raw_y + raw_z * raw_z);
     if (!std::isfinite(len) || len <= 1.0e-6) {
         return {0.0F, 1.0F, 0.0F};
     }
-    const auto inv_len = static_cast<real_t>(1.0 / len);
-    return {raw.x * inv_len, raw.y * inv_len, raw.z * inv_len};
+    return {static_cast<real_t>(raw_x / len), static_cast<real_t>(raw_y / len),
+            static_cast<real_t>(raw_z / len)};
 }
 
 std::vector<CdlodNode> TerrainTileGrid::select_cdlod_nodes(Vec3 viewer, float base_lod_range,
@@ -261,55 +364,14 @@ std::vector<CdlodNode> TerrainTileGrid::select_cdlod_nodes(Vec3 viewer, float ba
                              : tile_world_size_;
     const int clamped_max_lod = std::clamp(max_lod, 0, 8);
 
-    std::function<void(const TerrainTile&, int, int, int, int)> visit =
-        [&](const TerrainTile& t, int ox, int oz, int span, int lod) {
-            const float inv_cells = 1.0F / static_cast<float>(std::max(t.resolution - 1, 1));
-            const float wx0 = static_cast<float>(t.coord.tx) * t.world_size +
-                              static_cast<float>(ox) * inv_cells * t.world_size;
-            const float wz0 = static_cast<float>(t.coord.tz) * t.world_size +
-                              static_cast<float>(oz) * inv_cells * t.world_size;
-            const float wx1 = wx0 + static_cast<float>(span) * inv_cells * t.world_size;
-            const float wz1 = wz0 + static_cast<float>(span) * inv_cells * t.world_size;
-
-            const float cx = std::clamp(static_cast<float>(viewer.x), wx0, wx1);
-            const float cy = std::clamp(static_cast<float>(viewer.y), t.min_height, t.max_height);
-            const float cz = std::clamp(static_cast<float>(viewer.z), wz0, wz1);
-            const float dx = static_cast<float>(viewer.x) - cx;
-            const float dy = static_cast<float>(viewer.y) - cy;
-            const float dz = static_cast<float>(viewer.z) - cz;
-            const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-
-            const float lod_range = range0 * static_cast<float>(1 << lod);
-            if (lod > 0 && span >= 2 && dist < range0 * static_cast<float>(1 << (lod - 1))) {
-                const int half = span / 2;
-                visit(t, ox, oz, half, lod - 1);
-                visit(t, ox + half, oz, span - half, lod - 1);
-                visit(t, ox, oz + half, half, lod - 1);
-                visit(t, ox + half, oz + half, span - half, lod - 1);
-                return;
-            }
-
-            const float morph_start = lod_range * 0.65F;
-            const float morph = (lod_range > morph_start)
-                                    ? smoothstep01((dist - morph_start) / (lod_range - morph_start))
-                                    : 0.0F;
-            out.push_back(CdlodNode{
-                .coord = t.coord,
-                .origin_x = ox,
-                .origin_z = oz,
-                .span = span,
-                .lod = lod,
-                .morph_factor = morph,
-            });
-        };
-
     for (const auto& [coord, t] : tiles_) {
+        (void)coord;
         const int cells = std::max(t.resolution - 1, 1);
         int root_lod = 0;
         while (root_lod < clamped_max_lod && (cells >> (root_lod + 1)) >= 2) {
             ++root_lod;
         }
-        visit(t, 0, 0, cells, root_lod);
+        visit_cdlod_node(t, viewer, range0, 0, 0, cells, cells, root_lod, out);
     }
     return out;
 }
@@ -379,15 +441,17 @@ TerrainSplineResult TerrainTileGrid::carve_spline(const TerrainSplineStroke& str
     if (outer <= 0.0F) {
         return res;
     }
-    float s_min_x = static_cast<float>(stroke.control_points[0].x);
-    float s_max_x = static_cast<float>(stroke.control_points[0].x);
-    float s_min_z = static_cast<float>(stroke.control_points[0].z);
-    float s_max_z = static_cast<float>(stroke.control_points[0].z);
+    float s_min_x = slash::to_float(stroke.control_points[0].x);
+    float s_max_x = slash::to_float(stroke.control_points[0].x);
+    float s_min_z = slash::to_float(stroke.control_points[0].z);
+    float s_max_z = slash::to_float(stroke.control_points[0].z);
     for (const Vec3& p : stroke.control_points) {
-        s_min_x = std::min(s_min_x, static_cast<float>(p.x));
-        s_max_x = std::max(s_max_x, static_cast<float>(p.x));
-        s_min_z = std::min(s_min_z, static_cast<float>(p.z));
-        s_max_z = std::max(s_max_z, static_cast<float>(p.z));
+        const float px = slash::to_float(p.x);
+        const float pz = slash::to_float(p.z);
+        s_min_x = std::min(s_min_x, px);
+        s_max_x = std::max(s_max_x, px);
+        s_min_z = std::min(s_min_z, pz);
+        s_max_z = std::max(s_max_z, pz);
     }
     s_min_x -= outer;
     s_max_x += outer;
@@ -418,7 +482,7 @@ TerrainSplineResult TerrainTileGrid::carve_spline(const TerrainSplineStroke& str
                 if (wx < s_min_x || wx > s_max_x) {
                     continue;
                 }
-                float best_d2 = outer_sq + 1.0F;
+                float best_d2 = std::numeric_limits<float>::infinity();
                 float best_y = 0.0F;
                 for (std::size_t s = 0U; s + 1U < stroke.control_points.size(); ++s) {
                     float seg_y = 0.0F;
@@ -479,7 +543,7 @@ std::vector<TerrainDirtyPatch> TerrainTileGrid::consume_dirty_patches() {
 }
 
 void TerrainTileGrid::mark_dirty_sample(TerrainTile& tile, int gx, int gz) {
-    auto it = dirty_patches_.find(tile.coord);
+    const auto it = dirty_patches_.find(tile.coord);
     if (it == dirty_patches_.end()) {
         dirty_patches_[tile.coord] = TerrainDirtyPatch{
             .tx = tile.coord.tx,
@@ -543,7 +607,7 @@ RvtSurfaceSample TerrainRvtAtlas::evaluate_surface(const TerrainTileGrid& grid, 
     }
     const float h = grid.sample_height(world_x, world_z).value_or(0.0F);
     const Vec3 n = grid.sample_normal(world_x, world_z);
-    const float slope = clamp01(1.0F - std::clamp(static_cast<float>(n.y), 0.0F, 1.0F));
+    const float slope = clamp01(1.0F - std::clamp(slash::to_float(n.y), 0.0F, 1.0F));
     const float cliff_blend = smoothstep01((slope - cliff_slope_threshold_) /
                                            std::max(1.0F - cliff_slope_threshold_, 0.05F));
 
@@ -561,12 +625,8 @@ RvtSurfaceSample TerrainRvtAtlas::evaluate_surface(const TerrainTileGrid& grid, 
         if (slope < layer.slope_min || slope > layer.slope_max) {
             continue;
         }
-        float w = 1.0F;
-        if (layer.triplanar) {
-            w = 0.1F + cliff_blend * 4.0F;
-        } else {
-            w = std::max(0.05F, 1.0F - cliff_blend);
-        }
+        const float w =
+            layer.triplanar ? (0.1F + cliff_blend * 4.0F) : std::max(0.05F, 1.0F - cliff_blend);
         const std::array<float, 3> c =
             layer.triplanar ? triplanar_sample(layer, world_x, h, world_z, n) : layer.albedo;
         accum_albedo[0] += c[0] * w;
@@ -602,7 +662,7 @@ const RvtPhysicalPage* TerrainRvtAtlas::request_page(const TerrainTileGrid& grid
     if (key.mip > 8U) {
         return nullptr;
     }
-    if (auto it = page_table_.find(key); it != page_table_.end()) {
+    if (const auto it = page_table_.find(key); it != page_table_.end()) {
         it->second.last_used_tick = tick;
         if (it->second.dirty) {
             bake_page(grid, it->second);
@@ -651,14 +711,19 @@ std::size_t TerrainRvtAtlas::invalidate_world_rect(float min_x, float min_z, flo
     if (min_z > max_z) {
         std::swap(min_z, max_z);
     }
+    const double d_min_x = min_x;
+    const double d_min_z = min_z;
+    const double d_max_x = max_x;
+    const double d_max_z = max_z;
     std::size_t invalidated = 0U;
     for (auto& [key, page] : page_table_) {
-        const float size = page_world_size_ * static_cast<float>(1U << key.mip);
-        const float px0 = static_cast<float>(key.page_x) * size;
-        const float pz0 = static_cast<float>(key.page_z) * size;
-        const float px1 = px0 + size;
-        const float pz1 = pz0 + size;
-        if (px1 >= min_x && px0 <= max_x && pz1 >= min_z && pz0 <= max_z) {
+        const double size =
+            static_cast<double>(page_world_size_) * static_cast<double>(1U << key.mip);
+        const double px0 = static_cast<double>(key.page_x) * size;
+        const double pz0 = static_cast<double>(key.page_z) * size;
+        const double px1 = px0 + size;
+        const double pz1 = pz0 + size;
+        if (px1 >= d_min_x && px0 <= d_max_x && pz1 >= d_min_z && pz0 <= d_max_z) {
             page.dirty = true;
             ++invalidated;
         }

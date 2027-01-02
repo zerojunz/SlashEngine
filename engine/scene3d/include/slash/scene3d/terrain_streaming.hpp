@@ -3,6 +3,7 @@
 #include "slash/core/math.hpp"
 
 #include <array>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -60,7 +61,8 @@ struct CdlodNode {
     TerrainTileCoord coord{}; // NOLINT(readability-redundant-member-init)
     int origin_x = 0;
     int origin_z = 0;
-    int span = 0;
+    int span_x = 0;
+    int span_z = 0;
     int lod = 0;
     float morph_factor = 0.0F;
 };
@@ -72,7 +74,6 @@ struct TerrainSplineStroke {
     float depth_offset = 0.0F;
     bool flatten_to_spline = true;
     bool carve_river = false;
-    std::uint32_t stamp_layer = 0U;
 };
 
 struct TerrainSplineResult {

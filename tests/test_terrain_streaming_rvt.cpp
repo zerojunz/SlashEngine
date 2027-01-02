@@ -2,7 +2,6 @@
 
 #include <doctest/doctest.h>
 
-#include <cmath>
 #include <string>
 #include <vector>
 
@@ -21,7 +20,7 @@ TEST_CASE(
     grid.configure(17, 64.0F, 96.0F, 140.0F);
 
     const auto gen = [](TerrainTileCoord c) {
-        std::vector<float> h(17U * 17U, 0.0F);
+        std::vector<float> h(std::size_t{17} * 17U, 0.0F);
         for (int z = 0; z < 17; ++z) {
             for (int x = 0; x < 17; ++x) {
                 h[static_cast<std::size_t>(z) * 17U + static_cast<std::size_t>(x)] =
@@ -64,7 +63,7 @@ TEST_CASE("TerrainRvtAtlas supports 64+ biome layers, triplanar cliffs, LRU pagi
           "carving invalidation") {
     TerrainTileGrid grid;
     grid.configure(33, 64.0F, 128.0F, 192.0F);
-    std::vector<float> cliff(33U * 33U, 0.0F);
+    std::vector<float> cliff(std::size_t{33} * 33U, 0.0F);
     for (int z = 0; z < 33; ++z) {
         for (int x = 0; x < 33; ++x) {
             cliff[static_cast<std::size_t>(z) * 33U + static_cast<std::size_t>(x)] =
@@ -99,7 +98,7 @@ TEST_CASE("TerrainRvtAtlas supports 64+ biome layers, triplanar cliffs, LRU pagi
         const RvtPhysicalPage* page =
             rvt.request_page(grid, {p, 0, 0U}, static_cast<std::uint64_t>(p + 1));
         REQUIRE(page != nullptr);
-        CHECK(page->rgba_albedo.size() == 16U * 16U * 4U);
+        CHECK(page->rgba_albedo.size() == std::size_t{16} * 16U * 4U);
     }
     CHECK(rvt.resident_page_count() == 4U);
     CHECK(rvt.eviction_count() == 2U);
