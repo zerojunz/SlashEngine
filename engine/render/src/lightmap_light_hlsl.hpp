@@ -7,7 +7,8 @@
 
 namespace slash::render::shaders {
 
-inline constexpr char kLightmapLightHlsl[] = R"hlsl(struct Hit
+inline constexpr const char* kLightmapLightHlsl[] = {
+    R"hlsl(struct Hit
 {
     uint kind;
     float _distance;
@@ -312,7 +313,7 @@ float3 environment_color(float3 ray_dir)
     float fy = floor(yy);
     float tx = x - fx;
     float ty = yy - fy;
-  )hlsl"
+  )hlsl",
     R"hlsl(  int param_1 = int(fx);
     int param_2 = w;
     int x0 = wrap(param_1, param_2);
@@ -565,7 +566,7 @@ float3 direct_light(float3 position, float3 normal, uint index, bool soft_shadow
     {
         light_pos = light.position.xyz;
         float3 param_1 = light_pos - position;
-        light_dir = unit(param_1);)hlsl"
+        light_dir = unit(param_1);)hlsl",
     R"hlsl(
         dist = length(position - light_pos);
         if (dist > range)
@@ -763,7 +764,7 @@ float3 hemisphere_cosine_weighted_direction(inout uint _noise)
 {
     uint param = _noise;
     float _276 = randomize(param);
-    _noise = p)hlsl"
+    _noise = p)hlsl",
     R"hlsl(aram;
     float _noise1 = _276;
     uint param_1 = _noise;
@@ -1001,7 +1002,7 @@ void direct_pass(int slice, int x, int y)
         int param_6 = slice;
         int param_7 = x - 1;
         int param_8 = y;
-        float4 left = fetch_position(param_6,)hlsl"
+        float4 left = fetch_position(param_6,)hlsl",
     R"hlsl( param_7, param_8);
         neighbor = float4(left.xyz, neighbor.w);
     }
@@ -1255,7 +1256,7 @@ void main(SPIRV_Cross_Input stage_input)
     gl_GlobalInvocationID = stage_input.gl_GlobalInvocationID;
     comp_main();
 }
-)hlsl";
+)hlsl"};
 
 inline constexpr int kLightmapLightHlslSlots[][2] = {{0, -1}, {1, -1}, {2, -1}, {3, -1}, {4, -1}, {5, -1}, {6, -1}, {7, -1}, {8, -1}, {9, -1}, {10, -1}, {12, -1}, {13, -1}, {11, -1}, {14, -1}};
 

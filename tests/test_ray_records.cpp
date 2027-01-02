@@ -23,6 +23,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -44,30 +46,41 @@ SDL_GPUTexture* fake_texture(std::uintptr_t n) {
     return reinterpret_cast<SDL_GPUTexture*>(n * 16); // NOLINT(performance-no-int-to-ptr)
 }
 
+std::string join_pieces(std::span<const char* const> pieces) {
+    std::string out;
+    for (const char* piece : pieces) {
+        out += piece;
+    }
+    return out;
+}
+
 }
 
 TEST_CASE("the ray shaders' MSL was made from the GLSL their SPIR-V was") {
     CHECK(fnv1a(shaders::kRayShadowsGlsl) == shaders::kRayShadowsMslFrom);
     CHECK(fnv1a(shaders::kRayLightGlsl) == shaders::kRayLightMslFrom);
     CHECK(fnv1a(shaders::kLightmapLightGlsl) == shaders::kLightmapLightMslFrom);
-    CHECK(std::string_view(shaders::kRayShadowsMsl).find("depth2d<float> depth_texture") !=
-          std::string_view::npos);
+    CHECK(join_pieces(shaders::kRayShadowsMsl).find("depth2d<float> depth_texture") !=
+          std::string::npos);
 }
 
 TEST_CASE("the ray shaders' HLSL was made from their GLSL, and their DXIL from the HLSL") {
     CHECK(fnv1a(shaders::kRayShadowsGlsl) == shaders::kRayShadowsHlslFrom);
     CHECK(fnv1a(shaders::kRayLightGlsl) == shaders::kRayLightHlslFrom);
     CHECK(fnv1a(shaders::kLightmapLightGlsl) == shaders::kLightmapLightHlslFrom);
+    const std::string shadows_hlsl = join_pieces(shaders::kRayShadowsHlsl);
+    const std::string light_hlsl = join_pieces(shaders::kRayLightHlsl);
+    const std::string lightmap_hlsl = join_pieces(shaders::kLightmapLightHlsl);
     for (const std::string_view hlsl :
-         {std::string_view(shaders::kRayShadowsHlsl), std::string_view(shaders::kRayLightHlsl),
-          std::string_view(shaders::kLightmapLightHlsl)}) {
+         {std::string_view(shadows_hlsl), std::string_view(light_hlsl),
+          std::string_view(lightmap_hlsl)}) {
         CHECK(hlsl.find("[RootSignature(\"DescriptorTable(") != std::string_view::npos);
         CHECK(hlsl.find("RayQuery<") != std::string_view::npos);
     }
 #ifdef SLASH_HAS_RAY_DXIL
-    CHECK(slash::sha256_hex(shaders::kRayShadowsHlsl) == shaders::kRayShadowsDxilFrom);
-    CHECK(slash::sha256_hex(shaders::kRayLightHlsl) == shaders::kRayLightDxilFrom);
-    CHECK(slash::sha256_hex(shaders::kLightmapLightHlsl) == shaders::kLightmapLightDxilFrom);
+    CHECK(slash::sha256_hex(shadows_hlsl) == shaders::kRayShadowsDxilFrom);
+    CHECK(slash::sha256_hex(light_hlsl) == shaders::kRayLightDxilFrom);
+    CHECK(slash::sha256_hex(lightmap_hlsl) == shaders::kLightmapLightDxilFrom);
 #endif
 }
 
@@ -166,12 +179,21 @@ TEST_CASE("a frame's textures take a place each, with the sampler their draws sa
     draw.layers = 5;
     draw.cull = CullMode::Front;
     draw.textures[4] = {.texture = fake_texture(1)};
+    draw.textures[6] = {.texture = fake_texture(2), .repeat = true};
+    draw.textures[7] = {.texture = fake_texture(1), .nearest = true};
+    draw.textures[8] = {.texture = fake_texture(1)};
+    draw.surface.look = {1.0F, 0.62F, 0.85F, 0.6F};
+    draw.surface.look_detail = {0.4F, 40.0F, 0.5F, 0.0036F};
+    draw.surface.subsurface = {1.0F, 0.0F, 0.0F, 0.0F};
     const RayDrawRecord record = ray_draw_record(draw, 0x1234567890ULL, 0xABCDEF012ULL, table);
     CHECK(record.buffers == std::array<std::uint32_t, 4>{0x34567890U, 0x12U, 0xBCDEF012U, 0xAU});
     CHECK(record.options[2] == 5);
     CHECK(record.textures[0] == kRayNoTexture);
     CHECK(record.more[0] == 0);
     CHECK(record.more[1] == 1);
+    CHECK(record.look == std::array<float, 4>{1.0F, 0.62F, 0.85F, 0.6F});
+    CHECK(record.look_detail == std::array<float, 4>{0.4F, 40.0F, 0.5F, 0.0036F});
+    CHECK(record.skin_textures == std::array<std::uint32_t, 4>{1, 2, 0, 1});
 }
 
 TEST_CASE("a lightmap's dispatches go a region of a slice, then a pass of rays, at a time") {

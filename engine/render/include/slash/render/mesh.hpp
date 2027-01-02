@@ -2,6 +2,7 @@
 #pragma once
 
 #include "slash/core/json.hpp"
+#include "slash/core/math.hpp"
 #include "slash/core/result.hpp"
 #include "slash/render/compositor.hpp"
 #include "slash/render/material.hpp"
@@ -945,6 +946,28 @@ struct MeshBlendShading {
     bool operator==(const MeshBlendShading&) const = default;
 };
 
+enum class SurfaceLook : std::uint8_t { Standard, Skin, Eye, Enamel, Hair };
+
+struct SkinLook {
+    float roughness_2 = 0.25F;
+    float lobe_mix = 0.85F;
+    float scatter_distance_mm = 3.6F;
+    // NOLINTBEGIN(readability-redundant-member-init)
+    MaterialTexture scatter_texture{};
+    MaterialTexture cavity_texture{};
+    // NOLINTEND(readability-redundant-member-init)
+    float cavity_strength = 0.6F;
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    MaterialTexture detail_normal_texture{};
+    float detail_normal_scale = 0.4F;
+    float detail_uv_scale = 40.0F;
+    float detail_fade_m = 0.5F;
+
+    bool operator==(const SkinLook&) const = default;
+};
+
+inline constexpr Vec3 kBurleyRatio{1.0F, 0.389F, 0.194F};
+
 struct Material3D {
     std::array<float, 4> albedo{1.0F, 1.0F, 1.0F, 1.0F};
     // Each texture may be left out. NOLINTBEGIN(readability-redundant-member-init)
@@ -993,6 +1016,8 @@ struct Material3D {
     std::array<std::array<float, 4>, 32> shader_constants{};
     // NOLINTNEXTLINE(readability-redundant-member-init): may be left out
     std::array<MaterialTexture, kSpatialShaderTextures> shader_textures{};
+    SurfaceLook look = SurfaceLook::Standard;
+    SkinLook skin{}; // NOLINT(readability-redundant-member-init): may be left out
 
     bool operator==(const Material3D&) const = default;
 };

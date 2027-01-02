@@ -877,6 +877,116 @@ Result<StandardHead> build_standard_head(const FaceBase& base, const world::Char
     }
     mesh.blend_weights.assign(mesh.blend_shapes.size(), 0.0F);
 
+    if (!mesh.surfaces.empty() && !out.model.materials.empty()) {
+        const ModelSurface& skin_surf = mesh.surfaces[0];
+        const int mat_idx =
+            (skin_surf.material >= 0 &&
+             static_cast<std::size_t>(skin_surf.material) < out.model.materials.size())
+                ? skin_surf.material
+                : 0;
+        ModelMaterial& skin_mat = out.model.materials[static_cast<std::size_t>(mat_idx)];
+        skin_mat.standard.look = "skin";
+        skin_mat.standard.subsurface_enabled = true;
+        skin_mat.standard.subsurface_strength = 1.0F;
+        skin_mat.standard.subsurface_skin_mode = true;
+        skin_mat.standard.subsurface_transmittance_enabled = true;
+        skin_mat.standard.metallic = 0.0F;
+        skin_mat.standard.roughness = 1.0F;
+        skin_mat.standard.metallic_texture_channel = "blue";
+        skin_mat.standard.roughness_texture_channel = "green";
+        skin_mat.standard.skin_roughness_2 = 0.62F;
+        skin_mat.standard.skin_lobe_mix = 0.85F;
+        skin_mat.standard.scatter_distance_mm = 3.6F;
+
+        if (skin_mat.roughness_image < 0 && !skin_surf.vertices.empty()) {
+            constexpr std::uint32_t kMapSize = 256;
+            constexpr std::uint8_t kSkinRough = 107;
+            constexpr std::uint8_t kLipRough = 71;
+            render::Image rough_img;
+            rough_img.width = kMapSize;
+            rough_img.height = kMapSize;
+            rough_img.pixels.resize(std::size_t{kMapSize} * kMapSize * 4U);
+            for (std::size_t i = 0; i < std::size_t{kMapSize} * kMapSize; ++i) {
+                rough_img.pixels[(i * 4U) + 0U] = kSkinRough;
+                rough_img.pixels[(i * 4U) + 1U] = kSkinRough;
+                rough_img.pixels[(i * 4U) + 2U] = 0U;
+                rough_img.pixels[(i * 4U) + 3U] = 255U;
+            }
+            const auto tri_count = skin_surf.indices.empty() ? (skin_surf.vertices.size() / 3U)
+                                                             : (skin_surf.indices.size() / 3U);
+            const auto corner_idx = [&](std::size_t k) -> std::size_t {
+                return skin_surf.indices.empty() ? k : skin_surf.indices[k];
+            };
+            const auto is_mouth = [&](std::size_t v) -> bool {
+                return v < base.regions.size() && base.regions[v] == FaceRegion::Mouth;
+            };
+            for (std::size_t t = 0; t < tri_count; ++t) {
+                const std::size_t i0 = corner_idx(t * 3U);
+                const std::size_t i1 = corner_idx((t * 3U) + 1U);
+                const std::size_t i2 = corner_idx((t * 3U) + 2U);
+                if (i0 >= skin_surf.vertices.size() || i1 >= skin_surf.vertices.size() ||
+                    i2 >= skin_surf.vertices.size()) {
+                    continue;
+                }
+                const bool m0 = is_mouth(i0);
+                const bool m1 = is_mouth(i1);
+                const bool m2 = is_mouth(i2);
+                if (!m0 && !m1 && !m2) {
+                    continue;
+                }
+                const auto& uv0 = skin_surf.vertices[i0].uv;
+                const auto& uv1 = skin_surf.vertices[i1].uv;
+                const auto& uv2 = skin_surf.vertices[i2].uv;
+                const float x0 = uv0[0] * static_cast<float>(kMapSize);
+                const float y0 = uv0[1] * static_cast<float>(kMapSize);
+                const float x1 = uv1[0] * static_cast<float>(kMapSize);
+                const float y1 = uv1[1] * static_cast<float>(kMapSize);
+                const float x2 = uv2[0] * static_cast<float>(kMapSize);
+                const float y2 = uv2[1] * static_cast<float>(kMapSize);
+                const float area = ((x1 - x0) * (y2 - y0)) - ((x2 - x0) * (y1 - y0));
+                if (std::abs(area) < 1e-6F) {
+                    continue;
+                }
+                const float inv_area = 1.0F / area;
+                const int min_x = std::clamp(static_cast<int>(std::floor(std::min({x0, x1, x2}))),
+                                             0, static_cast<int>(kMapSize - 1U));
+                const int max_x = std::clamp(static_cast<int>(std::ceil(std::max({x0, x1, x2}))), 0,
+                                             static_cast<int>(kMapSize - 1U));
+                const int min_y = std::clamp(static_cast<int>(std::floor(std::min({y0, y1, y2}))),
+                                             0, static_cast<int>(kMapSize - 1U));
+                const int max_y = std::clamp(static_cast<int>(std::ceil(std::max({y0, y1, y2}))), 0,
+                                             static_cast<int>(kMapSize - 1U));
+                for (int py = min_y; py <= max_y; ++py) {
+                    const float cy = static_cast<float>(py) + 0.5F;
+                    for (int px = min_x; px <= max_x; ++px) {
+                        const float cx = static_cast<float>(px) + 0.5F;
+                        const float w0 =
+                            (((x1 - cx) * (y2 - cy)) - ((x2 - cx) * (y1 - cy))) * inv_area;
+                        const float w1 =
+                            (((x2 - cx) * (y0 - cy)) - ((x0 - cx) * (y2 - cy))) * inv_area;
+                        const float w2 = 1.0F - w0 - w1;
+                        if (w0 < -1e-4F || w1 < -1e-4F || w2 < -1e-4F) {
+                            continue;
+                        }
+                        const float mouth_w =
+                            (m0 ? w0 : 0.0F) + (m1 ? w1 : 0.0F) + (m2 ? w2 : 0.0F);
+                        if (mouth_w >= 0.5F) {
+                            const std::size_t off = ((static_cast<std::size_t>(py) * kMapSize) +
+                                                     static_cast<std::size_t>(px)) *
+                                                    4U;
+                            rough_img.pixels[off + 0U] = kLipRough;
+                            rough_img.pixels[off + 1U] = kLipRough;
+                        }
+                    }
+                }
+            }
+            const auto img_idx = static_cast<int>(out.model.images.size());
+            out.model.images.push_back(ModelImage{.path = {}, .image = std::move(rough_img)});
+            skin_mat.roughness_image = img_idx;
+            skin_mat.metallic_image = img_idx;
+        }
+    }
+
     out.measures = measure_face(base, out.rest);
     return out;
 }

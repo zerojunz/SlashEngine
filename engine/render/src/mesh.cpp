@@ -179,6 +179,10 @@ struct Layers {
     Float4 transmittance_color{};
     float transmittance_depth = 0.0F;
     float transmittance_boost = 0.0F;
+    bool skin_look = false;
+    float skin_roughness_2 = 0.25F;
+    float skin_lobe_mix = 0.85F;
+    float cavity_factor = 1.0F;
 };
 
 struct LightSum {
@@ -227,7 +231,7 @@ void light_compute(const Float3& n, const Float3& l, const Float3& v, const Floa
     const Float3 h = normalize(add(v, l));
     const float c_n_dot_h = std::clamp(dot3(n, h), 0.0F, 1.0F);
     const float c_l_dot_h = std::clamp(dot3(l, h), 0.0F, 1.0F);
-    if (layers.clearcoat > 0.0F) {
+    if (!layers.skin_look && layers.clearcoat > 0.0F) {
         const float cc_n_dot_h = std::clamp(dot3(layers.geometry, h), 0.0F, 1.0F);
         const float dr = d_ggx(cc_n_dot_h, lerp(0.001F, 0.1F, layers.clearcoat_roughness));
         const float gr = 0.25F / ((c_l_dot_h * c_l_dot_h) + 1e-4F);
@@ -243,7 +247,30 @@ void light_compute(const Float3& n, const Float3& l, const Float3& v, const Floa
         const float diffuse_brdf_nl = std::numbers::inv_pi_v<float> * fd_v * fd_l * c_n_dot_l;
         out.diffuse = add(out.diffuse, scale(light_color, diffuse_brdf_nl * attenuation));
     }
-    if (roughness > 0.0F) {
+    if (layers.skin_look) {
+        float spec1 = 0.0F;
+        if (roughness > 0.0F) {
+            const float a1 = roughness * roughness;
+            spec1 = d_ggx(c_n_dot_h, a1) * v_ggx(c_n_dot_l, c_n_dot_v, a1);
+        }
+        float spec2 = 0.0F;
+        if (layers.skin_roughness_2 > 0.0F) {
+            const float a2 = layers.skin_roughness_2 * layers.skin_roughness_2;
+            spec2 = d_ggx(c_n_dot_h, a2) * v_ggx(c_n_dot_l, c_n_dot_v, a2);
+        }
+        const float dg = lerp(spec1, spec2, layers.skin_lobe_mix) * layers.cavity_factor;
+        if (dg > 0.0F) {
+            const float c_l_dot_h5 = schlick_fresnel(c_l_dot_h);
+            const float f90 = std::clamp(50.0F * f0[1], 0.0F, 1.0F);
+            Float3 f{};
+            for (std::size_t i = 0; i < 3; ++i) {
+                f.at(i) = f0.at(i) + ((f90 - f0.at(i)) * c_l_dot_h5);
+            }
+            const Float3 specular_brdf_nl = scale(f, c_n_dot_l * dg);
+            out.specular = add(out.specular, scale(mul(specular_brdf_nl, light_color),
+                                                   attenuation * specular_amount));
+        }
+    } else if (roughness > 0.0F) {
         const float alpha_ggx = roughness * roughness;
         float d = 0.0F;
         float g = 0.0F;
@@ -807,6 +834,9 @@ std::array<MaterialTexture, kMeshTextures> mesh_texture_slots(const Material3D& 
         slots[3] = material.emission_texture;
         slots[4] = material.normal_texture;
         slots[5] = {.texture = material.voxel_gi.atlas, .repeat = false};
+        slots[6] = material.skin.scatter_texture;
+        slots[7] = material.skin.cavity_texture;
+        slots[8] = material.skin.detail_normal_texture;
         slots[10] = {.texture = material.lightmap.texture, .repeat = false};
         return slots;
     }
@@ -828,7 +858,13 @@ std::array<MaterialTexture, kMeshTextures> mesh_texture_slots(const Material3D& 
 
 std::array<float, 2> mesh_texture_uv(const MeshSurfaceUniforms& surface, std::size_t slot,
                                      std::array<float, 2> uv) {
-    if (slot < 3 || (surface.options[3] & kMeshTerrain) == 0) {
+    if ((surface.options[3] & kMeshTerrain) == 0) {
+        if (slot == 8 && (surface.options[0] & kMeshDetailNormal) != 0) {
+            return {uv[0] * surface.look_detail[1], uv[1] * surface.look_detail[1]};
+        }
+        return uv;
+    }
+    if (slot < 3) {
         return uv;
     }
     if ((surface.options[3] & kMeshTerrainVirtual) != 0) {
@@ -917,6 +953,25 @@ MeshSurfaceUniforms mesh_surface_uniforms(const Material3D& material, std::uint3
     if (material.normal_texture.texture != TextureId::None) {
         flags |= kMeshNormalMap;
     }
+    if (!material.terrain.enabled) {
+        if (material.skin.scatter_texture.texture != TextureId::None) {
+            flags |= kMeshScatterTexture;
+        }
+        if (material.skin.cavity_texture.texture != TextureId::None) {
+            flags |= kMeshCavityTexture;
+        }
+        if (material.skin.detail_normal_texture.texture != TextureId::None) {
+            flags |= kMeshDetailNormal;
+        }
+        out.look = {static_cast<float>(material.look),
+                    std::clamp(material.skin.roughness_2, 0.0F, 1.0F),
+                    std::clamp(material.skin.lobe_mix, 0.0F, 1.0F),
+                    std::clamp(material.skin.cavity_strength, 0.0F, 1.0F)};
+        out.look_detail = {std::max(material.skin.detail_normal_scale, 0.0F),
+                           std::max(material.skin.detail_uv_scale, 0.001F),
+                           std::max(material.skin.detail_fade_m, 0.001F),
+                           std::max(material.skin.scatter_distance_mm, 0.0F) * 0.001F};
+    }
     if (material.cull == CullMode::Disabled) {
         flags |= kMeshSideCheck;
     }
@@ -950,7 +1005,8 @@ MeshSurfaceUniforms mesh_surface_uniforms(const Material3D& material, std::uint3
     out.voxel_gi[2] = material.clearcoat_roughness;
     out.voxel_gi[3] = std::clamp(material.anisotropy, -1.0F, 1.0F);
     const float strength = std::clamp(material.subsurface, 0.0F, 1.0F);
-    out.subsurface = {material.subsurface_skin ? -strength : strength,
+    const bool is_skin_look = !material.terrain.enabled && material.look == SurfaceLook::Skin;
+    out.subsurface = {(material.subsurface_skin || is_skin_look) ? -strength : strength,
                       std::max(material.transmittance_depth, 0.001F), material.transmittance_boost,
                       material.transmittance && strength > 0.0F ? 1.0F : 0.0F};
     out.transmittance = {srgb_to_linear_exact(material.transmittance_color[0]),
@@ -1633,7 +1689,7 @@ struct SurfacePixel {
 };
 
 std::optional<SurfacePixel> surface_pixel(const MeshSurfaceUniforms& surface,
-                                          const MeshPixel& pixel) {
+                                          const MeshPixel& pixel, float view_distance = 0.0F) {
     const std::uint32_t flags = surface.options[0];
     if (pixel.game) {
         const GameSurface& game = *pixel.game;
@@ -1697,7 +1753,36 @@ std::optional<SurfacePixel> surface_pixel(const MeshSurfaceUniforms& surface,
     if ((flags & kMeshSideCheck) != 0 && !pixel.front) {
         normal = scale(normal, -1.0F);
     }
-    if ((flags & kMeshNormalMap) != 0) {
+    const bool is_skin = !out.terrain && surface.look[0] > 0.5F && surface.look[0] < 1.5F;
+    float detail_scale = 0.0F;
+    if (is_skin && (flags & kMeshDetailNormal) != 0 && surface.look_detail[0] > 0.0F) {
+        const float fade_d = std::max(surface.look_detail[2], 1e-4F);
+        const float fade = 1.0F - std::clamp((view_distance - fade_d) / fade_d, 0.0F, 1.0F);
+        detail_scale = surface.look_detail[0] * fade;
+    }
+    if (detail_scale > 0.0F) {
+        Float3 base_ts{0.0F, 0.0F, 1.0F};
+        if ((flags & kMeshNormalMap) != 0) {
+            Float3 mapped = xyz(pixel.texels[4]);
+            mapped[0] = (mapped[0] * 2.0F) - 1.0F;
+            mapped[1] = (mapped[1] * 2.0F) - 1.0F;
+            mapped[2] = std::sqrt(
+                std::max(0.0F, 1.0F - ((mapped[0] * mapped[0]) + (mapped[1] * mapped[1]))));
+            base_ts = normalize(lerp3(base_ts, mapped, surface.surface[3]));
+        }
+        Float3 dn = xyz(pixel.texels[8]);
+        dn[0] = (dn[0] * 2.0F) - 1.0F;
+        dn[1] = (dn[1] * 2.0F) - 1.0F;
+        dn[2] = std::sqrt(std::max(0.0F, 1.0F - ((dn[0] * dn[0]) + (dn[1] * dn[1]))));
+        const Float3 detail_ts =
+            normalize({dn[0] * detail_scale, dn[1] * detail_scale, std::max(dn[2], 1e-4F)});
+        const Float3 t{base_ts[0], base_ts[1], base_ts[2] + 1.0F};
+        const Float3 u{-detail_ts[0], -detail_ts[1], detail_ts[2]};
+        const Float3 rnm = normalize(sub(scale(t, dot3(t, u)), scale(u, t[2])));
+        const Float3 geom_n = normalize(normal);
+        out.normal = normalize(add(add(scale(pixel.tangent, rnm[0]), scale(pixel.binormal, rnm[1])),
+                                   scale(geom_n, rnm[2])));
+    } else if ((flags & kMeshNormalMap) != 0) {
         Float3 mapped = xyz(pixel.texels[4]);
         mapped[0] = (mapped[0] * 2.0F) - 1.0F;
         mapped[1] = (mapped[1] * 2.0F) - 1.0F;
@@ -1715,20 +1800,34 @@ std::optional<SurfacePixel> surface_pixel(const MeshSurfaceUniforms& surface,
 
 }
 
-std::optional<PathSurface> path_surface(const MeshSurfaceUniforms& surface,
-                                        const MeshPixel& pixel) {
-    const std::optional<SurfacePixel> found = surface_pixel(surface, pixel);
+std::optional<PathSurface> path_surface(const MeshSurfaceUniforms& surface, const MeshPixel& pixel,
+                                        float view_distance) {
+    const std::optional<SurfacePixel> found = surface_pixel(surface, pixel, view_distance);
     if (!found) {
         return std::nullopt;
     }
     const std::uint32_t flags = surface.options[0];
+    const bool is_skin = !found->terrain && surface.look[0] > 0.5F && surface.look[0] < 1.5F;
+    const float cavity = is_skin && (flags & kMeshCavityTexture) != 0 ? pixel.texels[7][0] : 1.0F;
+    const float cavity_factor = is_skin ? (1.0F - (surface.look[3] * (1.0F - cavity))) : 1.0F;
+    const float scatter_scale =
+        is_skin && (flags & kMeshScatterTexture) != 0 ? pixel.texels[6][0] : 1.0F;
+    const float scatter_distance_m =
+        is_skin && surface.subsurface[0] != 0.0F && surface.look_detail[3] > 0.0F
+            ? (surface.look_detail[3] * scatter_scale)
+            : 0.0F;
     PathSurface out{.base = found->base,
                     .alpha = found->alpha,
                     .metallic = found->metallic,
                     .roughness = found->roughness,
                     .normal = found->normal,
                     .emitted = {},
-                    .unshaded = (flags & kMeshUnshaded) != 0};
+                    .unshaded = (flags & kMeshUnshaded) != 0,
+                    .skin_look = is_skin,
+                    .skin_roughness_2 = surface.look[1],
+                    .skin_lobe_mix = surface.look[2],
+                    .cavity_factor = cavity_factor,
+                    .scatter_distance_m = scatter_distance_m};
     if (!out.unshaded) {
         if ((flags & kMeshEmissionTextureSrgb) != 0) {
             Float3 emitted = srgb_to_linear(xyz(surface.emission));
@@ -1749,10 +1848,18 @@ std::optional<PathSurface> path_surface(const MeshSurfaceUniforms& surface,
 
 LightResponse light_response(const Float3& n, const Float3& l, const Float3& v,
                              const Float3& light_color, float attenuation, const Float3& f0,
-                             float roughness, float metallic, float specular_amount) {
+                             float roughness, float metallic, float specular_amount,
+                             const PathSurface* skin) {
     LightSum sum;
+    Layers layers{};
+    if (skin != nullptr && skin->skin_look) {
+        layers.skin_look = true;
+        layers.skin_roughness_2 = skin->skin_roughness_2;
+        layers.skin_lobe_mix = skin->skin_lobe_mix;
+        layers.cavity_factor = skin->cavity_factor;
+    }
     light_compute(n, l, v, light_color, attenuation, f0, roughness, metallic, specular_amount,
-                  Layers{}, 0.0F, sum);
+                  layers, 0.0F, sum);
     return {.diffuse = sum.diffuse, .specular = sum.specular};
 }
 
@@ -1805,7 +1912,9 @@ float ray_shadow(const MeshMaps& maps, std::size_t slot, std::uint32_t x, std::u
 std::optional<Float4> mesh_normal_roughness(const MeshSurfaceUniforms& surface,
                                             const MeshSceneUniforms& scene,
                                             const MeshPixel& pixel) {
-    const std::optional<SurfacePixel> found = surface_pixel(surface, pixel);
+    const float view_distance =
+        length(sub({scene.camera[0], scene.camera[1], scene.camera[2]}, pixel.world));
+    const std::optional<SurfacePixel> found = surface_pixel(surface, pixel, view_distance);
     if (!found) {
         return std::nullopt;
     }
@@ -1820,7 +1929,9 @@ std::optional<Float4> mesh_normal_roughness(const MeshSurfaceUniforms& surface,
 std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshSceneUniforms& scene,
                                  const MeshMaps& maps, const MeshPixel& pixel, Float4* subsurface) {
     const std::uint32_t flags = surface.options[0];
-    const std::optional<SurfacePixel> found = surface_pixel(surface, pixel);
+    const float view_distance =
+        length(sub({scene.camera[0], scene.camera[1], scene.camera[2]}, pixel.world));
+    const std::optional<SurfacePixel> found = surface_pixel(surface, pixel, view_distance);
     if (!found) {
         return std::nullopt;
     }
@@ -1930,7 +2041,11 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
 
     const Float3 view =
         normalize(sub({scene.camera[0], scene.camera[1], scene.camera[2]}, pixel.world));
-    const float dielectric = 0.16F * specular * specular;
+    const bool is_skin_look = !terrain && surface.look[0] > 0.5F && surface.look[0] < 1.5F;
+    const float cavity =
+        is_skin_look && (flags & kMeshCavityTexture) != 0 ? pixel.texels[7][0] : 1.0F;
+    const float cavity_factor = is_skin_look ? (1.0F - (surface.look[3] * (1.0F - cavity))) : 1.0F;
+    const float dielectric = is_skin_look ? 0.028F : (0.16F * specular * specular);
     const Float3 f0 = lerp3({dielectric, dielectric, dielectric}, base, metallic);
 
     Layers layers{
@@ -1947,7 +2062,11 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
                                 surface.transmittance[2],
                                 surface.transmittance[3] * std::abs(surface.subsurface[0])},
         .transmittance_depth = surface.subsurface[1],
-        .transmittance_boost = surface.subsurface[2]};
+        .transmittance_boost = surface.subsurface[2],
+        .skin_look = is_skin_look,
+        .skin_roughness_2 = surface.look[1],
+        .skin_lobe_mix = surface.look[2],
+        .cavity_factor = cavity_factor};
     if (layers.anisotropy != 0.0F) {
         const Float3 tangent = normalize(pixel.tangent);
         const Float3 binormal = normalize(pixel.binormal);
@@ -2087,6 +2206,8 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
         ambient_light = capture_light(surface, normal);
     }
     Float3 reflected{};
+    Float3 reflected_skin2{};
+    bool has_radiance_skin2 = false;
     if (maps.radiance != nullptr) {
         const auto to_sky = [&](const Float3& v) {
             return Float3{dot3(xyz(scene.sky_rows[0]), v), dot3(xyz(scene.sky_rows[1]), v),
@@ -2108,13 +2229,24 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
             const Float4 texel =
                 maps.radiance->sample(to_sky(ray), std::sqrt(roughness) * kRadianceMaxLevel);
             reflected = scale(srgb_to_linear(xyz(texel)), horizon * horizon * scene.sky[2]);
+            if (layers.skin_look) {
+                const float r2 = layers.skin_roughness_2;
+                Float3 ray2 = sub(scale(normal, 2.0F * dot3(normal, view)), view);
+                ray2 = lerp3(ray2, normal, r2 * r2);
+                const float horizon2 = std::min(1.0F + dot3(ray2, normal), 1.0F);
+                const Float4 texel2 =
+                    maps.radiance->sample(to_sky(ray2), std::sqrt(r2) * kRadianceMaxLevel);
+                reflected_skin2 =
+                    scale(srgb_to_linear(xyz(texel2)), horizon2 * horizon2 * scene.sky[2]);
+                has_radiance_skin2 = true;
+            }
         }
         if (scene.sky[0] != 0.0F && !lightmapped && !captured) {
             const Float4 texel = maps.radiance->sample(to_sky(normal), kRadianceMaxLevel);
             ambient_light =
                 lerp3(ambient_light, scale(srgb_to_linear(xyz(texel)), scene.sky[2]), scene.sky[3]);
         }
-        if (scene.sky[1] != 0.0F && layers.clearcoat > 0.0F) {
+        if (scene.sky[1] != 0.0F && !layers.skin_look && layers.clearcoat > 0.0F) {
             const float coat_n_dot_v = std::max(dot3(geometry, view), 0.0001F);
             Float3 ray = sub(scale(geometry, 2.0F * dot3(geometry, view)), view);
             ray = lerp3(ray, geometry, layers.clearcoat_roughness * layers.clearcoat_roughness);
@@ -2171,27 +2303,43 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
     const float reflective = (1.0F - roughness) * metallic;
     occlusion = std::max(std::min(reflective * occlusion * 10.0F, 1.0F), occlusion);
     const float n_dot_v = std::clamp(dot3(normal, view), 0.0F, 1.0F);
-    const Float4 r{1.0F - roughness, (roughness * -0.0275F) + 0.0425F,
-                   (roughness * -0.572F) + 1.04F, (roughness * 0.022F) - 0.04F};
-    const float a004 =
-        (std::min(r[0] * r[0], slash::exp(-9.28F * n_dot_v * std::numbers::ln2_v<float>)) * r[0]) +
-        r[1];
-    const float env_x = (-1.04F * a004) + r[2];
-    const float env_y = (1.04F * a004) + r[3];
-    const float env_g = std::min(std::max(50.0F * f0[1], metallic), 1.0F);
-    if (ssr[3] < 0.0F) {
-        for (std::size_t i = 0; i < 3; ++i) {
-            reflected.at(i) *= occlusion * ((env_x * f0.at(i)) + (env_y * env_g));
+    const auto env_brdf = [&](float r_val) {
+        const Float4 r{1.0F - r_val, (r_val * -0.0275F) + 0.0425F, (r_val * -0.572F) + 1.04F,
+                       (r_val * 0.022F) - 0.04F};
+        const float a004 =
+            (std::min(r[0] * r[0], slash::exp(-9.28F * n_dot_v * std::numbers::ln2_v<float>)) *
+             r[0]) +
+            r[1];
+        const float ex = (-1.04F * a004) + r[2];
+        const float ey = (1.04F * a004) + r[3];
+        const float eg = std::min(std::max(50.0F * f0[1], metallic), 1.0F);
+        return Float3{(ex * f0[0]) + (ey * eg), (ex * f0[1]) + (ey * eg), (ex * f0[2]) + (ey * eg)};
+    };
+    const auto apply_env = [&](Float3 refl, float r_val) {
+        const Float3 brdf = env_brdf(r_val);
+        if (ssr[3] < 0.0F) {
+            for (std::size_t i = 0; i < 3; ++i) {
+                refl.at(i) *= occlusion * brdf.at(i);
+            }
+        } else {
+            const float fade =
+                smoothstep(0.0F, 1.0F, 1.0F - std::clamp((r_val - 0.6F) / 0.1F, 0.0F, 1.0F));
+            const float cover = ssr[3] * fade;
+            for (std::size_t i = 0; i < 3; ++i) {
+                refl.at(i) *= occlusion;
+                refl.at(i) = (refl.at(i) * (1.0F - cover)) + (ssr.at(i) * fade);
+                refl.at(i) *= brdf.at(i);
+            }
         }
+        return refl;
+    };
+    if (layers.skin_look) {
+        const Float3 lobe1 = apply_env(reflected, roughness);
+        const Float3 lobe2 =
+            apply_env(has_radiance_skin2 ? reflected_skin2 : reflected, layers.skin_roughness_2);
+        reflected = scale(lerp3(lobe1, lobe2, layers.skin_lobe_mix), layers.cavity_factor);
     } else {
-        const float fade =
-            smoothstep(0.0F, 1.0F, 1.0F - std::clamp((roughness - 0.6F) / 0.1F, 0.0F, 1.0F));
-        const float cover = ssr[3] * fade;
-        for (std::size_t i = 0; i < 3; ++i) {
-            reflected.at(i) *= occlusion;
-            reflected.at(i) = (reflected.at(i) * (1.0F - cover)) + (ssr.at(i) * fade);
-            reflected.at(i) *= (env_x * f0.at(i)) + (env_y * env_g);
-        }
+        reflected = apply_env(reflected, roughness);
     }
 
     ambient_light = scale(mul(ambient_light, base), 1.0F - metallic);
@@ -2201,8 +2349,15 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
     const Float3 lit =
         add(add(add(add(diffuse_light, specular_light), reflected), emitted), ambient_light);
     if (subsurface != nullptr) {
+        float sss_alpha = surface.subsurface[0];
+        if (is_skin_look && surface.subsurface[0] != 0.0F && surface.look_detail[3] > 0.0F) {
+            const float scatter_scale =
+                (flags & kMeshScatterTexture) != 0 ? pixel.texels[6][0] : 1.0F;
+            const float d_mm = surface.look_detail[3] * 1000.0F * scatter_scale;
+            sss_alpha = d_mm > 0.0F ? -(2.0F + d_mm) : 0.0F;
+        }
         const Float4 diffuse = finish(add(add(emitted, diffuse_light), ambient_light));
-        *subsurface = {diffuse[0], diffuse[1], diffuse[2], surface.subsurface[0]};
+        *subsurface = {diffuse[0], diffuse[1], diffuse[2], sss_alpha};
     }
     return finish(lit);
 }

@@ -66,8 +66,11 @@ struct RayDrawRecord {
     std::array<std::uint32_t, 4> buffers{};
     std::array<std::uint32_t, 4> textures{};
     std::array<std::uint32_t, 4> more{};
+    Float4 look{};
+    Float4 look_detail{};
+    std::array<std::uint32_t, 4> skin_textures{};
 };
-static_assert(sizeof(RayDrawRecord) == std::size_t{13} * 16);
+static_assert(sizeof(RayDrawRecord) == std::size_t{16} * 16);
 struct RayLightRecord {
     Float4 position{};
     Float4 direction{};

@@ -5,7 +5,8 @@
 
 namespace slash::render::shaders {
 
-inline constexpr char kLightmapLightMsl[] = R"msl(#pragma clang diagnostic ignored "-Wmissing-prototypes"
+inline constexpr const char* kLightmapLightMsl[] = {
+    R"msl(#pragma clang diagnostic ignored "-Wmissing-prototypes"
 #pragma clang diagnostic ignored "-Wmissing-braces"
 
 #include <metal_stdlib>
@@ -330,7 +331,7 @@ bool test(thread const uint& index, thread const float3& from, thread const floa
     {
         _913 = barycentric.y >= 0.0;
     }
-    )msl"
+    )msl",
     R"msl(else
     {
         _913 = _907;
@@ -585,7 +586,7 @@ float4 sample_atlas(thread const uint& layer, thread const int& slice, thread co
         }
     }
     float4 top = ta + ((tb - ta) * tx);
-    float4 bottom =)msl"
+    float4 bottom =)msl",
     R"msl( tc + ((td - tc) * tx);
     return top + ((bottom - top) * ty);
 }
@@ -794,7 +795,7 @@ float3 direct_light(thread const float3& position, thread const float3& normal, 
                     bool _1683 = j > 0u;
                     bool _1690;
                     if (_1683)
-                 )msl"
+                 )msl",
     R"msl(   {
                         _1690 = j == (shadowing_ray_count / 2u);
                     }
@@ -964,7 +965,7 @@ float3 indirect_light(thread const float3& start, thread const float3& start_dir
         position = s.position;
         float3 normal = s.normal;
         uint param_4 = 0u;
-        int pa)msl"
+        int pa)msl",
     R"msl(ram_5 = s.slice;
         float param_6 = s.u;
         float param_7 = s.v;
@@ -1161,7 +1162,7 @@ void direct_pass(thread const int& slice, thread const int& x, thread const int&
         float4 left = fetch_position(param_6, param_7, param_8, _386, _439);
         neighbor = float4(left.xyz, neighbor.w);
     }
-    float texel_size = length(position -)msl"
+    float texel_size = length(position -)msl",
     R"msl( neighbor.xyz) * ((device float*)&_386.values)[1u];
     float3 light_for_texture = float3(0.0);
     float3 light_for_bounces = float3(0.0);
@@ -1355,7 +1356,7 @@ void mesh_hits_pass(thread const int& x, thread const int& y, device Params& _38
     _610.light_source[at] = float4(float(hit.triangle + 1u), hit.barycentric.y, hit.barycentric.z, hit._distance);
 }
 
-kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSe)msl"
+kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSe)msl",
     R"msl(t0 [[buffer(0)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])
 {
     uint id = gl_GlobalInvocationID.x;
@@ -1410,7 +1411,7 @@ kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSe)msl"
     }
 }
 
-)msl";
+)msl"};
 
 inline constexpr int kLightmapLightMslIds[][2] = {{0, -1}, {1, -1}, {2, -1}, {3, -1}, {4, -1}, {5, -1}, {6, -1}, {7, -1}, {8, -1}, {9, -1}, {10, -1}, {11, -1}, {12, -1}, {13, -1}, {14, -1}};
 

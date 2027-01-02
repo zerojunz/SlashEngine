@@ -14,3 +14,4 @@ fit: files=6 mean_mm=0.003 p95_mm=0.008 within_1mm=1.000 unfitted=0
 fit_inspect: mode_00=0.999 mode_01=-0.499 mode_02=0.401
 learn: modes=3 variance=0.671,0.313,0.016
 learned_face: mode_00=1.000
+skin_capture: forehead=0.7695 eyes=0.7383 nose=0.7091 cheeks=0.6384 mouth=0.6318 chin=0.4959 ears=0.6685

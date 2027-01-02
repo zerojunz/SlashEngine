@@ -327,7 +327,7 @@ std::string pieces(std::string_view text, std::string_view delimiter) {
     std::string out;
     for (std::size_t at = 0; at < text.size(); at += kPiece) {
         if (at > 0) {
-            out += ")" + std::string(delimiter) + "\"\n    R\"" + std::string(delimiter) + "(";
+            out += ")" + std::string(delimiter) + "\",\n    R\"" + std::string(delimiter) + "(";
         }
         out += text.substr(at, kPiece);
     }
@@ -389,8 +389,8 @@ int main(int argc, char** argv) {
         out << "// profile: cs_6_5\n// passes: " << passes << "\n";
     }
     out << "#pragma once\n\n#include <cstdint>\n\nnamespace slash::render::shaders {\n\n";
-    out << "inline constexpr char k" << name << kind << "[] = R\"" << delimiter << "("
-        << pieces(code, delimiter) << ")" << delimiter << "\";\n\n";
+    out << "inline constexpr const char* k" << name << kind << "[] = {\n    R\"" << delimiter << "("
+        << pieces(code, delimiter) << ")" << delimiter << "\"};\n\n";
     if (hlsl) {
         out << "inline constexpr int k" << name << "HlslSlots[][2] = {" << table
             << "};\n\ninline constexpr std::uint32_t k" << name << "HlslSamplers = " << samplers

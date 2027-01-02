@@ -105,6 +105,11 @@ RayDrawRecord ray_draw_record(const RayDraw& draw, std::uint64_t vertices, std::
         cull = 1;
     }
     record.more = {textures.index(draw.textures[4]), cull, 0, 0};
+    record.look = surface.look;
+    record.look_detail = surface.look_detail;
+    record.skin_textures = {textures.index(draw.textures[6]), textures.index(draw.textures[7]),
+                            textures.index(draw.textures[8]),
+                            surface.subsurface[0] != 0.0F ? 1U : 0U};
     return record;
 }
 

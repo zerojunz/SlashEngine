@@ -892,13 +892,44 @@ std::vector<json::ValidationError> validate_scene(const ComponentRegistry& compo
     const json::Value& scene = current_names(given, copy);
     std::vector<json::ValidationError> errors = json::validate(scene, scene_schema(components));
     if (!errors.empty()) {
+        static constexpr std::array<std::string_view, 2> kLooks = {"standard", "skin"};
+        for (json::ValidationError& err : errors) {
+            if (err.path.ends_with("/components/Surface3D/look") &&
+                err.message.find("did you mean") == std::string::npos) {
+                const std::size_t got = err.message.rfind("got \"");
+                if (got != std::string::npos) {
+                    const std::size_t start = got + 5U;
+                    const std::size_t end = err.message.find('"', start);
+                    if (end != std::string::npos) {
+                        const std::string_view bad(err.message.data() + start, end - start);
+                        if (const std::string_view hint = closest_match(bad, kLooks);
+                            !hint.empty()) {
+                            err.message += "; did you mean \"" + std::string(hint) + "\"?";
+                        }
+                    }
+                }
+            }
+        }
         return errors;
     }
     const json::Object& entries = scene.find("entities")->as_object();
-    for (const auto& [id, unused] : entries) {
+    for (const auto& [id, entry] : entries) {
         if (is_part_id(id) ? !World::is_valid_part_id(id) : !World::is_valid_id(id)) {
             errors.push_back({entity_path(id), "invalid entity id \"" + id +
                                                    "\": use 1 to 64 letters, digits, '_' or '-'"});
+        }
+        if (entry.is_object()) {
+            const json::Value* comps = entry.find("components");
+            if (comps != nullptr && comps->is_object() && comps->find("Terrain3D") != nullptr) {
+                const json::Value* surf = comps->find("Surface3D");
+                if (surf != nullptr && surf->is_object()) {
+                    const json::Value* look = surf->find("look");
+                    if (look != nullptr && look->is_string() && look->as_string() != "standard") {
+                        errors.push_back({entity_path(id) + "/components/Surface3D/look",
+                                          "terrain meshes only support look \"standard\""});
+                    }
+                }
+            }
         }
     }
     if (const json::Value* root = scene.find("root"); root != nullptr) {

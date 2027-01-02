@@ -4,12 +4,14 @@
 #include "forward_post.hpp"
 
 #include "slash/core/json.hpp"
+#include "slash/core/math.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numbers>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -195,6 +197,115 @@ void filter(const Source& source, std::span<const Tap> kernel, std::array<float,
     }
 }
 
+constexpr std::array<float, 16> kBurleyRadii{
+    0.063835F, 0.200143F, 0.349582F, 0.514500F, 0.697870F, 0.903511F, 1.136420F, 1.403281F,
+    1.713275F, 2.079442F, 2.521155F, 3.069029F, 3.776038F, 4.747760F, 6.253750F, 9.535895F,
+};
+
+constexpr std::array<float, 3> kBurleyW0{0.051930F, 0.108913F, 0.182156F};
+
+constexpr std::array<std::array<float, 3>, 16> kBurleyWeights{{
+    {0.051623F, 0.094634F, 0.135607F},
+    {0.052200F, 0.082313F, 0.097899F},
+    {0.043865F, 0.059856F, 0.059663F},
+    {0.038733F, 0.046235F, 0.039322F},
+    {0.035063F, 0.036774F, 0.026789F},
+    {0.032219F, 0.029709F, 0.018386F},
+    {0.029895F, 0.024159F, 0.012458F},
+    {0.027917F, 0.019616F, 0.008181F},
+    {0.026174F, 0.015764F, 0.005106F},
+    {0.024585F, 0.012399F, 0.002959F},
+    {0.023085F, 0.009405F, 0.001544F},
+    {0.021615F, 0.006731F, 0.000693F},
+    {0.020123F, 0.004392F, 0.000247F},
+    {0.018575F, 0.002446F, 0.000061F},
+    {0.017176F, 0.000988F, 0.000007F},
+    {0.011188F, 0.000123F, 0.000000F},
+}};
+
+void filter_burley(const Source& source, std::array<float, 3>& color, std::array<float, 3>& divisor,
+                   int x, int y, float step_px, bool vertical, float center_view_z) {
+    const int size_axis = vertical ? source.height : source.width;
+    const int center_axis = vertical ? y : x;
+    const auto max_axis = static_cast<float>(size_axis - 1);
+    for (std::size_t i = 0; i < kBurleyRadii.size(); ++i) {
+        const float raw = static_cast<float>(center_axis) + (kBurleyRadii[i] * step_px);
+        const float coord = std::clamp(raw, 0.0F, max_axis);
+        float base_f = std::floor(coord);
+        float f = coord - base_f;
+        if (f < 1e-4F) {
+            f = 0.0F;
+        } else if (f > (1.0F - 1e-4F)) {
+            base_f += 1.0F;
+            f = 0.0F;
+        }
+        const int p0 = static_cast<int>(base_f);
+        const int x0 = vertical ? x : p0;
+        const int y0 = vertical ? p0 : y;
+        if (depth_rejected(center_view_z, source.view_z(source.load_depth(x0, y0)))) {
+            break;
+        }
+        Float4 sampled = source.load(x0, y0);
+        if (f > 0.0F) {
+            const int x1 = vertical ? x : p0 + 1;
+            const int y1 = vertical ? p0 + 1 : y;
+            if (depth_rejected(center_view_z, source.view_z(source.load_depth(x1, y1)))) {
+                break;
+            }
+            const Float4 second = source.load(x1, y1);
+            for (std::size_t c = 0; c < 4; ++c) {
+                sampled.at(c) = lerp(sampled.at(c), second.at(c), f);
+            }
+        }
+        if (std::abs(sampled[3]) < 0.001F) {
+            break;
+        }
+        const std::array<float, 3>& w = kBurleyWeights[i];
+        for (std::size_t c = 0; c < 3; ++c) {
+            color.at(c) += sampled.at(c) * w.at(c);
+            divisor.at(c) += w.at(c);
+        }
+    }
+}
+
+}
+
+double burley_profile(double r, double d) {
+    if (!(r > 0.0) || !(d > 0.0)) {
+        return 0.0;
+    }
+    const double e1 = static_cast<double>(slash::exp(static_cast<float>(-r / d)));
+    const double e3 = static_cast<double>(slash::exp(static_cast<float>(-r / (3.0 * d))));
+    return (e1 + e3) / (8.0 * std::numbers::pi * d * r);
+}
+
+double burley_cdf(double r, double d) {
+    if (!(r > 0.0) || !(d > 0.0)) {
+        return 0.0;
+    }
+    const double e1 = static_cast<double>(slash::exp(static_cast<float>(-r / d)));
+    const double e3 = static_cast<double>(slash::exp(static_cast<float>(-r / (3.0 * d))));
+    return std::clamp(1.0 - (0.25 * e1) - (0.75 * e3), 0.0, 1.0);
+}
+
+std::array<float, 16> burley_radii(int samples) {
+    std::array<float, 16> out{};
+    const int n = std::clamp(samples, 1, 16);
+    for (int k = 0; k < n; ++k) {
+        const double q = (static_cast<double>(k) + 0.5) / static_cast<double>(n);
+        double lo = 0.0;
+        double hi = 40.0;
+        for (int it = 0; it < 40; ++it) {
+            const double mid = 0.5 * (lo + hi);
+            if (burley_cdf(mid, 1.0) < q) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        out.at(static_cast<std::size_t>(k)) = static_cast<float>(0.5 * (lo + hi));
+    }
+    return out;
 }
 
 bool uses_subsurface(const Scene3D& scene) {
@@ -255,8 +366,25 @@ std::vector<float> run_subsurface_pass(const SubsurfaceUniforms& uniforms,
                 (static_cast<std::size_t>(y) * static_cast<std::size_t>(width)) +
                 static_cast<std::size_t>(x);
             Float4 base = from.load(x, y);
+            const bool burley = base[3] < -1.5F;
             const float strength = std::abs(base[3]);
-            if (strength > 0.0F) {
+            if (burley) {
+                const float d_m = std::max(0.0F, (-base[3] - 2.0F) * 0.001F);
+                if (d_m > 0.0F) {
+                    const float view_z = from.view_z(depth[pixel]);
+                    const float depth_scale =
+                        orthogonal ? uniforms.params[0] : uniforms.params[0] / -view_z;
+                    const float step_px = d_m * 0.5F * depth_scale * static_cast<float>(width);
+                    std::array<float, 3> divisor = kBurleyW0;
+                    std::array<float, 3> color{base[0] * divisor[0], base[1] * divisor[1],
+                                               base[2] * divisor[2]};
+                    filter_burley(from, color, divisor, x, y, step_px, down, view_z);
+                    filter_burley(from, color, divisor, x, y, -step_px, down, view_z);
+                    for (std::size_t c = 0; c < 3; ++c) {
+                        base.at(c) = color.at(c) / divisor.at(c);
+                    }
+                }
+            } else if (strength > 0.0F) {
                 const float view_z = from.view_z(depth[pixel]);
                 const float depth_scale =
                     orthogonal ? uniforms.params[0] : uniforms.params[0] / -view_z;

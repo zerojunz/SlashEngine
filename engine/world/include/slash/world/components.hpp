@@ -456,6 +456,17 @@ struct Surface3D {
     bool subsurface_enabled = false;
     bool subsurface_skin_mode = false;
     bool subsurface_transmittance_enabled = false;
+    std::string look = "standard";
+    float skin_roughness_2 = 0.25F;
+    float skin_lobe_mix = 0.85F;
+    float scatter_distance_mm = 3.6F;
+    std::string scatter_texture;
+    std::string cavity_texture;
+    float cavity_strength = 0.6F;
+    std::string detail_normal_texture;
+    float detail_normal_scale = 0.4F;
+    float detail_uv_scale = 40.0F;
+    float detail_fade_m = 0.5F;
 
     friend bool operator==(const Surface3D&, const Surface3D&) = default;
 };
@@ -470,7 +481,9 @@ SLASH_COMPONENT(Surface3D, transparency, alpha_scissor_threshold, alpha_hash_sca
                 clearcoat_roughness, anisotropy_enabled, anisotropy, subsurface_enabled,
                 subsurface_strength, subsurface_skin_mode, subsurface_transmittance_enabled,
                 subsurface_transmittance_color, subsurface_transmittance_depth,
-                subsurface_transmittance_boost)
+                subsurface_transmittance_boost, look, skin_roughness_2, skin_lobe_mix,
+                scatter_distance_mm, scatter_texture, cavity_texture, cavity_strength,
+                detail_normal_texture, detail_normal_scale, detail_uv_scale, detail_fade_m)
 
 struct Camera3D {
     std::string projection = "perspective";

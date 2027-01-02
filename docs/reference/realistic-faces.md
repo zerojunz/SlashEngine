@@ -237,7 +237,17 @@ note}]}`. Sessions without the `network` capability answer only from the configu
 
 ## Rendering
 
-*(Added in the skin, eye, mouth and groom rendering milestones.)*
+Standard heads assign `look: "skin"` to the `skin` surface (`subsurface_enabled`,
+`subsurface_transmittance_enabled`, broad lobe `skin_roughness_2: 0.62`, `skin_lobe_mix: 0.85`,
+`scatter_distance_mm: 3.6`), with an initial region roughness map setting lips to `0.28` and the
+rest of the skin to `0.42` until the painted-skin milestone replaces it. Both the real-time
+clustered renderer (`mesh.hlsl` / `mesh_plain.hlsl` / `subsurface.hlsl` and their CPU twins) and
+the CPU/GPU path tracers (`path_trace.cpp` and `ray_light.comp`) shade skin with two GGX specular
+lobes at `f0 = 0.028`, pore-cavity specular occlusion, distance-faded reoriented detail normals,
+and Burley normalized diffusion (`kBurleyRatio = {1.0, 0.389, 0.194}`, screen-space 16-tap
+separable marginal blur in real time and 3-axis × 3-channel MIS disc probe sampling in the path
+tracers). Per-region visual parity between real-time and path-traced frames is measured with
+`render::perceptual_difference`.
 
 ## The proof
 

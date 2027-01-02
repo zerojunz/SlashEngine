@@ -453,11 +453,15 @@ private:
         return buffer != nil;
     }
 
-    Result<void> make_pipelines(const char* source, bool passes,
+    Result<void> make_pipelines(std::span<const char* const> source, bool passes,
                                 id<MTLComputePipelineState> __strong* pipelines, std::size_t count,
                                 id<MTLArgumentEncoder> __strong& encoder, const char* what) {
         if (pipelines[0] != nil) {
             return {};
+        }
+        std::string joined;
+        for (const char* piece : source) {
+            joined += piece;
         }
         MTLCompileOptions* options = [MTLCompileOptions new];
         options.languageVersion = MTLLanguageVersion3_0;
@@ -466,7 +470,7 @@ private:
         options.fastMathEnabled = NO;
 #pragma clang diagnostic pop
         NSError* error = nil;
-        id<MTLLibrary> library = [device_ newLibraryWithSource:@(source)
+        id<MTLLibrary> library = [device_ newLibraryWithSource:@(joined.c_str())
                                                        options:options
                                                          error:&error];
         if (library == nil) {

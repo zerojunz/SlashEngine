@@ -5,7 +5,7 @@ namespace slash::render::shaders {
 
 alignas(4) inline constexpr unsigned char kVisMeshBlendFragmentSpirv[] = {
     0x03, 0x02, 0x23, 0x07, 0x00, 0x00, 0x01, 0x00, 0x0b, 0x00, 0x08, 0x00,
-    0xfb, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11, 0x00, 0x02, 0x00,
+    0xfe, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11, 0x00, 0x02, 0x00,
     0x01, 0x00, 0x00, 0x00, 0x0b, 0x00, 0x06, 0x00, 0x01, 0x00, 0x00, 0x00,
     0x47, 0x4c, 0x53, 0x4c, 0x2e, 0x73, 0x74, 0x64, 0x2e, 0x34, 0x35, 0x30,
     0x00, 0x00, 0x00, 0x00, 0x0e, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -137,64 +137,64 @@ alignas(4) inline constexpr unsigned char kVisMeshBlendFragmentSpirv[] = {
     0x20, 0x00, 0x04, 0x00, 0x5c, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
     0x07, 0x00, 0x00, 0x00, 0x3b, 0x00, 0x04, 0x00, 0x5c, 0x00, 0x00, 0x00,
     0x5d, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x2b, 0x00, 0x04, 0x00,
-    0x06, 0x00, 0x00, 0x00, 0xfa, 0x00, 0x00, 0x00, 0x81, 0x80, 0x80, 0x3b,
+    0x06, 0x00, 0x00, 0x00, 0xfd, 0x00, 0x00, 0x00, 0x81, 0x80, 0x80, 0x3b,
     0x36, 0x00, 0x05, 0x00, 0x02, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0xf8, 0x00, 0x02, 0x00,
     0x05, 0x00, 0x00, 0x00, 0x3b, 0x00, 0x04, 0x00, 0x14, 0x00, 0x00, 0x00,
-    0xce, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x3d, 0x00, 0x04, 0x00,
+    0xd1, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x3d, 0x00, 0x04, 0x00,
     0x07, 0x00, 0x00, 0x00, 0x5b, 0x00, 0x00, 0x00, 0x5a, 0x00, 0x00, 0x00,
-    0x3d, 0x00, 0x04, 0x00, 0x16, 0x00, 0x00, 0x00, 0xd2, 0x00, 0x00, 0x00,
+    0x3d, 0x00, 0x04, 0x00, 0x16, 0x00, 0x00, 0x00, 0xd5, 0x00, 0x00, 0x00,
     0x18, 0x00, 0x00, 0x00, 0x4f, 0x00, 0x07, 0x00, 0x1a, 0x00, 0x00, 0x00,
-    0xd4, 0x00, 0x00, 0x00, 0x5b, 0x00, 0x00, 0x00, 0x5b, 0x00, 0x00, 0x00,
+    0xd7, 0x00, 0x00, 0x00, 0x5b, 0x00, 0x00, 0x00, 0x5b, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x6e, 0x00, 0x04, 0x00,
-    0x1e, 0x00, 0x00, 0x00, 0xd5, 0x00, 0x00, 0x00, 0xd4, 0x00, 0x00, 0x00,
-    0x51, 0x00, 0x05, 0x00, 0x1d, 0x00, 0x00, 0x00, 0xd6, 0x00, 0x00, 0x00,
-    0xd5, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x51, 0x00, 0x05, 0x00,
-    0x1d, 0x00, 0x00, 0x00, 0xd7, 0x00, 0x00, 0x00, 0xd5, 0x00, 0x00, 0x00,
+    0x1e, 0x00, 0x00, 0x00, 0xd8, 0x00, 0x00, 0x00, 0xd7, 0x00, 0x00, 0x00,
+    0x51, 0x00, 0x05, 0x00, 0x1d, 0x00, 0x00, 0x00, 0xd9, 0x00, 0x00, 0x00,
+    0xd8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x51, 0x00, 0x05, 0x00,
+    0x1d, 0x00, 0x00, 0x00, 0xda, 0x00, 0x00, 0x00, 0xd8, 0x00, 0x00, 0x00,
     0x01, 0x00, 0x00, 0x00, 0x50, 0x00, 0x06, 0x00, 0x21, 0x00, 0x00, 0x00,
-    0xd8, 0x00, 0x00, 0x00, 0xd6, 0x00, 0x00, 0x00, 0xd7, 0x00, 0x00, 0x00,
+    0xdb, 0x00, 0x00, 0x00, 0xd9, 0x00, 0x00, 0x00, 0xda, 0x00, 0x00, 0x00,
     0x20, 0x00, 0x00, 0x00, 0x4f, 0x00, 0x07, 0x00, 0x1e, 0x00, 0x00, 0x00,
-    0xd9, 0x00, 0x00, 0x00, 0xd8, 0x00, 0x00, 0x00, 0xd8, 0x00, 0x00, 0x00,
+    0xdc, 0x00, 0x00, 0x00, 0xdb, 0x00, 0x00, 0x00, 0xdb, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x5f, 0x00, 0x07, 0x00,
-    0x2e, 0x00, 0x00, 0x00, 0xe1, 0x00, 0x00, 0x00, 0xd2, 0x00, 0x00, 0x00,
-    0xd9, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00,
-    0x51, 0x00, 0x05, 0x00, 0x12, 0x00, 0x00, 0x00, 0xe2, 0x00, 0x00, 0x00,
-    0xe1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x51, 0x00, 0x05, 0x00,
-    0x12, 0x00, 0x00, 0x00, 0xe3, 0x00, 0x00, 0x00, 0xe1, 0x00, 0x00, 0x00,
+    0x2e, 0x00, 0x00, 0x00, 0xe4, 0x00, 0x00, 0x00, 0xd5, 0x00, 0x00, 0x00,
+    0xdc, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00,
+    0x51, 0x00, 0x05, 0x00, 0x12, 0x00, 0x00, 0x00, 0xe5, 0x00, 0x00, 0x00,
+    0xe4, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x51, 0x00, 0x05, 0x00,
+    0x12, 0x00, 0x00, 0x00, 0xe6, 0x00, 0x00, 0x00, 0xe4, 0x00, 0x00, 0x00,
     0x01, 0x00, 0x00, 0x00, 0x50, 0x00, 0x05, 0x00, 0x13, 0x00, 0x00, 0x00,
-    0xe4, 0x00, 0x00, 0x00, 0xe2, 0x00, 0x00, 0x00, 0xe3, 0x00, 0x00, 0x00,
-    0x3e, 0x00, 0x03, 0x00, 0xce, 0x00, 0x00, 0x00, 0xe4, 0x00, 0x00, 0x00,
-    0x41, 0x00, 0x05, 0x00, 0x34, 0x00, 0x00, 0x00, 0xe5, 0x00, 0x00, 0x00,
-    0xce, 0x00, 0x00, 0x00, 0x33, 0x00, 0x00, 0x00, 0x3d, 0x00, 0x04, 0x00,
-    0x12, 0x00, 0x00, 0x00, 0xe6, 0x00, 0x00, 0x00, 0xe5, 0x00, 0x00, 0x00,
-    0x41, 0x00, 0x06, 0x00, 0x3c, 0x00, 0x00, 0x00, 0xe7, 0x00, 0x00, 0x00,
+    0xe7, 0x00, 0x00, 0x00, 0xe5, 0x00, 0x00, 0x00, 0xe6, 0x00, 0x00, 0x00,
+    0x3e, 0x00, 0x03, 0x00, 0xd1, 0x00, 0x00, 0x00, 0xe7, 0x00, 0x00, 0x00,
+    0x41, 0x00, 0x05, 0x00, 0x34, 0x00, 0x00, 0x00, 0xe8, 0x00, 0x00, 0x00,
+    0xd1, 0x00, 0x00, 0x00, 0x33, 0x00, 0x00, 0x00, 0x3d, 0x00, 0x04, 0x00,
+    0x12, 0x00, 0x00, 0x00, 0xe9, 0x00, 0x00, 0x00, 0xe8, 0x00, 0x00, 0x00,
+    0x41, 0x00, 0x06, 0x00, 0x3c, 0x00, 0x00, 0x00, 0xea, 0x00, 0x00, 0x00,
     0x3a, 0x00, 0x00, 0x00, 0x3b, 0x00, 0x00, 0x00, 0x33, 0x00, 0x00, 0x00,
-    0x3d, 0x00, 0x04, 0x00, 0x12, 0x00, 0x00, 0x00, 0xe8, 0x00, 0x00, 0x00,
-    0xe7, 0x00, 0x00, 0x00, 0xab, 0x00, 0x05, 0x00, 0x3f, 0x00, 0x00, 0x00,
-    0xe9, 0x00, 0x00, 0x00, 0xe6, 0x00, 0x00, 0x00, 0xe8, 0x00, 0x00, 0x00,
-    0xf7, 0x00, 0x03, 0x00, 0xeb, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0xfa, 0x00, 0x04, 0x00, 0xe9, 0x00, 0x00, 0x00, 0xea, 0x00, 0x00, 0x00,
-    0xeb, 0x00, 0x00, 0x00, 0xf8, 0x00, 0x02, 0x00, 0xea, 0x00, 0x00, 0x00,
-    0xfc, 0x00, 0x01, 0x00, 0xf8, 0x00, 0x02, 0x00, 0xeb, 0x00, 0x00, 0x00,
-    0x41, 0x00, 0x06, 0x00, 0x3c, 0x00, 0x00, 0x00, 0xec, 0x00, 0x00, 0x00,
+    0x3d, 0x00, 0x04, 0x00, 0x12, 0x00, 0x00, 0x00, 0xeb, 0x00, 0x00, 0x00,
+    0xea, 0x00, 0x00, 0x00, 0xab, 0x00, 0x05, 0x00, 0x3f, 0x00, 0x00, 0x00,
+    0xec, 0x00, 0x00, 0x00, 0xe9, 0x00, 0x00, 0x00, 0xeb, 0x00, 0x00, 0x00,
+    0xf7, 0x00, 0x03, 0x00, 0xee, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xfa, 0x00, 0x04, 0x00, 0xec, 0x00, 0x00, 0x00, 0xed, 0x00, 0x00, 0x00,
+    0xee, 0x00, 0x00, 0x00, 0xf8, 0x00, 0x02, 0x00, 0xed, 0x00, 0x00, 0x00,
+    0xfc, 0x00, 0x01, 0x00, 0xf8, 0x00, 0x02, 0x00, 0xee, 0x00, 0x00, 0x00,
+    0x41, 0x00, 0x06, 0x00, 0x3c, 0x00, 0x00, 0x00, 0xef, 0x00, 0x00, 0x00,
     0x3a, 0x00, 0x00, 0x00, 0x45, 0x00, 0x00, 0x00, 0x33, 0x00, 0x00, 0x00,
-    0x3d, 0x00, 0x04, 0x00, 0x12, 0x00, 0x00, 0x00, 0xed, 0x00, 0x00, 0x00,
-    0xec, 0x00, 0x00, 0x00, 0xc7, 0x00, 0x05, 0x00, 0x12, 0x00, 0x00, 0x00,
-    0xef, 0x00, 0x00, 0x00, 0xed, 0x00, 0x00, 0x00, 0x49, 0x00, 0x00, 0x00,
-    0x70, 0x00, 0x04, 0x00, 0x06, 0x00, 0x00, 0x00, 0xf0, 0x00, 0x00, 0x00,
-    0xef, 0x00, 0x00, 0x00, 0x85, 0x00, 0x05, 0x00, 0x06, 0x00, 0x00, 0x00,
-    0xf1, 0x00, 0x00, 0x00, 0xf0, 0x00, 0x00, 0x00, 0xfa, 0x00, 0x00, 0x00,
-    0xc2, 0x00, 0x05, 0x00, 0x12, 0x00, 0x00, 0x00, 0xf3, 0x00, 0x00, 0x00,
-    0xed, 0x00, 0x00, 0x00, 0x4f, 0x00, 0x00, 0x00, 0xc7, 0x00, 0x05, 0x00,
-    0x12, 0x00, 0x00, 0x00, 0xf4, 0x00, 0x00, 0x00, 0xf3, 0x00, 0x00, 0x00,
+    0x3d, 0x00, 0x04, 0x00, 0x12, 0x00, 0x00, 0x00, 0xf0, 0x00, 0x00, 0x00,
+    0xef, 0x00, 0x00, 0x00, 0xc7, 0x00, 0x05, 0x00, 0x12, 0x00, 0x00, 0x00,
+    0xf2, 0x00, 0x00, 0x00, 0xf0, 0x00, 0x00, 0x00, 0x49, 0x00, 0x00, 0x00,
+    0x70, 0x00, 0x04, 0x00, 0x06, 0x00, 0x00, 0x00, 0xf3, 0x00, 0x00, 0x00,
+    0xf2, 0x00, 0x00, 0x00, 0x85, 0x00, 0x05, 0x00, 0x06, 0x00, 0x00, 0x00,
+    0xf4, 0x00, 0x00, 0x00, 0xf3, 0x00, 0x00, 0x00, 0xfd, 0x00, 0x00, 0x00,
+    0xc2, 0x00, 0x05, 0x00, 0x12, 0x00, 0x00, 0x00, 0xf6, 0x00, 0x00, 0x00,
+    0xf0, 0x00, 0x00, 0x00, 0x4f, 0x00, 0x00, 0x00, 0xc7, 0x00, 0x05, 0x00,
+    0x12, 0x00, 0x00, 0x00, 0xf7, 0x00, 0x00, 0x00, 0xf6, 0x00, 0x00, 0x00,
     0x49, 0x00, 0x00, 0x00, 0x70, 0x00, 0x04, 0x00, 0x06, 0x00, 0x00, 0x00,
-    0xf5, 0x00, 0x00, 0x00, 0xf4, 0x00, 0x00, 0x00, 0x85, 0x00, 0x05, 0x00,
-    0x06, 0x00, 0x00, 0x00, 0xf6, 0x00, 0x00, 0x00, 0xf5, 0x00, 0x00, 0x00,
-    0xfa, 0x00, 0x00, 0x00, 0x50, 0x00, 0x07, 0x00, 0x07, 0x00, 0x00, 0x00,
-    0xf7, 0x00, 0x00, 0x00, 0xf1, 0x00, 0x00, 0x00, 0xf6, 0x00, 0x00, 0x00,
+    0xf8, 0x00, 0x00, 0x00, 0xf7, 0x00, 0x00, 0x00, 0x85, 0x00, 0x05, 0x00,
+    0x06, 0x00, 0x00, 0x00, 0xf9, 0x00, 0x00, 0x00, 0xf8, 0x00, 0x00, 0x00,
+    0xfd, 0x00, 0x00, 0x00, 0x50, 0x00, 0x07, 0x00, 0x07, 0x00, 0x00, 0x00,
+    0xfa, 0x00, 0x00, 0x00, 0xf4, 0x00, 0x00, 0x00, 0xf9, 0x00, 0x00, 0x00,
     0x10, 0x00, 0x00, 0x00, 0x54, 0x00, 0x00, 0x00, 0xf9, 0x00, 0x02, 0x00,
-    0xf8, 0x00, 0x00, 0x00, 0xf8, 0x00, 0x02, 0x00, 0xf8, 0x00, 0x00, 0x00,
-    0x3e, 0x00, 0x03, 0x00, 0x5d, 0x00, 0x00, 0x00, 0xf7, 0x00, 0x00, 0x00,
+    0xfb, 0x00, 0x00, 0x00, 0xf8, 0x00, 0x02, 0x00, 0xfb, 0x00, 0x00, 0x00,
+    0x3e, 0x00, 0x03, 0x00, 0x5d, 0x00, 0x00, 0x00, 0xfa, 0x00, 0x00, 0x00,
     0xfd, 0x00, 0x01, 0x00, 0x38, 0x00, 0x01, 0x00,
 };
 
@@ -227,8 +227,8 @@ struct fs_main_out
 fragment fs_main_out fs_main(constant VisPass& _58 [[buffer(3)]], texture2d<uint> vis_buffer [[texture(15)]], float4 gl_FragCoord [[position]])
 {
     fs_main_out out = {};
-    uint2 _206 = uint2(vis_buffer.read(uint2(int3(int2(gl_FragCoord.xy), 0).xy), 0).xy);
-    if (_206.x != _58.vis_params.x)
+    uint2 _209 = uint2(vis_buffer.read(uint2(int3(int2(gl_FragCoord.xy), 0).xy), 0).xy);
+    if (_209.x != _58.vis_params.x)
     {
         discard_fragment();
     }
@@ -604,6 +604,9 @@ static const uint kEmissionTextureSrgb = 4096u;
 static const uint kAlbedoTexture = 8192u;
 static const uint kMetallicTexture = 16384u;
 static const uint kRoughnessTexture = 32768u;
+static const uint kScatterTexture = 65536u;
+static const uint kCavityTexture = 131072u;
+static const uint kDetailNormal = 262144u;
 static const uint kTerrain = 1u;
 static const uint kTerrainDepthBlending = 2u;
 static const uint kTerrainVirtual = 4u;
@@ -667,6 +670,8 @@ cbuffer Surface : register(b0, space3) {
     VoxelLighting3D voxel_gis[2];
     float4 sss_params;
     float4 sss_transmittance;
+    float4 look;
+    float4 look_detail;
 };
 
 struct Light {
@@ -942,11 +947,11 @@ bool decode_vis_fragment(float4 position, out VertexOutput output, out bool fron
     VertexInput v1 = load_vis_vertex(i1);
     VertexInput v2 = load_vis_vertex(i2);
     float4 w0 = mul(model, float4(v0.position, 1.0));
-    float4 w1 = mul(model, float4(v1.position, 1.0));
+)hlsl",
+R"hlsl(    float4 w1 = mul(model, float4(v1.position, 1.0));
     float4 w2 = mul(model, float4(v2.position, 1.0));
     float4 c0 = mul(view_projection, w0);
-)hlsl",
-R"hlsl(    float4 c1 = mul(view_projection, w1);
+    float4 c1 = mul(view_projection, w1);
     float4 c2 = mul(view_projection, w2);
     VisBarycentrics bary = eval_vis_barycentrics(c0, c1, c2, position.xy, vis_viewport.xy);
     if (!bary.valid) {
@@ -1242,14 +1247,18 @@ struct Layers {
     float4 transmittance_color;
     float transmittance_depth;
     float transmittance_boost;
+    bool skin_look;
+    float skin_roughness_2;
+    float skin_lobe_mix;
+    float cavity_factor;
 };
 
-void light_compute(float3 n, float3 l, float3 v, float3 light_color, float attenuation, float3 f0,
+)hlsl",
+R"hlsl(void light_compute(float3 n, float3 l, float3 v, float3 light_color, float attenuation, float3 f0,
                    float roughness, float metallic, float specular_amount, Layers layers,
                    float transmittance_z, inout float3 diffuse_light,
                    inout float3 specular_light) {
-)hlsl",
-R"hlsl(    float n_dot_l = min(dot(n, l), 1.0);
+    float n_dot_l = min(dot(n, l), 1.0);
     float c_n_dot_l = max(n_dot_l, 0.0);
     float c_n_dot_v = max(dot(n, v), 1e-4);
     [branch] if (layers.transmittance) {
@@ -1277,7 +1286,7 @@ R"hlsl(    float n_dot_l = min(dot(n, l), 1.0);
     float3 h = normalize(v + l);
     float c_n_dot_h = clamp(dot(n, h), 0.0, 1.0);
     float c_l_dot_h = clamp(dot(l, h), 0.0, 1.0);
-    if (layers.clearcoat > 0.0) {
+    if (!layers.skin_look && layers.clearcoat > 0.0) {
         float cc_n_dot_h = clamp(dot(layers.geometry, h), 0.0, 1.0);
         float dr = d_ggx(cc_n_dot_h, lerp(0.001, 0.1, layers.clearcoat_roughness));
         float gr = 0.25 / (c_l_dot_h * c_l_dot_h + 1e-4);
@@ -1292,7 +1301,26 @@ R"hlsl(    float n_dot_l = min(dot(n, l), 1.0);
         float diffuse_brdf_nl = (1.0 / kPi) * fd_v * fd_l * c_n_dot_l;
         diffuse_light += light_color * diffuse_brdf_nl * attenuation;
     }
-    if (roughness > 0.0) {
+    if (layers.skin_look) {
+        float spec1 = 0.0;
+        if (roughness > 0.0) {
+            float a1 = roughness * roughness;
+            spec1 = d_ggx(c_n_dot_h, a1) * v_ggx(c_n_dot_l, c_n_dot_v, a1);
+        }
+        float spec2 = 0.0;
+        if (layers.skin_roughness_2 > 0.0) {
+            float a2 = layers.skin_roughness_2 * layers.skin_roughness_2;
+            spec2 = d_ggx(c_n_dot_h, a2) * v_ggx(c_n_dot_l, c_n_dot_v, a2);
+        }
+        float dg = lerp(spec1, spec2, layers.skin_lobe_mix) * layers.cavity_factor;
+        if (dg > 0.0) {
+            float c_l_dot_h5 = schlick_fresnel(c_l_dot_h);
+            float f90 = clamp(50.0 * f0.g, 0.0, 1.0);
+            float3 f = f0 + (f90 - f0) * c_l_dot_h5;
+            float3 specular_brdf_nl = c_n_dot_l * dg * f;
+            specular_light += specular_brdf_nl * light_color * attenuation * specular_amount;
+        }
+    } else if (roughness > 0.0) {
         float alpha_ggx = roughness * roughness;
         float d;
         float g;
@@ -1503,7 +1531,8 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
                 at = p;
                 texel = positional_shadows[slot].params.z;
                 clamp_rect = positional_shadows[slot].rects[face];
-            }
+)hlsl",
+R"hlsl(            }
             float4 projected = mul(to_atlas, float4(at, 1.0));
             uv = projected.xy / projected.w;
             reference = saturate(projected.z / projected.w);
@@ -1537,8 +1566,7 @@ float atlas_depth(bool positional, float2 uv, float texel) {
     int2 high = clamp((int2)base + int2(1, 1), int2(0, 0), int2(last, last));
     float4 d;
     [branch] if (positional) {
-)hlsl",
-R"hlsl(        d = float4(positional_atlas.Load(int3(low.x, low.y, 0)).r,
+        d = float4(positional_atlas.Load(int3(low.x, low.y, 0)).r,
                    positional_atlas.Load(int3(high.x, low.y, 0)).r,
                    positional_atlas.Load(int3(low.x, high.y, 0)).r,
                    positional_atlas.Load(int3(high.x, high.y, 0)).r);
@@ -1819,7 +1847,8 @@ void add_light(Light light, float3 world, float3 normal, float3 geometry, float3
     }
 #endif
     if (ray >= 0.0 && slot >= 0.0) {
-        attenuation *= light_shadow(directional, (uint)slot, world, geometry, toward);
+)hlsl",
+R"hlsl(        attenuation *= light_shadow(directional, (uint)slot, world, geometry, toward);
     }
 #ifdef GAME_LIGHT
     game_light(normal, toward, view, color, directional, attenuation, light.color.w,
@@ -1844,8 +1873,7 @@ void surface_steps(float3 world, float3 geometry, out float3 dx, out float3 dy) 
     float dw2 = dot(clip_rows[2].xyz, t2);
     float2 s1 = float2((dot(clip_rows[0].xyz, t1) * w - x * dw1) / (w * w) * (0.5 * screen.x),
                        -((dot(clip_rows[1].xyz, t1) * w - y * dw1) / (w * w)) * (0.5 * screen.y));
-)hlsl",
-R"hlsl(    float2 s2 = float2((dot(clip_rows[0].xyz, t2) * w - x * dw2) / (w * w) * (0.5 * screen.x),
+    float2 s2 = float2((dot(clip_rows[0].xyz, t2) * w - x * dw2) / (w * w) * (0.5 * screen.x),
                        -((dot(clip_rows[1].xyz, t2) * w - y * dw2) / (w * w)) * (0.5 * screen.y));
     float det = s1.x * s2.y - s2.x * s1.y;
     if (!(abs(det) > 1.0e-20)) {
@@ -2098,7 +2126,8 @@ static const float3 kHighQualityCones[6] = {
     float3(0.0, 0.0, 1.0),           float3(0.866025, 0.0, 0.5),
     float3(0.267617, 0.823639, 0.5), float3(-0.700629, 0.509037, 0.5),
     float3(-0.700629, -0.509037, 0.5), float3(0.267617, -0.823639, 0.5)};
-static const float kHighQualityWeights[6] = {0.25, 0.15, 0.15, 0.15, 0.15, 0.15};
+)hlsl",
+R"hlsl(static const float kHighQualityWeights[6] = {0.25, 0.15, 0.15, 0.15, 0.15, 0.15};
 static const float3 kCones[4] = {float3(0.707107, 0.0, 0.707107), float3(0.0, 0.707107, 0.707107),
                                  float3(-0.707107, 0.0, 0.707107),
                                  float3(0.0, -0.707107, 0.707107)};
@@ -2115,8 +2144,7 @@ void voxel_gi_compute(uint index, float3 world, float3 normal, float3 reflection
                                       dot(gi.rows[2].xyz, reflection)));
     float3 n = normalize(float3(dot(gi.rows[0].xyz, normal), dot(gi.rows[1].xyz, normal),
                                 dot(gi.rows[2].xyz, normal)));
-)hlsl",
-R"hlsl(    position += n * gi.params.z;
+    position += n * gi.params.z;
     float3 bounds = gi.size.xyz;
     if (any(position < 0.0) || any(position > bounds)) {
         return;
@@ -2235,7 +2263,8 @@ float3 capture_light(float3 n) {
            0.429043 * capture[8].rgb * (n.x * n.x - n.y * n.y);
 }
 
-Layers material_layers(VertexOutput input, float3 albedo, float3 geometry) {
+Layers material_layers(VertexOutput input, float3 albedo, float3 geometry, bool is_skin_look,
+                       float cavity_factor) {
     Layers layers;
     layers.rim = lightmap.z;
     layers.rim_tint = lightmap.w;
@@ -2256,6 +2285,10 @@ Layers material_layers(VertexOutput input, float3 albedo, float3 geometry) {
         float4(sss_transmittance.rgb, sss_transmittance.a * abs(sss_params.x));
     layers.transmittance_depth = sss_params.y;
     layers.transmittance_boost = sss_params.z;
+    layers.skin_look = is_skin_look;
+    layers.skin_roughness_2 = look.y;
+    layers.skin_lobe_mix = look.z;
+    layers.cavity_factor = cavity_factor;
     if (layers.anisotropy != 0.0) {
         float3 tangent = normalize(input.tangent);
         float3 binormal = normalize(input.binormal);
@@ -2273,9 +2306,29 @@ Layers material_layers(VertexOutput input, float3 albedo, float3 geometry) {
 
 static float3 subsurface_light = (float3)0.0;
 
+float3 env_brdf(float r_val, float n_dot_v, float3 f0, float metallic) {
+    float4 r = r_val * float4(-1.0, -0.0275, -0.572, 0.022) +
+               float4(1.0, 0.0425, 1.04, -0.04);
+    float a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
+    float2 env = float2(-1.04, 1.04) * a004 + r.zw;
+    return env.x * f0 + env.y * clamp(50.0 * f0.g, metallic, 1.0);
+}
+
+float3 apply_env(float3 refl, float r_val, float occlusion, float n_dot_v, float3 f0,
+                 float metallic, float4 ssr) {
+    float3 brdf = env_brdf(r_val, n_dot_v, f0, metallic);
+    if (ssr.a < 0.0) {
+        return refl * occlusion * brdf;
+    }
+    refl *= occlusion;
+    float4 faded = ssr * smoothstep(0.0, 1.0, 1.0 - saturate((r_val - 0.6) / 0.1));
+    refl = refl * (1.0 - faded.a) + faded.rgb;
+    return refl * brdf;
+}
+
 float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry, float metallic,
                  float roughness, float3 emitted, float ao, float ao_direct, float4 ssr,
-                 RayShadows rays) {
+                 RayShadows rays, bool is_skin_look, float cavity_factor) {
     bool lightmapped = (options.x & kLightmap) != 0u;
     bool captured = (options.x & kLightmapCapture) != 0u;
 #ifdef GAME_SHADER
@@ -2287,8 +2340,9 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
     game_albedo = base;
 #endif
     float3 view = normalize(camera.xyz - input.world);
-    float3 f0 = lerp((float3)(0.16 * specular * specular), base, metallic);
-    Layers layers = material_layers(input, base, geometry);
+    float dielectric = is_skin_look ? 0.028 : (0.16 * specular * specular);
+    float3 f0 = lerp((float3)dielectric, base, metallic);
+    Layers layers = material_layers(input, base, geometry, is_skin_look, cavity_factor);
 
     float3 diffuse_light = (float3)0.0;
     float3 specular_light = (float3)0.0;
@@ -2337,6 +2391,8 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
                            : captured  ? capture_light(normal)
                                        : ambient.rgb;
     float3 reflected = (float3)0.0;
+    float3 reflected_skin2 = (float3)0.0;
+    bool has_radiance_skin2 = false;
     if (sky.y != 0.0) {
         float3 bent = normal;
         if (layers.anisotropy != 0.0) {
@@ -2346,7 +2402,8 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
             bent = normalize(lerp(normal, anisotropic_normal,
                                   abs(layers.anisotropy) * saturate(5.0 * roughness)));
         }
-        float3 ray = reflect(-view, bent);
+)hlsl",
+R"hlsl(        float3 ray = reflect(-view, bent);
         ray = lerp(ray, bent, roughness * roughness);
         float horizon = min(1.0 + dot(ray, normal), 1.0);
         float3 turned = float3(dot(sky_rows[0].xyz, ray), dot(sky_rows[1].xyz, ray),
@@ -2354,6 +2411,18 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
         float3 texel = radiance_map.SampleLevel(radiance_sampler, turned,
                                                 sqrt(roughness) * kRadianceMaxLevel).rgb;
         reflected = srgb_to_linear(texel) * horizon * horizon * sky.z;
+        if (layers.skin_look) {
+            float r2 = layers.skin_roughness_2;
+            float3 ray2 = reflect(-view, normal);
+            ray2 = lerp(ray2, normal, r2 * r2);
+            float horizon2 = min(1.0 + dot(ray2, normal), 1.0);
+            float3 turned2 = float3(dot(sky_rows[0].xyz, ray2), dot(sky_rows[1].xyz, ray2),
+                                    dot(sky_rows[2].xyz, ray2));
+            float3 texel2 = radiance_map.SampleLevel(radiance_sampler, turned2,
+                                                     sqrt(r2) * kRadianceMaxLevel).rgb;
+            reflected_skin2 = srgb_to_linear(texel2) * horizon2 * horizon2 * sky.z;
+            has_radiance_skin2 = true;
+        }
     }
     if (sky.x != 0.0 && !lightmapped && !captured) {
         float3 turned = float3(dot(sky_rows[0].xyz, normal), dot(sky_rows[1].xyz, normal),
@@ -2361,7 +2430,7 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
         float3 texel = radiance_map.SampleLevel(radiance_sampler, turned, kRadianceMaxLevel).rgb;
         ambient_light = lerp(ambient_light, srgb_to_linear(texel) * sky.z, sky.w);
     }
-    if (sky.y != 0.0 && layers.clearcoat > 0.0) {
+    if (sky.y != 0.0 && !layers.skin_look && layers.clearcoat > 0.0) {
         float coat_n_dot_v = max(dot(geometry, view), 0.0001);
         float3 ray = reflect(-view, geometry);
         ray = lerp(ray, geometry, layers.clearcoat_roughness * layers.clearcoat_roughness);
@@ -2385,8 +2454,7 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
     }
     if (scene_voxel_gi.x != 0.0 && voxel_gi.x > 0.0 && !lightmapped && !captured) {
         float4 gi_ambient;
-)hlsl",
-R"hlsl(        float4 gi_reflection;
+        float4 gi_reflection;
         trace_voxel_gis(input.world, normal, view, roughness, gi_ambient, gi_reflection);
         ambient_light = lerp(ambient_light, gi_ambient.rgb, gi_ambient.a);
         reflected = lerp(reflected, gi_reflection.rgb, gi_reflection.a);
@@ -2420,17 +2488,13 @@ R"hlsl(        float4 gi_reflection;
     float reflective = (1.0 - roughness) * metallic;
     occlusion = max(min(reflective * occlusion * 10.0, 1.0), occlusion);
     float n_dot_v = saturate(dot(normal, view));
-    float4 r = roughness * float4(-1.0, -0.0275, -0.572, 0.022) +
-               float4(1.0, 0.0425, 1.04, -0.04);
-    float a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
-    float2 env = float2(-1.04, 1.04) * a004 + r.zw;
-    if (ssr.a < 0.0) {
-        reflected *= occlusion * (env.x * f0 + env.y * clamp(50.0 * f0.g, metallic, 1.0));
+    if (layers.skin_look) {
+        float3 lobe1 = apply_env(reflected, roughness, occlusion, n_dot_v, f0, metallic, ssr);
+        float3 lobe2 = apply_env(has_radiance_skin2 ? reflected_skin2 : reflected,
+                                 layers.skin_roughness_2, occlusion, n_dot_v, f0, metallic, ssr);
+        reflected = lerp(lobe1, lobe2, layers.skin_lobe_mix) * layers.cavity_factor;
     } else {
-        reflected *= occlusion;
-        float4 faded = ssr * smoothstep(0.0, 1.0, 1.0 - saturate((roughness - 0.6) / 0.1));
-        reflected = reflected * (1.0 - faded.a) + faded.rgb;
-        reflected *= env.x * f0 + env.y * clamp(50.0 * f0.g, metallic, 1.0);
+        reflected = apply_env(reflected, roughness, occlusion, n_dot_v, f0, metallic, ssr);
     }
 
     ambient_light *= base * (1.0 - metallic);
@@ -2532,6 +2596,13 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     if ((flags & kNormalMap) != 0u) {
         mapped_texel = normal_texture.SampleGrad(normal_sampler, input.uv, uv_dx, uv_dy);
     }
+    if ((flags & kCavityTexture) != 0u) {
+        normal_0 = ground_normal_0.SampleGrad(ground_normal_sampler_0, input.uv, uv_dx, uv_dy);
+    }
+    if ((flags & kDetailNormal) != 0u) {
+        normal_1 = ground_normal_1.SampleGrad(ground_normal_sampler_1, input.uv * look_detail.y,
+                                              uv_dx * look_detail.y, uv_dy * look_detail.y);
+    }
 #else
     bool terrain = (options.w & kTerrain) != 0u;
 #ifdef SLASH_GLSL
@@ -2545,10 +2616,13 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float4 mapped_texel =
         normal_texture.Sample(normal_sampler, terrain ? input.uv * terrain_uv.y : input.uv);
     float4 ground_2 = ground_texture_2.Sample(ground_sampler_2, input.uv * terrain_uv.z);
-    float4 ground_3 = ground_texture_3.Sample(ground_sampler_3, input.uv * terrain_uv.w);
-    float4 normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, FIRST_UV);
+    float4 ground_3 = ground_texture_3.Sample(
+        ground_sampler_3, terrain ? input.uv * terrain_uv.w : input.uv);
+    float4 normal_0 = ground_normal_0.Sample(
+        ground_normal_sampler_0, terrain ? FIRST_UV : input.uv);
 #undef FIRST_UV
-    float4 normal_1 = ground_normal_1.Sample(ground_normal_sampler_1, input.uv * terrain_uv.y);
+    float4 normal_1 = ground_normal_1.Sample(
+        ground_normal_sampler_1, terrain ? input.uv * terrain_uv.y : input.uv * look_detail.y);
     float4 normal_2 = ground_normal_2.Sample(ground_normal_sampler_2, input.uv * terrain_uv.z);
     float4 normal_3 = ground_normal_3.Sample(ground_normal_sampler_3, input.uv * terrain_uv.w);
     uint flags = options.x;
@@ -2575,7 +2649,8 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         if (virtual_ground) {
             normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, first_uv);
         } else {
-            uint terrain_flags = options.w;
+)hlsl",
+R"hlsl(            uint terrain_flags = options.w;
             metallic_texel = metallic_texture.Sample(metallic_sampler, input.uv);
             mapped_texel = normal_texture.Sample(normal_sampler, input.uv * terrain_uv.y);
             ground_2 = ground_texture_2.Sample(ground_sampler_2, input.uv * terrain_uv.z);
@@ -2611,6 +2686,15 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         }
         if ((flags & kNormalMap) != 0u) {
             mapped_texel = normal_texture.Sample(normal_sampler, input.uv);
+        }
+        if ((flags & kScatterTexture) != 0u) {
+            ground_3 = ground_texture_3.Sample(ground_sampler_3, input.uv);
+        }
+        if ((flags & kCavityTexture) != 0u) {
+            normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, input.uv);
+        }
+        if ((flags & kDetailNormal) != 0u) {
+            normal_1 = ground_normal_1.Sample(ground_normal_sampler_1, input.uv * look_detail.y);
         }
     }
 #endif
@@ -2655,8 +2739,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         float4 bumps = float4(albedo_bump[0].a, albedo_bump[1].a, albedo_bump[2].a,
                               albedo_bump[3].a);
         float4 weights = (terrain_flags & kTerrainDepthBlending) != 0u
-)hlsl",
-R"hlsl(                             ? depth_blended_weights(metallic_texel, bumps)
+                             ? depth_blended_weights(metallic_texel, bumps)
                              : metallic_texel;
         float sum = max(weights.x + weights.y + weights.z + weights.w, 1.0e-6);
         float3 blended = (float3)0.0;
@@ -2695,7 +2778,32 @@ R"hlsl(                             ? depth_blended_weights(metallic_texel, bump
     if ((flags & kSideCheck) != 0u && !front) {
         normal = -normal;
     }
-    if ((flags & kNormalMap) != 0u) {
+    bool is_skin_look = !terrain && look.x > 0.5 && look.x < 1.5;
+    float detail_scale = 0.0;
+    if (is_skin_look && (flags & kDetailNormal) != 0u && look_detail.x > 0.0) {
+        float view_distance = length(camera.xyz - input.world);
+        float fade_d = max(look_detail.z, 1e-4);
+        float fade = 1.0 - saturate((view_distance - fade_d) / fade_d);
+        detail_scale = look_detail.x * fade;
+    }
+    if (detail_scale > 0.0) {
+        float3 base_ts = float3(0.0, 0.0, 1.0);
+        if ((flags & kNormalMap) != 0u) {
+            float3 mapped = mapped_texel.rgb;
+            mapped.xy = mapped.xy * 2.0 - 1.0;
+            mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
+            base_ts = normalize(lerp(base_ts, mapped, surface.w));
+        }
+        float3 dn = normal_1.rgb;
+        dn.xy = dn.xy * 2.0 - 1.0;
+        dn.z = sqrt(max(0.0, 1.0 - dot(dn.xy, dn.xy)));
+        float3 detail_ts = normalize(float3(dn.xy * detail_scale, max(dn.z, 1e-4)));
+        float3 t = base_ts + float3(0.0, 0.0, 1.0);
+        float3 u = detail_ts * float3(-1.0, -1.0, 1.0);
+        float3 rnm = normalize(t * dot(t, u) - u * t.z);
+        float3 geom_n = normalize(normal);
+        normal = normalize(input.tangent * rnm.x + input.binormal * rnm.y + geom_n * rnm.z);
+    } else if ((flags & kNormalMap) != 0u) {
         float3 mapped = mapped_texel.rgb;
         mapped.xy = mapped.xy * 2.0 - 1.0;
         mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
@@ -2779,10 +2887,25 @@ R"hlsl(                             ? depth_blended_weights(metallic_texel, bump
     }
 #endif
     float ao_direct = lerp(1.0, ao, ao_light_affect);
+#ifdef GAME_SHADER
+    bool skin_look_on = false;
+    float cavity_factor = 1.0;
+    float sss_alpha = sss_params.x;
+#else
+    bool skin_look_on = is_skin_look;
+    float cavity = (skin_look_on && (flags & kCavityTexture) != 0u) ? normal_0.r : 1.0;
+    float cavity_factor = skin_look_on ? (1.0 - look.w * (1.0 - cavity)) : 1.0;
+    float sss_alpha = sss_params.x;
+    if (skin_look_on && sss_params.x != 0.0 && look_detail.w > 0.0) {
+        float scatter_scale = (flags & kScatterTexture) != 0u ? ground_3.r : 1.0;
+        float d_mm = look_detail.w * 1000.0 * scatter_scale;
+        sss_alpha = d_mm > 0.0 ? -(2.0 + d_mm) : 0.0;
+    }
+#endif
     float3 lit = base;
     if ((flags & kUnshaded) == 0u) {
         lit = lit_color(input, base, normal, geometry, metallic, roughness, emitted, ao,
-                        ao_direct, ssr, rays);
+                        ao_direct, ssr, rays, skin_look_on, cavity_factor);
     }
 #ifdef GAME_LIGHT
     if ((flags & kHasAlpha) != 0u && (flags & kAlphaScissor) == 0u) {
@@ -2791,11 +2914,11 @@ R"hlsl(                             ? depth_blended_weights(metallic_texel, bump
 #endif
 #ifdef VIS_BUFFER
     bool scatter = vis_extra.y != 0u;
-    return finish(scatter ? subsurface_light : lit, scatter ? sss_params.x : alpha,
+    return finish(scatter ? subsurface_light : lit, scatter ? sss_alpha : alpha,
                   input.world, input.position.xy);
 #elif defined(SUBSURFACE)
     return float4(finish(subsurface_light, 1.0, input.world, input.position.xy).rgb,
-                  sss_params.x);
+                  sss_alpha);
 #else
     return finish(lit, alpha, input.world, input.position.xy);
 #endif

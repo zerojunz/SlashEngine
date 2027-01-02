@@ -53,7 +53,7 @@ struct RayDraw {
     MeshSurfaceUniforms surface{};
     Mat4 normal_model{};
     Float4 uv1{};
-    std::array<RayTexture, 5> textures{};
+    std::array<RayTexture, 9> textures{};
 };
 
 struct RayLighting {

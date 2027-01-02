@@ -5,7 +5,8 @@
 
 namespace slash::render::shaders {
 
-inline constexpr char kRayShadowsMsl[] = R"msl(#pragma clang diagnostic ignored "-Wmissing-prototypes"
+inline constexpr const char* kRayShadowsMsl[] = {
+    R"msl(#pragma clang diagnostic ignored "-Wmissing-prototypes"
 #pragma clang diagnostic ignored "-Wmissing-braces"
 
 #include <metal_stdlib>
@@ -253,7 +254,7 @@ kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0
             uint samples = uint((*spvDescriptorSet0.m_174).occlusion.z);
             uint param = 160u;
             uint _442 = mix_bits(param);
-            uint param_1 = ((pixel.y * (*spvDescriptorSet0.m_174).size.x) + pixel.x) ^ _)msl"
+            uint param_1 = ((pixel.y * (*spvDescriptorSet0.m_174).size.x) + pixel.x) ^ _)msl",
     R"msl(442;
             uint _445 = mix_bits(param_1);
             uint seed = _445;
@@ -369,7 +370,7 @@ kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0
     }
 }
 
-)msl";
+)msl"};
 
 inline constexpr int kRayShadowsMslIds[][2] = {{0, -1}, {1, 2}, {3, 4}, {5, -1}, {6, -1}, {7, -1}, {8, -1}, {9, -1}};
 

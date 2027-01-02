@@ -24,6 +24,7 @@ struct PathDraw {
     CullMode cull = CullMode::Back;
     ShadowCasting shadows = ShadowCasting::On;
     std::uint32_t layers = 1;
+    std::uint32_t surface_id = 0;
     bool alpha_tested = false;
 };
 

@@ -20,6 +20,7 @@ constexpr float kPi = std::numbers::pi_v<float>;
 constexpr std::uint32_t kLeafSize = 4;
 constexpr std::uint32_t kRouletteBounce = 3;
 constexpr float kMinBounceRoughness = 0.03F;
+constexpr float kBurleyRMaxFactor = 19.860224F;
 
 Float3 add(const Float3& a, const Float3& b) {
     return {a[0] + b[0], a[1] + b[1], a[2] + b[2]};
@@ -406,7 +407,7 @@ Float3 background(const PathScene& scene, const PathTextures& textures, float x,
 
 Float3 direct_light(const PathScene& scene, const PathTextures& textures, const PathDraw& draw,
                     const PathSurface& surface, const Float3& point, const Float3& face,
-                    const Float3& v, const Float3& f0, Random& random) {
+                    const Float3& v, const Float3& f0, bool specular_only, Random& random) {
     Float3 sum{};
     for (const PathLight& light : scene.lights) {
         if ((static_cast<std::uint32_t>(light.uniforms.params[3]) & draw.surface.options[2]) == 0) {
@@ -433,11 +434,226 @@ Float3 direct_light(const PathScene& scene, const PathTextures& textures, const 
         const LightResponse response =
             light_response(surface.normal, reach->toward, v, xyz(light.uniforms.color),
                            reach->attenuation * visible, f0, surface.roughness, surface.metallic,
-                           light.uniforms.color[3]);
-        sum = add(sum, add(mul(response.diffuse, scale(surface.base, 1.0F - surface.metallic)),
-                           response.specular));
+                           light.uniforms.color[3], &surface);
+        if (specular_only) {
+            sum = add(sum, response.specular);
+        } else {
+            sum = add(sum, add(mul(response.diffuse, scale(surface.base, 1.0F - surface.metallic)),
+                               response.specular));
+        }
     }
     return sum;
+}
+
+Float3 direct_diffuse_light(const PathScene& scene, const PathTextures& textures,
+                            const PathDraw& draw, const Float3& point, const Float3& face,
+                            const Float3& n, Random& random) {
+    Float3 sum{};
+    for (const PathLight& light : scene.lights) {
+        if ((static_cast<std::uint32_t>(light.uniforms.params[3]) & draw.surface.options[2]) == 0) {
+            continue;
+        }
+        const std::optional<LightReach> reach = light_reach(light.uniforms, point);
+        if (!reach) {
+            continue;
+        }
+        const float n_dot_l = dot(n, reach->toward);
+        if (n_dot_l <= 0.0F) {
+            continue;
+        }
+        float visible = 1.0F;
+        if (light.shadow && light.shadow_opacity > 0.0F) {
+            const Float3 from = offset(point, face, reach->toward);
+            const float limit = std::isfinite(reach->distance) ? reach->distance * (1.0F - 1e-4F)
+                                                               : std::numeric_limits<float>::max();
+            const std::uint32_t seed = lowbias32(random.seed ^ lowbias32(random.counter++));
+            if (trace(scene, &textures, from, reach->toward, limit, RayKind::Shadow,
+                      light.caster_mask, seed)) {
+                visible = 1.0F - light.shadow_opacity;
+            }
+        }
+        if (visible <= 0.0F) {
+            continue;
+        }
+        sum = add(sum,
+                  scale(xyz(light.uniforms.color), (reach->attenuation * visible * n_dot_l) / kPi));
+    }
+    return sum;
+}
+
+float burley_profile_f(float r, float d) {
+    if (!(d > 0.0F)) {
+        return 0.0F;
+    }
+    const float rs = std::max(r, 1e-6F);
+    return (slash::exp(-rs / d) + slash::exp(-rs / (3.0F * d))) / (8.0F * kPi * d * rs);
+}
+
+struct ProbeResult {
+    Found chosen;
+    std::uint32_t count = 0;
+};
+
+ProbeResult trace_same_surface(const PathScene& scene, const PathTextures& textures,
+                               std::uint32_t target_surface, const Float3& origin,
+                               const Float3& direction, float limit, std::uint32_t probe_seed) {
+    ProbeResult result;
+    if (scene.nodes.empty() || !(limit > 0.0F)) {
+        return result;
+    }
+    const Float3 inverse{1.0F / direction[0], 1.0F / direction[1], 1.0F / direction[2]};
+    std::array<std::uint32_t, 64> stack{};
+    std::size_t depth = 0;
+    stack[depth++] = 0;
+    while (depth > 0) {
+        const PathNode& node = scene.nodes[stack[--depth]];
+        float near = 0.0F;
+        if (!meets_box(node, origin, inverse, limit, near)) {
+            continue;
+        }
+        if (node.count == 0) {
+            stack.at(depth++) = node.first;
+            stack.at(depth++) = node.first + 1;
+            continue;
+        }
+        for (std::uint32_t i = node.first; i < node.first + node.count; ++i) {
+            const PathTriangle& triangle = scene.triangles[i];
+            const PathDraw& draw = scene.draws[triangle.draw];
+            if (draw.surface_id != target_surface) {
+                continue;
+            }
+            const std::optional<Crossing> crossing = cross_triangle(
+                origin, direction, corner_position(scene, triangle, 0),
+                corner_position(scene, triangle, 1), corner_position(scene, triangle, 2));
+            if (!crossing || crossing->distance >= limit) {
+                continue;
+            }
+            if (draw.alpha_tested && !alpha_keeps(scene, textures, i, *crossing, probe_seed)) {
+                continue;
+            }
+            ++result.count;
+            const float u =
+                static_cast<float>(lowbias32(probe_seed ^ lowbias32(result.count)) >> 8U) *
+                (1.0F / 16777216.0F);
+            if (result.count == 1 || u * static_cast<float>(result.count) < 1.0F) {
+                result.chosen = Found{.triangle = i, .crossing = *crossing};
+            }
+        }
+    }
+    return result;
+}
+
+struct BssrdfExit {
+    Float3 point{};
+    Float3 normal{};
+    Float3 face{};
+    Float3 base{};
+    Float3 weight{};
+};
+
+std::optional<BssrdfExit> sample_skin_bssrdf(const PathScene& scene, const PathTextures& textures,
+                                             std::uint32_t target_surface, float scatter_distance_m,
+                                             const Float3& p_in, const Float3& n_frame,
+                                             Random& random) {
+    const std::array<float, 3> d_rgb{scatter_distance_m * kBurleyRatio.x,
+                                     scatter_distance_m * kBurleyRatio.y,
+                                     scatter_distance_m * kBurleyRatio.z};
+    const std::size_t ch = std::min<std::size_t>(2, static_cast<std::size_t>(random.next() * 3.0F));
+    const float d_ch = d_rgb.at(ch);
+    const float u_mix = random.next();
+    const float u_r = std::max(random.next(), 1e-7F);
+    const float u_phi = random.next();
+    const float u_axis = random.next();
+    const std::uint32_t probe_seed = lowbias32(random.seed ^ lowbias32(random.counter++));
+    if (!(d_ch > 0.0F)) {
+        return std::nullopt;
+    }
+    const float r_max = kBurleyRMaxFactor * d_ch;
+    const float r = u_mix < 0.25F ? (-d_ch * slash::ln(u_r)) : (-3.0F * d_ch * slash::ln(u_r));
+    if (!(r < r_max)) {
+        return std::nullopt;
+    }
+    const float half_len = std::sqrt(std::max(0.0F, (r_max * r_max) - (r * r)));
+    if (!(half_len > 1e-6F)) {
+        return std::nullopt;
+    }
+    Float3 t{};
+    Float3 b{};
+    basis(n_frame, t, b);
+    Float3 axis{};
+    Float3 u_vec{};
+    Float3 v_vec{};
+    if (u_axis < 0.5F) {
+        axis = n_frame;
+        u_vec = t;
+        v_vec = b;
+    } else if (u_axis < 0.75F) {
+        axis = t;
+        u_vec = b;
+        v_vec = n_frame;
+    } else {
+        axis = b;
+        u_vec = n_frame;
+        v_vec = t;
+    }
+    const Vec2f cs = slash::cos_sin(2.0F * kPi * u_phi);
+    const Float3 p_disc = add(p_in, add(scale(u_vec, r * cs.x), scale(v_vec, r * cs.y)));
+    const Float3 probe_origin = add(p_disc, scale(axis, half_len));
+    const Float3 probe_dir = scale(axis, -1.0F);
+    const ProbeResult probe = trace_same_surface(scene, textures, target_surface, probe_origin,
+                                                 probe_dir, 2.0F * half_len, probe_seed);
+    if (probe.count == 0) {
+        return std::nullopt;
+    }
+    const PathTriangle& tri = scene.triangles[probe.chosen.triangle];
+    const PathDraw& draw = scene.draws[tri.draw];
+    MeshPixel pixel = pixel_at(scene, tri, probe.chosen.crossing.u, probe.chosen.crossing.v, true);
+    sample_texels(scene, textures, tri.draw,
+                  uv_at(scene, tri, probe.chosen.crossing.u, probe.chosen.crossing.v), pixel);
+    const std::optional<PathSurface> exit_surf = path_surface(draw.surface, pixel);
+    if (!exit_surf) {
+        return std::nullopt;
+    }
+    Float3 face_out =
+        normalize(scale(cross(sub(corner_position(scene, tri, 1), corner_position(scene, tri, 0)),
+                              sub(corner_position(scene, tri, 2), corner_position(scene, tri, 0))),
+                        -1.0F));
+    if (dot(face_out, exit_surf->normal) < 0.0F) {
+        face_out = scale(face_out, -1.0F);
+    }
+    const Float3 delta = sub(pixel.world, p_in);
+    const float d2 = dot(delta, delta);
+    const float d_3d = std::sqrt(d2);
+    const std::array<Float3, 3> axes{n_frame, t, b};
+    const std::array<float, 3> probs{0.5F, 0.25F, 0.25F};
+    float pdf_mis = 0.0F;
+    for (std::size_t a = 0; a < 3; ++a) {
+        const float proj_n = std::abs(dot(face_out, axes.at(a)));
+        if (!(proj_n > 0.0F)) {
+            continue;
+        }
+        const float z_a = dot(delta, axes.at(a));
+        const float r_a = std::sqrt(std::max(0.0F, d2 - (z_a * z_a)));
+        float ch_pdf = 0.0F;
+        for (std::size_t c = 0; c < 3; ++c) {
+            if (d_3d < kBurleyRMaxFactor * d_rgb.at(c)) {
+                ch_pdf += (1.0F / 3.0F) * burley_profile_f(r_a, d_rgb.at(c));
+            }
+        }
+        pdf_mis += probs.at(a) * proj_n * ch_pdf;
+    }
+    if (!(pdf_mis > 1e-20F)) {
+        return std::nullopt;
+    }
+    const float hit_scale = static_cast<float>(probe.count) / pdf_mis;
+    const Float3 weight{burley_profile_f(d_3d, d_rgb[0]) * hit_scale,
+                        burley_profile_f(d_3d, d_rgb[1]) * hit_scale,
+                        burley_profile_f(d_3d, d_rgb[2]) * hit_scale};
+    return BssrdfExit{.point = pixel.world,
+                      .normal = exit_surf->normal,
+                      .face = face_out,
+                      .base = exit_surf->base,
+                      .weight = weight};
 }
 
 struct Met {
@@ -447,21 +663,23 @@ struct Met {
     Float3 v{};
     Float3 f0{};
     Float3 direct{};
+    std::uint32_t draw_index = 0;
     bool unshaded = false;
 };
 std::optional<Met> meet(const PathScene& scene, const PathTextures& textures, const Found& found,
-                        const Float3& direction, Random& random) {
+                        const Float3& direction, bool separate_sss, Random& random) {
     const PathTriangle& triangle = scene.triangles[found.triangle];
     const PathDraw& draw = scene.draws[triangle.draw];
     MeshPixel pixel =
         pixel_at(scene, triangle, found.crossing.u, found.crossing.v, found.crossing.front);
     sample_texels(scene, textures, triangle.draw,
                   uv_at(scene, triangle, found.crossing.u, found.crossing.v), pixel);
-    std::optional<PathSurface> surface = path_surface(draw.surface, pixel);
+    std::optional<PathSurface> surface = path_surface(draw.surface, pixel, found.crossing.distance);
     if (!surface) {
         return std::nullopt;
     }
     Met met;
+    met.draw_index = triangle.draw;
     if (surface->unshaded) {
         met.surface = *surface;
         met.unshaded = true;
@@ -480,12 +698,14 @@ std::optional<Met> meet(const PathScene& scene, const PathTextures& textures, co
     }
     met.face = face;
     const float specular = draw.surface.surface[2];
-    const float dielectric = 0.16F * specular * specular;
+    const float dielectric = surface->skin_look ? 0.028F : (0.16F * specular * specular);
     for (std::size_t i = 0; i < 3; ++i) {
         met.f0.at(i) = dielectric + ((surface->base.at(i) - dielectric) * surface->metallic);
     }
-    met.direct =
-        direct_light(scene, textures, draw, *surface, met.point, met.face, met.v, met.f0, random);
+    const bool sss_active = separate_sss && surface->skin_look &&
+                            surface->scatter_distance_m > 0.0F && surface->metallic < 1.0F;
+    met.direct = direct_light(scene, textures, draw, *surface, met.point, met.face, met.v, met.f0,
+                              sss_active, random);
     met.surface = *surface;
     return met;
 }
@@ -526,7 +746,7 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
             light = add(light, mul(throughput, seen));
             break;
         }
-        std::optional<Met> met = meet(scene, textures, *found, direction, random);
+        std::optional<Met> met = meet(scene, textures, *found, direction, true, random);
         if (!met) {
             break;
         }
@@ -541,6 +761,23 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
         const Float3& face = met->face;
         const Float3& v = met->v;
         const Float3& f0 = met->f0;
+        const bool is_skin_sss =
+            surface->skin_look && surface->scatter_distance_m > 0.0F && surface->metallic < 1.0F;
+        std::optional<BssrdfExit> bssrdf_exit;
+        if (is_skin_sss) {
+            const PathDraw& draw = scene.draws[met->draw_index];
+            bssrdf_exit = sample_skin_bssrdf(scene, textures, draw.surface_id,
+                                             surface->scatter_distance_m, point, face, random);
+            if (bssrdf_exit) {
+                const Float3 diff_light =
+                    direct_diffuse_light(scene, textures, draw, bssrdf_exit->point,
+                                         bssrdf_exit->face, bssrdf_exit->normal, random);
+                light = add(light, mul(throughput,
+                                       mul(bssrdf_exit->weight,
+                                           mul(scale(bssrdf_exit->base, 1.0F - surface->metallic),
+                                               diff_light))));
+            }
+        }
         if (bounce >= scene.bounces) {
             break;
         }
@@ -557,6 +794,9 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
             specular_weight += f0.at(i) + ((1.0F - f0.at(i)) * fresnel);
         }
         specular_weight /= 3.0F;
+        if (surface->skin_look) {
+            specular_weight *= surface->cavity_factor;
+        }
         const float total = diffuse_weight + specular_weight;
         if (!(total > 0.0F)) {
             break;
@@ -569,30 +809,109 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
         const float u1 = random.next();
         const float u2 = random.next();
         Float3 next{};
-        if (pick < specular_share) {
-            const Float3 h = sample_visible_normal(n, v, alpha, u1, u2);
-            next = sub(scale(h, 2.0F * dot(v, h)), v);
+        if (surface->skin_look) {
+            const float r2 = std::max(surface->skin_roughness_2, kMinBounceRoughness);
+            const float a2 = r2 * r2;
+            const float lobe_mix = std::clamp(surface->skin_lobe_mix, 0.0F, 1.0F);
+            PathSurface clamped = *surface;
+            clamped.roughness = roughness;
+            clamped.skin_roughness_2 = r2;
+            if (is_skin_sss) {
+                if (pick < specular_share) {
+                    const float alpha_pick = random.next() < lobe_mix ? a2 : alpha;
+                    const Float3 h = sample_visible_normal(n, v, alpha_pick, u1, u2);
+                    next = sub(scale(h, 2.0F * dot(v, h)), v);
+                    const float n_dot_l = dot(n, next);
+                    if (n_dot_l <= 0.0F || dot(face, next) <= 0.0F) {
+                        break;
+                    }
+                    const Float3 h_eval = normalize(add(v, next));
+                    const float n_dot_h = std::clamp(dot(n, h_eval), 0.0F, 1.0F);
+                    const float pdf1 =
+                        ggx(n_dot_h, alpha) * smith(n_dot_v, alpha) / (4.0F * n_dot_v);
+                    const float pdf2 = ggx(n_dot_h, a2) * smith(n_dot_v, a2) / (4.0F * n_dot_v);
+                    const float pdf =
+                        specular_share * (((1.0F - lobe_mix) * pdf1) + (lobe_mix * pdf2));
+                    if (!(pdf > 0.0F)) {
+                        break;
+                    }
+                    const LightResponse response =
+                        light_response(n, next, v, {1.0F, 1.0F, 1.0F}, 1.0F, f0, roughness,
+                                       surface->metallic, 1.0F, &clamped);
+                    throughput = mul(throughput, scale(response.specular, 1.0F / pdf));
+                    origin = offset(point, face, next);
+                } else {
+                    if (!bssrdf_exit) {
+                        break;
+                    }
+                    next = sample_cosine(bssrdf_exit->normal, u1, u2);
+                    if (dot(bssrdf_exit->face, next) <= 0.0F) {
+                        break;
+                    }
+                    throughput = mul(throughput,
+                                     scale(mul(bssrdf_exit->weight,
+                                               scale(bssrdf_exit->base, 1.0F - surface->metallic)),
+                                           1.0F / (1.0F - specular_share)));
+                    origin = offset(bssrdf_exit->point, bssrdf_exit->face, next);
+                }
+            } else {
+                if (pick < specular_share) {
+                    const float alpha_pick = random.next() < lobe_mix ? a2 : alpha;
+                    const Float3 h = sample_visible_normal(n, v, alpha_pick, u1, u2);
+                    next = sub(scale(h, 2.0F * dot(v, h)), v);
+                } else {
+                    next = sample_cosine(n, u1, u2);
+                }
+                const float n_dot_l = dot(n, next);
+                if (n_dot_l <= 0.0F || dot(face, next) <= 0.0F) {
+                    break;
+                }
+                const Float3 h_eval = normalize(add(v, next));
+                const float n_dot_h = std::clamp(dot(n, h_eval), 0.0F, 1.0F);
+                const float pdf1 = ggx(n_dot_h, alpha) * smith(n_dot_v, alpha) / (4.0F * n_dot_v);
+                const float pdf2 = ggx(n_dot_h, a2) * smith(n_dot_v, a2) / (4.0F * n_dot_v);
+                const float specular_pdf = ((1.0F - lobe_mix) * pdf1) + (lobe_mix * pdf2);
+                const float pdf =
+                    (specular_share * specular_pdf) + ((1.0F - specular_share) * n_dot_l / kPi);
+                if (!(pdf > 0.0F)) {
+                    break;
+                }
+                const LightResponse response =
+                    light_response(n, next, v, {1.0F, 1.0F, 1.0F}, 1.0F, f0, roughness,
+                                   surface->metallic, 1.0F, &clamped);
+                const Float3 reflected =
+                    add(mul(response.diffuse, scale(surface->base, 1.0F - surface->metallic)),
+                        response.specular);
+                throughput = mul(throughput, scale(reflected, 1.0F / pdf));
+                origin = offset(point, face, next);
+            }
         } else {
-            next = sample_cosine(n, u1, u2);
+            if (pick < specular_share) {
+                const Float3 h = sample_visible_normal(n, v, alpha, u1, u2);
+                next = sub(scale(h, 2.0F * dot(v, h)), v);
+            } else {
+                next = sample_cosine(n, u1, u2);
+            }
+            const float n_dot_l = dot(n, next);
+            if (n_dot_l <= 0.0F || dot(face, next) <= 0.0F) {
+                break;
+            }
+            const Float3 h = normalize(add(v, next));
+            const float specular_pdf = ggx(std::clamp(dot(n, h), 0.0F, 1.0F), alpha) *
+                                       smith(n_dot_v, alpha) / (4.0F * n_dot_v);
+            const float pdf =
+                (specular_share * specular_pdf) + ((1.0F - specular_share) * n_dot_l / kPi);
+            if (!(pdf > 0.0F)) {
+                break;
+            }
+            const LightResponse response = light_response(n, next, v, {1.0F, 1.0F, 1.0F}, 1.0F, f0,
+                                                          roughness, surface->metallic, 1.0F);
+            const Float3 reflected =
+                add(mul(response.diffuse, scale(surface->base, 1.0F - surface->metallic)),
+                    response.specular);
+            throughput = mul(throughput, scale(reflected, 1.0F / pdf));
+            origin = offset(point, face, next);
         }
-        const float n_dot_l = dot(n, next);
-        if (n_dot_l <= 0.0F || dot(face, next) <= 0.0F) {
-            break;
-        }
-        const Float3 h = normalize(add(v, next));
-        const float specular_pdf = ggx(std::clamp(dot(n, h), 0.0F, 1.0F), alpha) *
-                                   smith(n_dot_v, alpha) / (4.0F * n_dot_v);
-        const float pdf =
-            (specular_share * specular_pdf) + ((1.0F - specular_share) * n_dot_l / kPi);
-        if (!(pdf > 0.0F)) {
-            break;
-        }
-        const LightResponse response = light_response(n, next, v, {1.0F, 1.0F, 1.0F}, 1.0F, f0,
-                                                      roughness, surface->metallic, 1.0F);
-        const Float3 reflected =
-            add(mul(response.diffuse, scale(surface->base, 1.0F - surface->metallic)),
-                response.specular);
-        throughput = mul(throughput, scale(reflected, 1.0F / pdf));
         if (bounce + 1 >= kRouletteBounce) {
             const float keep =
                 std::min(std::max({throughput[0], throughput[1], throughput[2]}), 0.95F);
@@ -604,7 +923,6 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
         if (!std::isfinite(throughput[0] + throughput[1] + throughput[2])) {
             break;
         }
-        origin = offset(point, face, next);
         direction = next;
         limit = std::numeric_limits<float>::max();
     }
@@ -638,6 +956,7 @@ PathScene build_path_scene(const Scene3D& scene, std::span<const PathMesh> meshe
         path_draw.cull = draw.material.cull;
         path_draw.shadows = draw.shadows;
         path_draw.layers = draw.layers;
+        path_draw.surface_id = draw_index;
         path_draw.alpha_tested = (path_draw.surface.options[0] & kMeshAlphaScissor) != 0 ||
                                  (path_draw.surface.options[0] & kMeshHasAlpha) != 0;
         const MeshInstanceUniforms instance = mesh_instance_uniforms(draw.transform, draw.material);
@@ -724,6 +1043,7 @@ std::uint64_t path_scene_key(const PathScene& scene) {
         hash_bytes(hash, draw.cull);
         hash_bytes(hash, draw.shadows);
         hash_bytes(hash, draw.layers);
+        hash_bytes(hash, draw.surface_id);
         hash_bytes(hash, draw.alpha_tested);
     }
     for (const PathLight& light : scene.lights) {
@@ -792,7 +1112,7 @@ std::optional<Float3> path_reflection(const PathScene& scene, const PathTextures
     if (!found) {
         return std::nullopt;
     }
-    const std::optional<Met> met = meet(scene, textures, *found, direction, random);
+    const std::optional<Met> met = meet(scene, textures, *found, direction, false, random);
     if (!met) {
         return std::nullopt;
     }

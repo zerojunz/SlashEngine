@@ -4629,7 +4629,42 @@ void register_3d_components(ComponentRegistry& registry) {
         .describe("subsurface_transmittance_boost",
                   {.doc = "Lets light through where it faces the light too, from 0 to 1.",
                    .min = 0,
-                   .max = 1});
+                   .max = 1})
+        .describe("look", {.doc = "Material shading look: \"standard\" or \"skin\" (two-lobe "
+                                  "gloss, cavity, pore detail normal and Burley scattering).",
+                           .choices = {"standard", "skin"}})
+        .describe("skin_roughness_2",
+                  {.doc = "Broad specular lobe roughness for look \"skin\", from 0 to 1.",
+                   .min = 0,
+                   .max = 1})
+        .describe("skin_lobe_mix",
+                  {.doc = "Share of the broad specular lobe for look \"skin\", from 0 to 1.",
+                   .min = 0,
+                   .max = 1})
+        .describe("scatter_distance_mm",
+                  {.doc = "Red-channel Burley scattering mean free path in millimetres.",
+                   .min = 0,
+                   .max = 100})
+        .describe("scatter_texture",
+                  {.doc = "Scales scatter_distance_mm by its red channel. " + texture.doc})
+        .describe("cavity_texture",
+                  {.doc = "Micro-cavity occlusion map in red channel. " + texture.doc})
+        .describe("cavity_strength",
+                  {.doc = "How strongly cavity_texture attenuates specular light, from 0 to 1.",
+                   .min = 0,
+                   .max = 1})
+        .describe("detail_normal_texture",
+                  {.doc = "High-frequency tangent-space pore detail normal map. " + texture.doc})
+        .describe("detail_normal_scale",
+                  {.doc = "Strength of detail_normal_texture blending.", .min = 0, .max = 4})
+        .describe(
+            "detail_uv_scale",
+            {.doc = "UV tiling multiplier for detail_normal_texture.", .min = 0.01, .max = 1000})
+        .describe("detail_fade_m",
+                  {.doc = "Distance in metres where detail normal begins fading to 0 by twice "
+                          "this distance.",
+                   .min = 0.001,
+                   .max = 100});
 
     registry.add<Camera3D>()
         .set_doc("What the 3D world is seen through, looking down the entity's -z. The current one "
