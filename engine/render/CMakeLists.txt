@@ -44,6 +44,7 @@ add_library(slash_render
     src/frame_generator.cpp
     src/fsr2.cpp
     src/fsr3.cpp
+    src/gi_vsm_splats.cpp
     src/gl_device.cpp
     src/grains_solve.cpp
     src/ies.cpp
@@ -103,7 +104,7 @@ add_library(slash_render
     src/vulkan_rays.cpp
     src/yuv.cpp)
 add_library(slash::render ALIAS slash_render)
-set_source_files_properties(src/grains_solve.cpp src/light_units.cpp src/path_trace.cpp
+set_source_files_properties(src/gi_vsm_splats.cpp src/grains_solve.cpp src/light_units.cpp src/path_trace.cpp
     src/perceptual.cpp src/ray_shadows.cpp src/restir.cpp src/splats.cpp src/subsurface.cpp
     src/texture_graph.cpp
     PROPERTIES

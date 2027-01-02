@@ -11,6 +11,7 @@ if(EMSCRIPTEN)
         test_frame_graph.cpp
         test_fsr2.cpp
         test_fsr3.cpp
+        test_gi_vsm_splats.cpp
         test_gpu_particles.cpp
         test_gpu_skinning.cpp
         test_hzb_occlusion.cpp
@@ -334,6 +335,7 @@ add_executable(slash_tests
     test_upscaler.cpp
     test_visibility_buffer.cpp
     test_volumetric_fog.cpp
+    test_gi_vsm_splats.cpp
     test_voxel_gi.cpp
     test_world.cpp)
 target_link_libraries(slash_tests PRIVATE
