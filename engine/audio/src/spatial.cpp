@@ -1,6 +1,7 @@
 #include "slash/audio/spatial.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <limits>
@@ -16,10 +17,24 @@ constexpr float kHalfPi = 0.5F * kPi;
 constexpr float kEpsilon = 1.0e-6F;
 
 [[nodiscard]] float clamp_f(float v, float lo, float hi) noexcept {
-    if (!std::isfinite(v)) {
+    if (std::isnan(v)) {
         return lo;
     }
-    return std::clamp(v, lo, hi);
+    if (v <= lo) {
+        return lo;
+    }
+    if (v >= hi) {
+        return hi;
+    }
+    return v;
+}
+
+[[nodiscard]] float finite_or(float v, float fallback) noexcept {
+    return std::isfinite(v) ? v : fallback;
+}
+
+[[nodiscard]] bool is_finite_vec(Vec3 v) noexcept {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
 [[nodiscard]] float db_to_linear(float db) noexcept {
@@ -54,6 +69,9 @@ constexpr float kEpsilon = 1.0e-6F;
 [[nodiscard]] float one_pole_alpha(float cutoff_hz, std::uint32_t sample_rate) noexcept {
     const float sr = sample_rate > 0U ? static_cast<float>(sample_rate) : 48000.0F;
     const float nyquist = 0.49F * sr;
+    if (nyquist <= 20.0F) {
+        return 1.0F;
+    }
     const float fc = clamp_f(cutoff_hz, 20.0F, nyquist);
     if (fc >= nyquist * 0.98F) {
         return 1.0F;
@@ -64,18 +82,25 @@ constexpr float kEpsilon = 1.0e-6F;
 
 [[nodiscard]] bool segment_intersects_aabb(Vec3 p0, Vec3 p1, Vec3 bmin, Vec3 bmax,
                                            float& t_hit) noexcept {
+    if (!is_finite_vec(p0) || !is_finite_vec(p1) || !is_finite_vec(bmin) || !is_finite_vec(bmax)) {
+        return false;
+    }
     const Vec3 d{p1.x - p0.x, p1.y - p0.y, p1.z - p0.z};
     float tmin = 0.0F;
     float tmax = 1.0F;
 
-    const float origin[3] = {p0.x, p0.y, p0.z};
-    const float dir[3] = {d.x, d.y, d.z};
-    const float mn[3] = {std::min(bmin.x, bmax.x), std::min(bmin.y, bmax.y),
-                         std::min(bmin.z, bmax.z)};
-    const float mx[3] = {std::max(bmin.x, bmax.x), std::max(bmin.y, bmax.y),
-                         std::max(bmin.z, bmax.z)};
+    const std::array<float, 3> origin{static_cast<float>(p0.x), static_cast<float>(p0.y),
+                                      static_cast<float>(p0.z)};
+    const std::array<float, 3> dir{static_cast<float>(d.x), static_cast<float>(d.y),
+                                   static_cast<float>(d.z)};
+    const std::array<float, 3> mn{static_cast<float>(std::min(bmin.x, bmax.x)),
+                                  static_cast<float>(std::min(bmin.y, bmax.y)),
+                                  static_cast<float>(std::min(bmin.z, bmax.z))};
+    const std::array<float, 3> mx{static_cast<float>(std::max(bmin.x, bmax.x)),
+                                  static_cast<float>(std::max(bmin.y, bmax.y)),
+                                  static_cast<float>(std::max(bmin.z, bmax.z))};
 
-    for (int axis = 0; axis < 3; ++axis) {
+    for (std::size_t axis = 0U; axis < 3U; ++axis) {
         if (std::fabs(dir[axis]) <= kEpsilon) {
             if (origin[axis] < mn[axis] || origin[axis] > mx[axis]) {
                 return false;
@@ -121,12 +146,12 @@ void radix2_fft(std::vector<float>& re, std::vector<float>& im, bool inverse) no
     for (std::size_t len = 2U; len <= n; len <<= 1U) {
         const std::size_t half = len >> 1U;
         const float angle_step = sign * kTwoPi / static_cast<float>(len);
-        for (std::size_t base = 0U; base < n; base += len) {
-            for (std::size_t k = 0U; k < half; ++k) {
-                const float angle = angle_step * static_cast<float>(k);
-                const Vec2 cs = slash::cos_sin(angle);
-                const float wr = cs.x;
-                const float wi = cs.y;
+        for (std::size_t k = 0U; k < half; ++k) {
+            const float angle = angle_step * static_cast<float>(k);
+            const Vec2f cs = slash::cos_sin(angle);
+            const float wr = cs.x;
+            const float wi = cs.y;
+            for (std::size_t base = 0U; base < n; base += len) {
                 const std::size_t u_idx = base + k;
                 const std::size_t v_idx = base + k + half;
                 const float tr = wr * re[v_idx] - wi * im[v_idx];
@@ -152,8 +177,8 @@ void radix2_fft(std::vector<float>& re, std::vector<float>& im, bool inverse) no
 
 [[nodiscard]] float compute_voice_audibility(const VoiceDescriptor& voice) noexcept {
     const float gain = clamp_f(voice.linear_gain, 0.0F, 16.0F);
-    const float max_d = std::max(voice.max_distance, 0.01F);
-    const float dist = std::max(voice.distance, 0.0F);
+    const float max_d = std::max(0.01F, finite_or(voice.max_distance, 100.0F));
+    const float dist = std::max(0.0F, finite_or(voice.distance, max_d));
     const float dist_weight = clamp_f(1.0F - (dist / (max_d * 1.25F)), 0.05F, 1.0F);
     const float prio_weight = static_cast<float>(voice.priority) / 255.0F;
     return (prio_weight * 2.0F) + (gain * dist_weight);
@@ -167,18 +192,33 @@ HrtfParameters compute_hrtf_parameters(const ListenerPose& listener, const Vec3&
 
     const Vec3 fwd = normalize_safe(listener.forward, {0.0F, 0.0F, -1.0F});
     const Vec3 up_hint = normalize_safe(listener.up, {0.0F, 1.0F, 0.0F});
-    const Vec3 right = normalize_safe(cross_vec(fwd, up_hint), {1.0F, 0.0F, 0.0F});
+    Vec3 right = cross_vec(fwd, up_hint);
+    if (dot_vec(right, right) <= kEpsilon * kEpsilon) {
+        const Vec3 alt_up =
+            std::fabs(fwd.y) < 0.9F ? Vec3{0.0F, 1.0F, 0.0F} : Vec3{0.0F, 0.0F, 1.0F};
+        right = cross_vec(fwd, alt_up);
+    }
+    right = normalize_safe(right, {1.0F, 0.0F, 0.0F});
     const Vec3 up = normalize_safe(cross_vec(right, fwd), {0.0F, 1.0F, 0.0F});
 
     const Vec3 delta{source_position.x - listener.position.x,
                      source_position.y - listener.position.y,
                      source_position.z - listener.position.z};
-    const float dist = std::sqrt(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z);
+    const float dist =
+        std::sqrt(static_cast<float>(delta.x * delta.x + delta.y * delta.y + delta.z * delta.z));
 
-    const float min_d = std::max(config.min_distance, 0.01F);
-    const float max_d = std::max(config.max_distance, min_d + 0.01F);
-    const float clamped_d = clamp_f(dist, min_d, max_d);
+    const float min_d = std::max(0.01F, finite_or(config.min_distance, 0.5F));
+    const float max_d = std::max(min_d + 0.01F, finite_or(config.max_distance, 100.0F));
     const float rolloff = clamp_f(config.rolloff_factor, 0.0F, 8.0F);
+
+    if (std::isinf(dist)) {
+        out.distance_attenuation = 0.0F;
+        out.left_gain = 0.0F;
+        out.right_gain = 0.0F;
+        return out;
+    }
+
+    const float clamped_d = clamp_f(dist, min_d, max_d);
     out.distance_attenuation = clamp_f(min_d / (min_d + rolloff * (clamped_d - min_d)), 0.0F, 1.0F);
 
     if (!std::isfinite(dist) || dist <= kEpsilon) {
@@ -205,7 +245,7 @@ HrtfParameters compute_hrtf_parameters(const ListenerPose& listener, const Vec3&
     const float itd_samples = itd_sec * sr;
 
     const float pan_angle = (local_x + 1.0F) * (kPi * 0.25F);
-    const Vec2 pan_cs = slash::cos_sin(pan_angle);
+    const Vec2f pan_cs = slash::cos_sin(pan_angle);
     const float base_l = clamp_f(pan_cs.x, 0.0F, 1.0F);
     const float base_r = clamp_f(pan_cs.y, 0.0F, 1.0F);
 
@@ -294,7 +334,7 @@ void HrtfSpatializer::process_mono_to_stereo(const float* mono_in, float* stereo
     }
 
     const std::size_t mask = delay_line_.size() - 1U;
-    const float max_delay = static_cast<float>(delay_line_.size() - 2U);
+    const auto max_delay = static_cast<float>(delay_line_.size() - 2U);
     const float delay_l = clamp_f(p.left_delay_samples, 0.0F, max_delay);
     const float delay_r = clamp_f(p.right_delay_samples, 0.0F, max_delay);
 
@@ -426,13 +466,18 @@ AcousticOcclusionResult AcousticScene::query(const Vec3& listener_position,
         return res;
     }
 
-    const float straight_dist = std::max(distance_vec(listener_position, source_position), 0.01F);
+    const float straight_dist =
+        std::max(0.01F, finite_or(distance_vec(listener_position, source_position), 0.01F));
     float best_portal_gain = direct_gain;
     float best_portal_lpf = direct_lpf;
     std::uint32_t best_portal_id = 0U;
+    bool found_portal = false;
     Vec3 best_portal_pos = source_position;
 
     for (const AcousticPortal& portal : portals_) {
+        if (!is_finite_vec(portal.center)) {
+            continue;
+        }
         const float openness = clamp_f(portal.openness, 0.0F, 1.0F);
         if (openness <= kEpsilon) {
             continue;
@@ -461,18 +506,19 @@ AcousticOcclusionResult AcousticScene::query(const Vec3& listener_position,
         }
         const float d1 = distance_vec(listener_position, portal.center);
         const float d2 = distance_vec(portal.center, source_position);
-        const float portal_dist = std::max(d1 + d2, straight_dist);
+        const float portal_dist = std::max(straight_dist, finite_or(d1 + d2, straight_dist));
         const float detour_ratio = straight_dist / portal_dist;
         const float portal_gain = clamp_f(openness * detour_ratio, 0.0F, 1.0F);
         if (portal_gain > best_portal_gain) {
             best_portal_gain = portal_gain;
             best_portal_lpf = 2500.0F + 17500.0F * openness * detour_ratio;
             best_portal_id = portal.id;
+            found_portal = true;
             best_portal_pos = portal.center;
         }
     }
 
-    if (best_portal_id != 0U) {
+    if (found_portal) {
         res.via_portal_id = best_portal_id;
         res.direct_gain = best_portal_gain;
         res.low_pass_hz = best_portal_lpf;
@@ -517,8 +563,6 @@ Result<void> PartitionedConvolver::load_impulse_response(const std::vector<float
     input_accum_.assign(block_size_, 0.0F);
     output_queue_.assign(block_size_, 0.0F);
     overlap_.assign(block_size_, 0.0F);
-    work_re_.assign(fft_size_, 0.0F);
-    work_im_.assign(fft_size_, 0.0F);
     accum_re_.assign(fft_size_, 0.0F);
     accum_im_.assign(fft_size_, 0.0F);
     reset();
@@ -542,6 +586,9 @@ void PartitionedConvolver::reset() noexcept {
 
 void PartitionedConvolver::process_block(const float* input_block, float* wet_out) {
     const std::size_t part_count = partitions_re_.size();
+    if (part_count == 0U) {
+        return;
+    }
     std::vector<float>& slot_re = fdl_re_[fdl_cursor_];
     std::vector<float>& slot_im = fdl_im_[fdl_cursor_];
     std::fill(slot_re.begin(), slot_re.end(), 0.0F);
@@ -580,9 +627,12 @@ void PartitionedConvolver::process(const float* input, float* output, std::size_
     if (input == nullptr || output == nullptr || sample_count == 0U) {
         return;
     }
+    const float safe_wet = finite_or(wet, 0.0F);
+    const float safe_dry = finite_or(dry, 0.0F);
     if (!loaded()) {
         for (std::size_t i = 0U; i < sample_count; ++i) {
-            output[i] = input[i] * dry;
+            const float dry_sample = std::isfinite(input[i]) ? input[i] : 0.0F;
+            output[i] = dry_sample * safe_dry;
         }
         return;
     }
@@ -596,7 +646,7 @@ void PartitionedConvolver::process(const float* input, float* output, std::size_
             output_read_ = 0U;
         }
         const float wet_sample = output_read_ < block_size_ ? output_queue_[output_read_++] : 0.0F;
-        output[i] = wet_sample * wet + dry_sample * dry;
+        output[i] = wet_sample * safe_wet + dry_sample * safe_dry;
     }
 }
 
@@ -665,10 +715,15 @@ VoicePoolStats VoicePriorityPool::update(float dt_seconds) {
 
     for (VoiceDescriptor& v : voices_) {
         if (v.state != VoiceState::Stolen && dt > 0.0F) {
+            if (!std::isfinite(v.playback_time_sec) || v.playback_time_sec < 0.0F) {
+                v.playback_time_sec = 0.0F;
+            }
             v.playback_time_sec += dt;
-            if (v.duration_sec > 0.0F) {
+            if (std::isfinite(v.duration_sec) && v.duration_sec > 0.0F) {
                 if (v.looping) {
-                    v.playback_time_sec = std::fmod(v.playback_time_sec, v.duration_sec);
+                    v.playback_time_sec = std::isfinite(v.playback_time_sec)
+                                              ? std::fmod(v.playback_time_sec, v.duration_sec)
+                                              : 0.0F;
                 } else if (v.playback_time_sec >= v.duration_sec) {
                     v.playback_time_sec = v.duration_sec;
                     v.state = VoiceState::Stolen;
@@ -727,20 +782,23 @@ VoicePoolStats VoicePriorityPool::update(float dt_seconds) {
 
 void RtpcSystem::define_parameter(std::string name, float default_value, float min_value,
                                   float max_value, float slew_rate_per_sec) {
-    const float lo = std::min(min_value, max_value);
-    const float hi = std::max(min_value, max_value);
+    const float safe_min = finite_or(min_value, 0.0F);
+    const float safe_max = finite_or(max_value, 1.0F);
+    const float lo = std::min(safe_min, safe_max);
+    const float hi = std::max(safe_min, safe_max);
     const float val = clamp_f(default_value, lo, hi);
+    const float safe_slew = std::max(0.0F, finite_or(slew_rate_per_sec, 0.0F));
     params_[std::move(name)] = ParamState{
         .current = val,
         .target = val,
         .min_value = lo,
         .max_value = hi,
-        .slew_rate = std::max(slew_rate_per_sec, 0.0F),
+        .slew_rate = safe_slew,
     };
 }
 
 bool RtpcSystem::set_target(std::string_view name, float value) {
-    const auto it = params_.find(std::string(name));
+    const auto it = params_.find(name);
     if (it == params_.end()) {
         return false;
     }
@@ -752,7 +810,7 @@ bool RtpcSystem::set_target(std::string_view name, float value) {
 }
 
 bool RtpcSystem::set_immediate(std::string_view name, float value) {
-    const auto it = params_.find(std::string(name));
+    const auto it = params_.find(name);
     if (it == params_.end()) {
         return false;
     }
@@ -763,12 +821,12 @@ bool RtpcSystem::set_immediate(std::string_view name, float value) {
 }
 
 float RtpcSystem::current_value(std::string_view name, float fallback) const noexcept {
-    const auto it = params_.find(std::string(name));
+    const auto it = params_.find(name);
     return it != params_.end() ? it->second.current : fallback;
 }
 
 float RtpcSystem::target_value(std::string_view name, float fallback) const noexcept {
-    const auto it = params_.find(std::string(name));
+    const auto it = params_.find(name);
     return it != params_.end() ? it->second.target : fallback;
 }
 
@@ -793,6 +851,9 @@ void RtpcSystem::step(float dt_seconds) noexcept {
 }
 
 void RtpcSystem::add_binding(RtpcBinding binding) {
+    std::erase_if(binding.points, [](const RtpcCurvePoint& p) {
+        return !std::isfinite(p.input) || !std::isfinite(p.output);
+    });
     std::sort(binding.points.begin(), binding.points.end(),
               [](const RtpcCurvePoint& a, const RtpcCurvePoint& b) { return a.input < b.input; });
     bindings_.push_back(std::move(binding));
@@ -803,20 +864,26 @@ float RtpcSystem::evaluate_curve(const std::vector<RtpcCurvePoint>& points,
     if (points.empty()) {
         return 0.0F;
     }
-    if (points.size() == 1U || input <= points.front().input) {
+    const float safe_in = finite_or(input, points.front().input);
+    if (points.size() == 1U || safe_in <= points.front().input) {
         return points.front().output;
     }
-    if (input >= points.back().input) {
+    if (safe_in >= points.back().input) {
         return points.back().output;
     }
     for (std::size_t i = 1U; i < points.size(); ++i) {
-        if (input <= points[i].input) {
-            const float span = points[i].input - points[i - 1U].input;
-            if (span <= kEpsilon) {
+        if (safe_in <= points[i].input) {
+            const double span =
+                static_cast<double>(points[i].input) - static_cast<double>(points[i - 1U].input);
+            if (!std::isfinite(span) || span <= static_cast<double>(kEpsilon)) {
                 return points[i].output;
             }
-            const float t = (input - points[i - 1U].input) / span;
-            return points[i - 1U].output + t * (points[i].output - points[i - 1U].output);
+            const double t =
+                (static_cast<double>(safe_in) - static_cast<double>(points[i - 1U].input)) / span;
+            const double out = static_cast<double>(points[i - 1U].output) +
+                               t * (static_cast<double>(points[i].output) -
+                                    static_cast<double>(points[i - 1U].output));
+            return static_cast<float>(out);
         }
     }
     return points.back().output;

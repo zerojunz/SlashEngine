@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -156,8 +157,6 @@ private:
     std::vector<float> output_queue_;
     std::size_t output_read_ = 0U;
     std::vector<float> overlap_;
-    std::vector<float> work_re_;
-    std::vector<float> work_im_;
     std::vector<float> accum_re_;
     std::vector<float> accum_im_;
 };
@@ -248,7 +247,17 @@ private:
         float slew_rate = 0.0F;
     };
 
-    std::unordered_map<std::string, ParamState> params_;
+    struct StringHash {
+        using is_transparent = void;
+        [[nodiscard]] std::size_t operator()(std::string_view sv) const noexcept {
+            return std::hash<std::string_view>{}(sv);
+        }
+        [[nodiscard]] std::size_t operator()(const std::string& s) const noexcept {
+            return std::hash<std::string_view>{}(s);
+        }
+    };
+
+    std::unordered_map<std::string, ParamState, StringHash, std::equal_to<>> params_;
     std::vector<RtpcBinding> bindings_;
 };
 

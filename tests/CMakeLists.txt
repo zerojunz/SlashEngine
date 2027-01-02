@@ -78,7 +78,6 @@ add_executable(slash_tests
     test_audio.cpp
     test_audio_analysis.cpp
     test_audio_rt.cpp
-    test_spatial_audio.cpp
     test_bench.cpp
     test_blend.cpp
     test_blender_nodes.cpp
@@ -290,6 +289,7 @@ add_executable(slash_tests
     test_work.cpp
     test_services.cpp
     test_shader.cpp
+    test_spatial_audio.cpp
     test_spatial_shader.cpp
     test_shadow.cpp
     test_sky.cpp

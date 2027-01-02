@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -126,20 +127,35 @@ TEST_CASE("PartitionedConvolver reproduces multi-partition impulse responses det
 
 TEST_CASE("VoicePriorityPool steals/virtualizes voices and advances virtual playback clocks") {
     VoicePriorityPool pool(2U);
-    REQUIRE(pool.add_voice({.id = 1U, .priority = 200U, .linear_gain = 1.0F, .distance = 1.0F}));
-    REQUIRE(pool.add_voice({.id = 2U, .priority = 150U, .linear_gain = 1.0F, .distance = 2.0F}));
-    REQUIRE(pool.add_voice({.id = 3U,
-                            .priority = 50U,
-                            .linear_gain = 0.5F,
-                            .distance = 20.0F,
-                            .duration_sec = 10.0F,
-                            .looping = true,
-                            .steal_policy = VoiceStealPolicy::Virtualize}));
-    REQUIRE(pool.add_voice({.id = 4U,
-                            .priority = 10U,
-                            .linear_gain = 0.2F,
-                            .distance = 40.0F,
-                            .steal_policy = VoiceStealPolicy::Kill}));
+    VoiceDescriptor v1;
+    v1.id = 1U;
+    v1.priority = 200U;
+    v1.linear_gain = 1.0F;
+    v1.distance = 1.0F;
+    VoiceDescriptor v2;
+    v2.id = 2U;
+    v2.priority = 150U;
+    v2.linear_gain = 1.0F;
+    v2.distance = 2.0F;
+    VoiceDescriptor v3;
+    v3.id = 3U;
+    v3.priority = 50U;
+    v3.linear_gain = 0.5F;
+    v3.distance = 20.0F;
+    v3.duration_sec = 10.0F;
+    v3.looping = true;
+    v3.steal_policy = VoiceStealPolicy::Virtualize;
+    VoiceDescriptor v4;
+    v4.id = 4U;
+    v4.priority = 10U;
+    v4.linear_gain = 0.2F;
+    v4.distance = 40.0F;
+    v4.steal_policy = VoiceStealPolicy::Kill;
+
+    REQUIRE(pool.add_voice(v1));
+    REQUIRE(pool.add_voice(v2));
+    REQUIRE(pool.add_voice(v3));
+    REQUIRE(pool.add_voice(v4));
 
     const VoicePoolStats s1 = pool.update(0.5F);
     CHECK(s1.active_count == 2U);
@@ -155,6 +171,68 @@ TEST_CASE("VoicePriorityPool steals/virtualizes voices and advances virtual play
     CHECK(s2.demoted_count == 1U);
     CHECK(pool.find_voice(3U)->state == VoiceState::Active);
     CHECK(pool.find_voice(3U)->playback_time_sec == doctest::Approx(1.0F));
+}
+
+TEST_CASE("Spatial audio edge cases: infinite distance, low sample rate, portal id 0, and NaN "
+          "sanitization") {
+    const float nan_f = std::numeric_limits<float>::quiet_NaN();
+    const float inf_f = std::numeric_limits<float>::infinity();
+
+    ListenerPose listener;
+    listener.forward = {0.0F, 1.0F, 0.0F};
+    listener.up = {0.0F, 1.0F, 0.0F};
+    HrtfConfig low_sr;
+    low_sr.sample_rate = 32U;
+    const HrtfParameters far_p = compute_hrtf_parameters(listener, {inf_f, 0.0F, 0.0F}, low_sr);
+    CHECK(far_p.distance_attenuation == doctest::Approx(0.0F));
+    CHECK(far_p.left_gain == doctest::Approx(0.0F));
+    CHECK(far_p.right_gain == doctest::Approx(0.0F));
+
+    HrtfSpatializer low_spat(low_sr);
+    std::vector<float> in(32U, nan_f);
+    std::vector<float> stereo(64U, 0.0F);
+    low_spat.process_mono_to_stereo(in.data(), stereo.data(), in.size(), listener,
+                                    {1.0F, 0.0F, -1.0F});
+    for (const float s : stereo) {
+        CHECK(std::isfinite(s));
+    }
+
+    AcousticScene scene;
+    AcousticOccluder wall;
+    wall.id = 1U;
+    wall.min_bounds = {-2.0F, -2.0F, -0.25F};
+    wall.max_bounds = {2.0F, 2.0F, 0.25F};
+    wall.material = {.transmission_gain = 0.1F, .low_pass_hz = 800.0F, .absorption = 0.8F};
+    scene.upsert_occluder(wall);
+
+    AcousticPortal portal0;
+    portal0.id = 0U;
+    portal0.center = {3.0F, 0.0F, 0.0F};
+    portal0.openness = 1.0F;
+    scene.upsert_portal(portal0);
+
+    const AcousticOcclusionResult via0 = scene.query({0.0F, 0.0F, 2.0F}, {0.0F, 0.0F, -2.0F});
+    CHECK(via0.effective_source_position.x == doctest::Approx(3.0F));
+    CHECK(via0.direct_gain > 0.1F);
+
+    const AcousticOcclusionResult nan_q = scene.query({nan_f, 0.0F, 0.0F}, {0.0F, 0.0F, -2.0F});
+    CHECK(nan_q.hit_count == 0U);
+
+    PartitionedConvolver unloaded;
+    std::vector<float> conv_out(16U, 0.0F);
+    unloaded.process(in.data(), conv_out.data(), conv_out.size(), nan_f, 1.0F);
+    for (const float s : conv_out) {
+        CHECK(std::isfinite(s));
+    }
+
+    RtpcSystem rtpc;
+    rtpc.define_parameter("bad_param", nan_f, nan_f, nan_f, nan_f);
+    rtpc.step(0.5F);
+    CHECK(std::isfinite(rtpc.current_value("bad_param")));
+    rtpc.add_binding({.parameter_name = "bad_param",
+                      .target_property = "safe_out",
+                      .points = {{nan_f, 1.0F}, {0.0F, 2.0F}, {1.0F, 4.0F}}});
+    CHECK(std::isfinite(rtpc.evaluate_property("safe_out")));
 }
 
 TEST_CASE("RtpcSystem smoothly slews parameters and maps piecewise curves") {
