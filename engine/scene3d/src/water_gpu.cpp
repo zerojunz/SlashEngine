@@ -127,7 +127,7 @@ WaterSurfaceSample SpectralWaterSurface::evaluate_surface(float world_x, float w
                                            : 1.0F);
         const float q =
             clamp01(w.steepness) / std::max(ka * static_cast<float>(config_.waves.size()), 1.0e-3F);
-        const float phase =
+        const auto phase =
             static_cast<float>(std::fmod(static_cast<double>(k) * (static_cast<double>(d.x) * wx +
                                                                    static_cast<double>(d.y) * wz) -
                                              static_cast<double>(omega) * static_cast<double>(t),
