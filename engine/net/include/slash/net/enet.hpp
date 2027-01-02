@@ -24,6 +24,10 @@ public:
     [[nodiscard]] int local_port() const;
     [[nodiscard]] int round_trip_time(int peer) const;
 
+    void flush();
+    void set_immediate_flush(bool enabled);
+    [[nodiscard]] bool immediate_flush() const;
+
     void set_target_peer(int peer) override;
     [[nodiscard]] int packet_peer() const override;
     [[nodiscard]] TransferMode packet_mode() const override;
